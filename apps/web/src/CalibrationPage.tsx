@@ -1,11 +1,12 @@
 import { useEffect, type MouseEvent, type ReactNode } from 'react';
 import { Bot, Camera, CircleCheck, CircleX, ExternalLink, Info, ListChecks, Printer, Table2 } from 'lucide-react';
+import { MarkerGenerator } from './MarkerGenerator.tsx';
 import { BundleDiagram, CameraPathDiagram, HeightsAnglesDiagram, IntrinsicsDiagram, MetricDiagram, PHOTO_EXAMPLES, PhotoExample, PlacementRingsDiagram, PoseDiagram } from './CalibrationDiagrams.tsx';
 
 /**
  * `#/calibration`: how to measure a real object with printed AprilTag markers and photos, for people without a computer-vision
  * background (epic #181). The page explains the method, guides placement and photography and says what to hand to an AI agent;
- * CanFactory itself never sees the photos. The marker generator (#184) and inventory (#185) fill the placeholder sections.
+ * CanFactory itself never sees the photos. Section 2 is the marker generator (#184); the inventory (#185) fills its placeholder section.
  *
  * Every section has a stable id. A section is linked as `#/calibration?section=<id>`: the router ignores the query (it still names
  * the calibration page), and the page scrolls to the section it names, so section links survive reloads and new tabs.
@@ -101,7 +102,7 @@ const PHOTOGRAPHY = [
 
 const AUTOMATION: { step: string; who: string; status: string }[] = [
   { step: 'Explain the method, guide placement and photography', who: 'This page', status: 'Available' },
-  { step: 'Print exact-size markers with a check ruler', who: 'This page', status: 'Coming soon' },
+  { step: 'Print exact-size markers with a check ruler', who: 'This page', status: 'Available' },
   { step: 'Keep the list of your markers and export it as JSON', who: 'This page, in your browser', status: 'Coming soon' },
   { step: 'Print, measure, place the markers and take the photos', who: 'You', status: 'Always by hand' },
   { step: 'Detect the tags and estimate the camera’s intrinsics', who: 'An AI agent with the calibration tools, on your computer', status: 'In development' },
@@ -162,10 +163,7 @@ export function CalibrationPage() {
         </Section>
 
         <Section id="print-markers" title="Print markers" icon={<Printer size={18} />}>
-          <div className="calibration-placeholder" role="note">
-            <p><strong>Coming soon:</strong> a generator for exact-size tag36h11 sheets, as a vector PDF with a ruler to check the print.</p>
-            <p>Until then, any tag36h11 marker printed at a known size works: print at 100 %, then measure its black square.</p>
-          </div>
+          <MarkerGenerator />
         </Section>
 
         <Section id="marker-inventory" title="Marker inventory" icon={<Table2 size={18} />}>

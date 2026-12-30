@@ -7,6 +7,9 @@ import { join } from 'node:path';
  * runs; dynamic import() chunks are left out) and fails if any of them holds code from the @nntin/tinytinkerer-embed root. Only the
  * side-effect-free /oauth and /stage subpaths may be eager. One static import of the root, even of a constant, pulls the whole runtime in (+437 KB
  * gzipped, measured in phase 0); this is the check that would catch it. Run after `npm run build`.
+ *
+ * The same holds for the calibration marker sheets' PDF writer (#184): it is imported only when a PDF is downloaded, so it must be
+ * neither in the startup bundle nor in the calibration page's chunk, only in its own lazy `markerSheetPdf` chunk.
  */
 const dist = process.argv[2] ?? 'apps/web/dist';
 const assets = join(dist, 'assets');
@@ -47,8 +50,21 @@ for (const file of lazy) if (startup.has(file)) failures.push(`${file} is loaded
 const lazySource = read(graph(lazy));
 for (const marker of MARKERS) if (!lazySource.includes(marker)) failures.push(`the assistant chunks lack “${marker}”: update MARKERS for this package version`);
 
+// The PDF writer: a literal of its catalog that survives minification.
+const PDF_MARKER = '/PrintScaling /None';
+for (const file of startup) if (readFileSync(join(assets, file), 'utf8').includes(PDF_MARKER)) failures.push(`${file} (startup) contains the marker sheet PDF writer`);
+const pdfChunks = readdirSync(assets).filter(file => /^markerSheetPdf-.*\.js$/.test(file));
+if (pdfChunks.length !== 1) failures.push(`expected one lazy markerSheetPdf chunk, found ${pdfChunks.length}`);
+for (const file of pdfChunks) {
+  if (startup.has(file)) failures.push(`${file} is loaded at startup`);
+  if (!readFileSync(join(assets, file), 'utf8').includes(PDF_MARKER)) failures.push(`${file} lacks “${PDF_MARKER}”: update PDF_MARKER`);
+}
+const calibrationPage = readdirSync(assets).filter(file => /^CalibrationPage-.*\.js$/.test(file));
+if (calibrationPage.length !== 1) failures.push(`expected one lazy CalibrationPage chunk, found ${calibrationPage.length}`);
+for (const file of graph(calibrationPage)) if (readFileSync(join(assets, file), 'utf8').includes(PDF_MARKER)) failures.push(`${file}, loaded with the calibration page, contains the PDF writer`);
+
 if (failures.length > 0) {
-  console.error(`FAIL tinytinkerer code in the startup bundle (${[...startup].join(', ')}):\n  ${failures.join('\n  ')}`);
+  console.error(`FAIL lazy code in the startup bundle (${[...startup].join(', ')}):\n  ${failures.join('\n  ')}`);
   process.exit(1);
 }
-console.log(`PASS startup bundle (${[...startup].join(', ')}) holds no tinytinkerer runtime; ${lazy.join(', ')} loads lazily`);
+console.log(`PASS startup bundle (${[...startup].join(', ')}) holds no tinytinkerer runtime or PDF writer; ${[...lazy, ...pdfChunks].join(', ')} load lazily`);
