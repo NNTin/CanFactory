@@ -76,7 +76,8 @@ const PREPARATION = [
   'Mount every tag flat on rigid, matte board (foam board, cardboard, plywood): no bends, bubbles or curled corners.',
   'Use matte paper, and no laminate or shiny tape over a tag.',
   'Use each ID only once in a scene. A reprint of an ID keeps the same size.',
-  'Fix the camera’s zoom (stay on the main lens) and, if the camera allows it, lock focus and exposure.',
+  'Use the phone’s main camera at 1×: not the ultra-wide or a fisheye lens, which the tools don’t support yet, and not digital zoom.',
+  'Keep that same camera and zoom for every photo and, if the camera allows it, lock focus and exposure.',
   'Give the object something to match: a shiny or plain surface gets a removable matte spray or a few pieces of masking tape.',
 ];
 const PLACEMENT = [
