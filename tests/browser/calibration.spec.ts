@@ -89,6 +89,16 @@ test('deep-links to a section, and works from the keyboard', async ({ page }) =>
   await page.keyboard.press('Tab');
   expect(await page.evaluate(() => document.activeElement?.closest('section')?.id)).toBe('prepare-place-photograph');
   await expect(page.locator(':focus')).toHaveRole('checkbox');
+
+  // A section link followed while the page is open scrolls there too: typed into the address bar...
+  await page.evaluate(() => { window.location.hash = '#/calibration?section=for-ai-agents'; });
+  await expect(page.getByRole('heading', { level: 2, name: 'For AI agents' })).toBeFocused();
+  await expect.poll(() => inViewport(page, 'for-ai-agents')).toBe(true);
+  // ...and back to the section the nav link left in the address.
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/calibration\?section=marker-inventory$/);
+  await expect(page.getByRole('heading', { level: 2, name: 'Marker inventory' })).toBeFocused();
+  await expect.poll(() => inViewport(page, 'marker-inventory')).toBe(true);
 });
 
 test('stacks the section nav above the content on a phone, without sideways scrolling', async ({ page }, testInfo) => {

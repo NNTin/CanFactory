@@ -115,6 +115,14 @@ export function CalibrationPage() {
   useEffect(() => {
     const section = sectionOf(window.location.hash);
     if (section) scrollToSection(section, false);
+    // A section link followed while the page is open (typed, from another link, or back and forward) changes only the query: the
+    // route stays the same and the page stays mounted, so follow it here. The nav's own links replace the hash and fire no event.
+    const follow = (event: HashChangeEvent) => {
+      const next = sectionOf(new URL(event.newURL).hash);
+      if (next) scrollToSection(next, true);
+    };
+    window.addEventListener('hashchange', follow);
+    return () => { window.removeEventListener('hashchange', follow); };
   }, []);
   const follow = (id: SectionId) => (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
