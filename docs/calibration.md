@@ -112,6 +112,25 @@ The corners follow the [canonical corner order](#canonical-corner-order). The sh
 frame (y to the printed top) has its y axis along −y of the sheet. The layout is the nominal print; a printer that scales or
 a sheet that is not flat moves the real corners, which is why the ruler is checked first.
 
+## The marker inventory
+
+Section 3 of the Calibration page (`apps/web/src/calibrationInventory.ts`) keeps the physical markers a user owns: the list
+an agent receives with the photos. It is stored in the browser's `localStorage` (key `canfactory.calibration.inventory.v1`)
+as a `canfactory.marker-inventory` document, the same document **Export JSON** writes, and every read, from storage or from
+a file, goes through `validateCalibrationSession`.
+
+- **One physical marker per `(family, id)`.** Adding an ID that is already there at the same size (within 1 µm) is a
+  **reprint**: the entry keeps its serial and notes and drops `measuredSizeMm`, since the new print has not been measured.
+  At a different size it is **refused**: reprint the ID at its size, or choose a new ID. Different IDs may have different
+  sizes.
+- **Add to inventory** in the generator adds a sheet's IDs at its size; **Print selected** sends selected IDs back to the
+  generator, one size at a time.
+- **Import** reads a `canfactory.marker-inventory` (or the markers of a `canfactory.calibration-session`) with a bounded
+  parse and the shared validator; an invalid file shows its field-level issues and changes nothing. New IDs are added,
+  identical entries are left alone, and for every ID that differs the user chooses to replace the local entry or skip it.
+- Without usable storage (private mode, blocked or full) the page still works, for the visit only; saved data that is not
+  a valid inventory is shown, offered as a download, and kept until the list is changed.
+
 ## Coordinate conventions (`canfactory-calibration-v1`)
 
 `conventions: "canfactory-calibration-v1"` in a document means all of the following.

@@ -85,10 +85,10 @@ test('deep-links to a section, and works from the keyboard', async ({ page }) =>
   await link.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { level: 2, name: 'Marker inventory' })).toBeFocused();
-  // The next Tab continues from there: past the placeholder, to the guide's first checklist item.
+  // The next Tab continues from there, to the inventory's first field.
   await page.keyboard.press('Tab');
-  expect(await page.evaluate(() => document.activeElement?.closest('section')?.id)).toBe('prepare-place-photograph');
-  await expect(page.locator(':focus')).toHaveRole('checkbox');
+  expect(await page.evaluate(() => document.activeElement?.closest('section')?.id)).toBe('marker-inventory');
+  await expect(page.locator(':focus')).toHaveAccessibleName('IDs');
 
   // A section link followed while the page is open scrolls there too: typed into the address bar...
   await page.evaluate(() => { window.location.hash = '#/calibration?section=for-ai-agents'; });
