@@ -76,8 +76,10 @@ sharpness (variance of the Laplacian over the tag), fitted blur σ, occluded fra
 or a **duplicate in one photo** (two physical markers share an id: reprint one). Plus each photo's EXIF and orientation,
 detector failures, and the detector's settings.
 
-Cameras: without `--camera`, each image size gets an `exif-estimate` camera: fx from EXIF's 35 mm-equivalent focal length
-(else 26 mm, a phone's main lens), principal point at the centre, no distortion. It is rough, a starting point for #188.
+Cameras: without `--camera`, each image size gets an `exif-estimate` camera: fx from EXIF's focal length and sensor width,
+else its 35 mm-equivalent focal length (else 26 mm, a phone's main lens), principal point at the centre, no distortion. It
+is rough, a guess. With a profile as `--camera`, every photo must match its fingerprint. For real intrinsics see the
+`camera-calibration` skill (`cfcal intrinsics`).
 
 ## Thresholds and accuracy (tested on the #186 fixtures)
 

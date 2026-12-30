@@ -20,8 +20,9 @@ from cfcal.detect import crosscheck
 from cfcal.detect.apriltag import PIXEL_OFFSET_PX, PUPIL_TO_CANONICAL, AprilTagWorker, DetectorFailed, to_canonical
 from cfcal.detect.quality import SIGMA_MODEL, THRESHOLDS, corner_sigma, measure, template_fit
 from cfcal.detect.refine import METHODS as REFINEMENTS, refine_corners
-from cfcal.exif import FULL_FRAME_DIAGONAL_MM
 from cfcal.images import load_gray
+from cfcal.intrinsics import profiles
+from cfcal.intrinsics.estimate import DEFAULT_FOCAL_35MM, estimate_camera  # noqa: F401 (re-exported)
 from cfcal.markers import signed_area
 from cfcal.session import append_provenance, provenance_entry
 
@@ -30,8 +31,6 @@ FAMILY = 'tag36h11'
 #: The observation flags the schema holds; the others (`occluded`, `unknown-id`, `duplicate-in-image`,
 #: `cross-check-disagrees`) live in extensions["cfcal.detect"].
 SCHEMA_FLAGS = ('blurry', 'small', 'oblique', 'edge-of-image', 'low-margin', 'hamming', 'outlier')
-#: The 35 mm-equivalent focal length assumed when a photo has no usable EXIF focal length: a phone's main lens.
-DEFAULT_FOCAL_35MM = 26.0
 CROSS_CHECK_TOLERANCE_PX = 0.5
 ID_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$')
 MAX_CAMERAS = 16
@@ -41,6 +40,8 @@ MAX_CAMERAS = 16
 class Options:
     cross_check: bool = False
     camera: dict | None = None  # a known camera; else one is estimated from EXIF per image size
+    fingerprint: dict | None = None  # the camera's profile fingerprint: every photo is checked against it (#188)
+    allow_missing_exif: bool = False
     refine: str = 'area-edges'  # REFINEMENTS: cfcal's area-based edge refinement, or AprilTag's corners as they are
     thresholds: dict = field(default_factory=lambda: dict(THRESHOLDS))
     detector: dict = field(default_factory=dict)  # worker params: quadDecimate, quadSigma, refineEdges, decodeSharpening
@@ -78,23 +79,6 @@ def _relative_file(path: Path, base: Path) -> str:
         raise ValueError(f'{path} is not inside {base}: images[].file must be relative to the session, without "..". '
                          'Write the session (-o) in the photos\' folder or a parent of it.')
     return Path(rel).as_posix()
-
-
-def estimate_camera(width: int, height: int, exif, camera_id: str) -> tuple[dict, dict]:
-    """A rough `exif-estimate` camera: fx = fy from the 35 mm-equivalent focal length, the principal point at the centre,
-    no distortion. Returns (camera, how): how says where the focal length came from."""
-    if exif.focal_35mm:
-        f35, origin = exif.focal_35mm, 'exif-35mm-equivalent'
-    else:
-        f35, origin = DEFAULT_FOCAL_35MM, 'default-26mm-equivalent'
-    fx = f35 / FULL_FRAME_DIAGONAL_MM * float(np.hypot(width, height))
-    camera = {'id': camera_id, 'model': 'opencv', 'width': width, 'height': height, 'fx': _round(fx, 3), 'fy': _round(fx, 3),
-              'cx': _round((width - 1) / 2, 3), 'cy': _round((height - 1) / 2, 3), 'distortion': [0.0, 0.0, 0.0, 0.0, 0.0],
-              'source': 'exif-estimate'}
-    if exif.device():
-        camera['device'] = exif.device()
-    return camera, {'cameraId': camera_id, 'focalFrom': origin, 'focalLength35mm': f35,
-                    **({'focalLengthMm': exif.focal_mm} if exif.focal_mm else {})}
 
 
 def refined(gray: np.ndarray, corners: np.ndarray, marker_id: int, method: str) -> tuple[np.ndarray, str, dict | None]:
@@ -139,6 +123,11 @@ def detect_session(image_paths: list[Path], inventory: dict, out_path: Path, opt
                 if (camera['width'], camera['height']) != (width, height):
                     raise ValueError(f'{path} is {width} × {height} px (upright), but camera {camera["id"]} is '
                                      f'{camera["width"]} × {camera["height"]} px.')
+                if options.fingerprint is not None:
+                    bad, _ = profiles.compare(options.fingerprint, profiles.fingerprint(width, height, loaded.exif),
+                                              options.allow_missing_exif)
+                    if bad:
+                        raise ValueError(f'{path}: profile {camera["id"]} does not hold for this photo: {"; ".join(bad)}.')
                 if not cameras:
                     cameras.append(camera)
                 camera_id = camera['id']

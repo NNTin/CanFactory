@@ -307,6 +307,11 @@ value with its own `distortion` length.
 
 In COLMAP, `opencv` is `FULL_OPENCV` with k4–k6 = 0, or `OPENCV` when k3 = 0.
 
+The cameras come from `cfcal intrinsics` (`tools/calibration/README.md`, "cfcal intrinsics", and the `camera-calibration`
+skill): `board` calibrates from photos of a printed marker sheet, whose sheet layout JSON is the known board; a saved
+**profile** is applied only to photos that match its fingerprint (resolution, orientation, EXIF focal length, zoom, device);
+an `exif-estimate` is a low-confidence fallback, never a calibration.
+
 ### `images[]`
 
 | Field | Type | Meaning |

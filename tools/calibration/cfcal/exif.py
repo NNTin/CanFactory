@@ -18,6 +18,11 @@ DATETIME_ORIGINAL = 0x9003
 OFFSET_TIME_ORIGINAL = 0x9011
 FOCAL_LENGTH = 0x920A
 FOCAL_LENGTH_35MM = 0xA405
+PIXEL_X_DIMENSION, PIXEL_Y_DIMENSION = 0xA002, 0xA003
+FOCAL_PLANE_X_RESOLUTION, FOCAL_PLANE_RESOLUTION_UNIT = 0xA20E, 0xA210
+DIGITAL_ZOOM_RATIO = 0xA404
+#: FocalPlaneResolutionUnit (EXIF 2.3): 2 inch, 3 cm, 4 mm, 5 µm, in mm.
+FOCAL_PLANE_UNIT_MM = {2: 25.4, 3: 10.0, 4: 1.0, 5: 0.001}
 
 #: The diagonal of a 36 × 24 mm frame: a 35 mm-equivalent focal length f35 gives fx ≈ f35 / 43.27 · (the image diagonal, px).
 FULL_FRAME_DIAGONAL_MM = (36.0 ** 2 + 24.0 ** 2) ** 0.5
@@ -32,6 +37,8 @@ class Exif:
     offset_time: str | None = None  # "+01:00"
     make: str | None = None
     model: str | None = None
+    digital_zoom: float | None = None  # DigitalZoomRatio; 0 in EXIF means "not used" and is stored as 1
+    sensor_width_mm: float | None = None  # along the stored image's x: PixelXDimension / FocalPlaneXResolution, when both are sane
     found: bool = False
     error: str | None = None  # why the EXIF block could not be read, if it could not
     tags: dict = field(default_factory=dict)
@@ -54,7 +61,8 @@ class Exif:
         out: dict = {'orientation': self.orientation}
         for key, value in (('focalLengthMm', self.focal_mm), ('focalLength35mm', self.focal_35mm),
                            ('dateTimeOriginal', self.datetime_original), ('offsetTimeOriginal', self.offset_time),
-                           ('make', self.make), ('model', self.model)):
+                           ('make', self.make), ('model', self.model), ('digitalZoomRatio', self.digital_zoom),
+                           ('sensorWidthMm', self.sensor_width_mm)):
             if value is not None:
                 out[key] = value
         return out
@@ -152,11 +160,27 @@ def parse_tiff(block: bytes) -> Exif:
     focal35 = tags.get(FOCAL_LENGTH_35MM)
     if isinstance(focal35, int) and 0 < focal35 < 10000:
         exif.focal_35mm = float(focal35)
+    zoom = tags.get(DIGITAL_ZOOM_RATIO)
+    if isinstance(zoom, float) and 0 <= zoom < 1000:
+        exif.digital_zoom = round(zoom, 4) if zoom > 0 else 1.0
+    exif.sensor_width_mm = _sensor_width(tags)
     for attr, tag in (('datetime_original', DATETIME_ORIGINAL), ('offset_time', OFFSET_TIME_ORIGINAL), ('make', MAKE), ('model', MODEL)):
         value = tags.get(tag)
         if isinstance(value, str) and value.strip():
             setattr(exif, attr, value.strip()[:120])
     return exif
+
+
+def _sensor_width(tags: dict) -> float | None:
+    """The sensor's width (mm) along the stored x axis, from the focal plane resolution, or None. Phones often leave these
+    tags out or fill them wrongly, so only a width of 1–60 mm (a phone sensor up to a full frame and more) is believed."""
+    resolution, unit, pixels = tags.get(FOCAL_PLANE_X_RESOLUTION), tags.get(FOCAL_PLANE_RESOLUTION_UNIT, 2), tags.get(PIXEL_X_DIMENSION)
+    if not isinstance(resolution, float) or resolution <= 0 or not isinstance(pixels, int) or pixels <= 0:
+        return None
+    if not isinstance(unit, int) or unit not in FOCAL_PLANE_UNIT_MM:
+        return None
+    width = pixels / resolution * FOCAL_PLANE_UNIT_MM[unit]
+    return round(width, 4) if 1.0 <= width <= 60.0 else None
 
 
 def _value(order: str, kind: int, num: int, raw: bytes):
