@@ -2,9 +2,9 @@
 
 The calibration tools of #181: small Python CLI commands that agents run locally on a user's photos. They read and write the
 **calibration session** document of [docs/calibration.md](../../docs/calibration.md), and CanFactory itself never sees the
-photos. This directory is the scaffold (#186): the CLI, the shared library of conventions, the session validator and
-`cfcal synth`, a generator of synthetic scenes with known ground truth that every later tool (#187 detect, #188 intrinsics,
-#189 solve, …) is tested against.
+photos. The scaffold (#186) is the CLI, the shared library of conventions, the session validator and `cfcal synth`, a
+generator of synthetic scenes with known ground truth that every later tool is tested against. `cfcal detect` (#187) turns
+photos into observations; #188 intrinsics, #189 solve, … follow.
 
 Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, outside the web, api and worker dependencies.
 
@@ -15,7 +15,8 @@ Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, out
 - [cfcal synth](#cfcal-synth)
 - [Fixtures](#fixtures)
 - [Tests and CI](#tests-and-ci)
-- [Notes for the detect tool (#187)](#notes-for-the-detect-tool-187)
+- [cfcal detect](#cfcal-detect)
+- [Notes](#notes)
 
 ## Setup
 
@@ -34,7 +35,7 @@ PYTHONPATH=tools/calibration .data/calibration-tools/bin/python -m cfcal --help
 
 The dependencies are the ones the owner approved on #181 (question 2): numpy, scipy, opencv-python-headless, jsonschema,
 pupil-apriltags and trimesh, plus pytest. They are pinned: `cfcal synth` is reproducible byte for byte only with these
-versions. OpenCV is the 4.x line (see [Notes](#notes-for-the-detect-tool-187)).
+versions. OpenCV is the 4.x line (see [Notes](#notes)).
 
 **Two threads at most.** Importing `cfcal` caps OpenMP, OpenBLAS, MKL and OpenCV at two threads, the NUC budget for one heavy
 job (AGENTS.md). `CFCAL_THREADS=1` lowers it; nothing raises it. On the NUC, start long runs through `ao-heavy`.
@@ -45,6 +46,7 @@ job (AGENTS.md). `CFCAL_THREADS=1` lowers it; nothing raises it. On the NUC, sta
 | --- | --- |
 | `cfcal synth --seed N --out DIR` | Generate a synthetic scene: images, a ground-truth session and the proxy's STL ([below](#cfcal-synth)). |
 | `cfcal validate FILE…` | Validate sessions or marker inventories, exactly as the browser does. Exit 1 if any is invalid. |
+| `cfcal detect IMAGE… --inventory FILE -o FILE` | Detect tag36h11 markers in photos and write a session of observations ([below](#cfcal-detect)). |
 
 Later issues add their commands as modules in `cfcal/commands/`, each with `NAME`, `HELP`, `configure(parser)` and
 `run(args, argv)`, listed in `cfcal/commands/__init__.py`. Exit codes: 0 done, 1 an invalid session, 2 bad arguments or files.
@@ -101,6 +103,8 @@ The conventions of docs/calibration.md ("Coordinate conventions"), in one place 
 | `cfcal.camera` | The `opencv` model: pinhole with `[k1, k2, p1, p2, k3]` distortion. `project`, `project_world`, `distort`, an exact Newton `undistort` and `ray`. Pixels are in the session's frame (the origin at the centre of the top-left pixel). Tested against `cv2.projectPoints` and `cv2.undistortPoints`. |
 | `cfcal.colmap` | Exchange with COLMAP: `pose_to_colmap` / `pose_from_colmap` (worldFromCamera ↔ COLMAP's cameraFromWorld `qvec`, `tvec`), `pixel_to_colmap` / `pixel_from_colmap` (±0.5 px), `camera_to_colmap` / `camera_from_colmap` (`OPENCV` when k3 = 0, else `FULL_OPENCV`; fisheye and rational models are refused), and `cameras.txt` / `images.txt` lines. `tests/test_colmap.py` checks it against a case computed by hand. |
 | `cfcal.session` | Validation, reading and writing, provenance (above). |
+| `cfcal.exif`, `cfcal.images` | A dependency-free EXIF reader (JPEG APP1, PNG `eXIf`: orientation, focal length, capture time, device) and `load_gray`, which applies the EXIF orientation itself. |
+| `cfcal.detect` | `cfcal detect`'s pipeline: the isolated AprilTag worker, the refinement, the quality measures and the cross-check ([below](#cfcal-detect)). |
 
 ## cfcal synth
 
@@ -204,30 +208,128 @@ PYTHONPATH=tools/calibration .data/calibration-tools/bin/python -m cfcal synth -
 The suite (a couple of minutes on two threads) covers the quaternion and transform round-trips, the camera model against
 OpenCV, the COLMAP exchange against a hand-computed case, the validator against the TypeScript tests' cases, `synth`'s byte
 for byte reproducibility, the ground truth's validity and its corner accuracy, the corner order of both detectors, OpenCV's
-codebook against the AprilTag library, the degradations, the meshes and the fixtures.
+codebook against the AprilTag library, the degradations, the meshes and the fixtures; and `cfcal detect` (`tests/test_detect.py`):
+corner order, detection rate, accuracy, false ids, flags, σ, duplicates, the cross-check, the detector's isolation, EXIF.
 
 The **Calibration tools** workflow (`.github/workflows/calibration-tools.yml`) runs it on every pull request that touches
 `tools/calibration` or the schema, on synthetic data only: Python 3.12, these requirements, no COLMAP or OpenMVS (#181,
 question 3). The fixture comparison allows ±1 grey level on under 0.1 % of pixels and 1e-6 in numbers, so that another CPU's
 last-bit floating point differences don't fail it. Byte-for-byte reproducibility is tested within one machine.
 
-## Notes for the detect tool (#187)
+## cfcal detect
 
-- **Corner order.** OpenCV ArUco (`DICT_APRILTAG_36h11`) returns c0..c3 as they are. pupil-apriltags returns
-  `[c1, c0, c3, c2]`, at every in-plane rotation, so c_k = `corners[(1, 0, 3, 2)[k]]`. `test_pupil_apriltags_corner_order_and_ids`
-  pins it.
-- **Accuracy as they come.** On the clean scene, pupil-apriltags' corners are typically ~0.6 px off the truth, which is
-  consistent with a half-pixel origin difference, and ArUco's sub-pixel refinement ~0.4 px, with up to several px on small or
-  oblique tags. Neither is close to the renders' 0.05 px yet, which leaves room for #187's own refinement and measurement.
-- **pupil-apriltags crashes.** Version 1.0.4.post11, which bundles AprilTag 3.1, corrupts memory in some cases:
-  - On GitHub's runners it segfaults, every run, on one 1800 × 1728 sheet of all 587 tags, but never on the NUC.
-  - On the NUC, in one process with OpenCV's ArUco detector and a synthetic render, it intermittently corrupted the heap at
-    exit (`malloc(): mismatching next->prev_size`), with OpenCV 4.14 and 5.1 alike. Each library alone never did.
+```sh
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal detect shoot/photos/*.jpg \
+  --inventory shoot/inventory.json -o shoot/session.json [--cross-check] [--camera profile.json]
+```
 
-  So the tests run pupil-apriltags in a subprocess (`tests/apriltag_probe.py`), on images like real photos' tag counts (the
-  codebook test uses one tag per image). The cause is not known. #187 should isolate the detector too, and look for a fix or
-  a newer AprilTag.
-- **pupil-apriltags ignores `decode_sharpening`.** Its binding writes `int(decode_sharpening)`, so the default 0.25 becomes
-  0, which turns sharpening off.
+writes a new `canfactory.calibration-session`: the inventory's `markers`, a camera per image size, `images` (with
+`sha256`, `quality.sharpness` and `meanLuma`, `capturedAt` when EXIF has a time with its UTC offset) and `observations`,
+and the inventory's provenance plus a `detect` step. It prints markers per image, images per marker and flag counts, and
+warns about images with no usable marker, markers in no image, unknown ids and ids seen twice in one image. The agents'
+guide is the skill `.claude/skills/apriltag-detection/SKILL.md`.
+
+- **Sizes come from the inventory only.** A detected id that is not in it goes to `extensions["cfcal.detect"].rejected`
+  (`reason: "unknown-id"`, `used: false`) with no size; no marker is invented for it.
+- **Images** must be inside the folder of `-o`: `images[].file` is relative and has no `..`. The id is the file's stem.
+- **EXIF orientation is applied by cfcal** (`cfcal.images.load_gray`: OpenCV reads the stored pixels with
+  `IMREAD_IGNORE_ORIENTATION`, then `apply_orientation`), so all of a photo's coordinates and its `width` × `height` are in the
+  upright image, whatever OpenCV's defaults for a format.
+- **Cameras.** `--camera` takes a known camera (from a session, e.g. a profile or #188's board calibration). Otherwise each
+  image size gets an `exif-estimate` camera: fx = fy = f₃₅ / 43.27 mm × the image diagonal (px), where f₃₅ is EXIF's
+  35 mm-equivalent focal length, or 26 mm (a phone's main lens) when there is none, which `extensions["cfcal.detect"].cameras`
+  says; the principal point at the centre; no distortion.
+
+### The detector
+
+AprilTag 3 through **pupil-apriltags** (owner decision Q2 on #181), with two of its defects worked round and its output
+converted to the session's conventions. Measured on the #186 fixtures (`tests/test_detect.py` pins all of it):
+
+| What | Found | Done about it |
+| --- | --- | --- |
+| **Heap corruption, crashes** | `Detector.__del__` frees the tag family, then calls `apriltag_detector_destroy`, which still reads it (`apriltag_detector_clear_families` → `quick_decode_uninit`): a use-after-free. With glibc's `MALLOC_PERTURB_` it crashes (SIGBUS) whenever the heap exposes it, also on the 587-tag sheet; overwriting the family as a poisoned `free()` would make it crash every time. Detection itself never crashed. | `SafeDetector` destroys the detector first, then the family, and disarms `__del__`. And the detector runs in its own **worker process** (`cfcal/detect/apriltag_worker.py`), which imports neither OpenCV nor cfcal. A native crash or a hang (`--timeout`) fails that image only (`used: false`, the reason in `extensions`); the worker restarts and the run goes on. |
+| **Corner order** | `[c1, c0, c3, c2]` of the canonical c0..c3, at every in-plane rotation. | `canonical[k] = raw[(1, 0, 3, 2)[k]]`. |
+| **Pixel origin** | Raw − truth = (+0.501, +0.501) px on average over 296 corners: AprilTag puts the origin at the top-left pixel's outer corner. | −0.5 px. |
+| **`decode_sharpening` ignored** | The binding writes `int(0.25)` = 0. | The worker writes the double into the C struct (whose layout it checks by reading back AprilTag 3.1's `qtp` defaults). |
+| **Detection rate** | Its defaults (`quad_decimate` 2, no sharpening) found 61 of the 74 sharp, unoccluded tags of ≥ 20 px away from the border. | `quad_decimate` 1 (`--decimate`) and sharpening 0.25: 79 of 79. |
+
+### Corner refinement
+
+`--refine area-edges` (the default) is cfcal's own (`cfcal/detect/refine.py`): profiles across each edge of the black square,
+where the area under (white − I) / (white − black) gives the edge's position whatever its blur; the black and white levels
+from the template fit (below); a robust line per edge; corners at the intersections. `--refine apriltag` keeps AprilTag's
+own corners (its `refine_edges`, −0.5 px). Each observation records the refinement it got (`extensions…observations[].refinement`).
+
+Per-corner error against the ground truth, unoccluded tags of ≥ 20 px on the fixtures:
+
+| | Sharp (79 tags) | 7 px motion blur (6 tags found) |
+| --- | --- | --- |
+| AprilTag's corners, −0.5 px (`--refine apriltag`) | median 0.078, max 0.44 px | median 0.30, max 1.37 px |
+| **`area-edges`** | **median 0.026, max 0.080 px** | **median 0.08, max 0.34 px** |
+| OpenCV `cornerSubPix` on them | median 0.32 px: worse, not offered | |
+
+### What each observation records
+
+The schema's fields: `corners` (c0..c3), `cornerSigmaPx`, `decisionMargin`, `hamming`, `edgePx`, `flags`, `used`. Under
+`extensions["cfcal.detect"].observations[]`, for the same (image, marker): `refinement` and `refinementShiftPx`,
+`sharpness` (variance of the Laplacian over the tag's quad), `blurSigmaPx`, `occludedFraction`, `contrast`, `aspect`,
+`skewDeg`, `crossCheckPx`, `crossCheckRawPx`, and the full `flags`.
+
+**The template fit** (`quality.template_fit`): the ideal tag (its code, the black border and a 1-cell white ring), mapped
+through the corners' homography at 4× and box-filtered down, is fitted to the image as black + contrast · Gaussian(σ) ∗
+ideal for σ from 0.4 to 5 px; the σ with the smallest median residual is the tag's **blur**. Pixels whose residual exceeds
+25 % of the contrast (after a 2 × 2 opening) are the **occluded fraction**. Tags whose ring leaves the image are not fitted.
+
+**Flags.** The schema has `blurry`, `small`, `oblique`, `edge-of-image`, `low-margin`, `hamming` (and `outlier`, for the solve);
+the others live in the extension.
+
+| Flag | When (default) | Effect |
+| --- | --- | --- |
+| `small` | mean edge < 20 px (`--small-px`) | warning |
+| `edge-of-image` | a corner < 10 px from the border (`--border-px`): truncated, or nearly | warning |
+| `blurry` | fitted blur σ > 1.2 px (`--blur-px`); sharp renders fit 0.4 px, 7 px motion blur 1.3–2 px | warning |
+| `oblique` | the shorter pair of opposite edges < 0.5 × the longer, or a corner > 30° from square | warning |
+| `low-margin` | decision margin < 40 | warning |
+| `hamming` | bits corrected > 0 | warning; `used: false` above 1 |
+| `occluded` (extension) | occluded fraction > 1.5 %: on test scenes every covered tag scored ≥ 2.1 %, every clear one ≤ 0.7 %. Covered tags' corners were 1–7 px off. | `used: false` |
+| `unknown-id` (extension) | the id is not in the inventory | rejected |
+| `duplicate-in-image` (extension) | the id appears more than once in the image: two physical markers share it | all of them rejected |
+| `cross-check-disagrees` (extension) | `crossCheckPx` > 0.5 px | warning |
+
+**Corner σ.** `cornerSigmaPx` is a per-axis 1σ:
+σ = 0.016 px · √(30 / edgePx) · √(1 + (blurσ / 0.55)²) · (1 + 50 / decisionMargin), at least 0.02 px (`SIGMA_MODEL`).
+Fitted by maximum likelihood (Rayleigh-distributed corner errors) on the fixtures and two extra scenes (occluded; blurred
+and noisy) with the margin reference fixed. On the fixtures, 58 % of the used corners fall within 1.18σ (the median of
+a 2D Gaussian) and 95 % within 2.45σ. It is calibrated on **renders**: real photos add print, focus and compression error,
+so treat it as a lower bound that the solve rescales from its residuals.
+
+### The cross-check
+
+`--cross-check` runs OpenCV ArUco (`DICT_APRILTAG_36h11`) in cfcal's process: an independent detector and decoder. Its
+corner refinement matters (per-corner error against the truth, clean tags of ≥ 20 px on the ring and mixed fixtures):
+
+| ArUco `cornerRefinementMethod` | Median, p90 |
+| --- | --- |
+| NONE, CONTOUR | 0.64, 1.05 px; 0.68, 0.89 px (pulled 0.5–0.7 px towards the centre) |
+| SUBPIX | 0.38, 0.73 px (pulled 0.28 px inwards; `cornerRefinementWinSize` has no effect, OpenCV 4's relative window decides) |
+| APRILTAG | 0.61, 0.73 px: the same pixel-corner origin, (+0.43, +0.43) px |
+| APRILTAG, −0.5 px | 0.13, 0.26 px, max 0.75 px |
+
+So the cross-check takes ArUco's APRILTAG corners − 0.5 px and refines them like the primary's. `crossCheckPx` compares the
+final corners with those (clean fixtures: median 0.010, max 0.052 px); `crossCheckRawPx` compares each library's corners as
+it gives them (median 0.26, max 0.70 px: ArUco's are the worse). The first says the two quads converge to the same corners
+with the same id and order; the second is the libraries' own disagreement, for the record.
+
+### Limits
+
+Detection gives 2D corners, not 3D: no poses, scale or shape (#189). It cannot tell two markers with one id apart, nor
+find a duplicate id across images. It does not measure sizes, calibrate the lens, see mirrored tags or other families. Under
+strong motion blur, tags of under ~30 px are often not found at all. The thresholds and σ are calibrated on synthetic
+renders, not yet on real photos.
+
+## Notes
+
 - **OpenCV 4.x, not 5.** The pinned 4.14 is the line the wider ecosystem tests against. OpenCV 5.1 drops
   `undistortPointsIter` (its `undistortPoints` takes the criteria instead), which `tests/test_camera.py` uses.
+- `tests/apriltag_probe.py`, which #186's tests use for the raw corner order and the codebook, runs the same `SafeDetector`
+  with pupil-apriltags' effective defaults (`quad_decimate` 2, no sharpening), so those tests see the library as it comes.
