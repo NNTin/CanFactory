@@ -1,6 +1,6 @@
 import { Esp32CaseIllustration } from './Esp32CaseIllustration.tsx';
 import { MagneticCatToyIllustration } from './MagneticCatToyIllustration.tsx';
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
 import { ArrowDownToLine, ArrowLeft, ArrowRight, Atom, BookOpen, Box, Check, ChevronDown, CircleAlert, FileUp, Layers3, LoaderCircle, RotateCcw, ShoppingBasket, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { api } from '@canfactory/client';
 import { artifactFormat, controlRange, controlShown, decodeLogo, findModel, findPartFamily, modelBom, models, modelUsage, offeredOptions, parts, partOptionOffered, resolveAssembly, SVG_MAX_BYTES, SvgError, svgToLogo, validateParameters, type Control, parameterString, type ModelDefinition, type ParameterValue, type ParameterValues } from '@canfactory/contracts';
@@ -666,6 +666,23 @@ function Editor({ model }: { model: ModelDefinition }) {
   </>;
 }
 
+/** The calibration page is text and SVG only, but it loads as its own chunk, so it adds nothing to startup (and its later generator neither). */
+const CalibrationPage = lazy(() => import('./CalibrationPage.tsx').then(module => ({ default: module.CalibrationPage })));
+/**
+ * Catches a lazy page whose chunk fails to load (offline, or a tab still on an older build whose hashed chunk is gone after a redeploy),
+ * so that only the page shows an error and the header and the rest of the app stay usable. React.lazy keeps the failed import, so the
+ * way out is a reload, which also fetches the current build.
+ */
+class PageLoadBoundary extends Component<{ page: string; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  override render() {
+    return this.state.failed
+      ? <div className="empty-state" role="alert"><CircleAlert size={30} /><h1>Could not load the {this.props.page}.</h1><p>Check your connection, then reload to get the current version of CanFactory.</p>
+        <button type="button" className="secondary-button" onClick={() => { window.location.reload(); }}><RotateCcw size={15} aria-hidden="true" /> Reload</button></div>
+      : this.props.children;
+  }
+}
 const LIBRARY: Route = { view: 'models', model: null };
 /** The page a hash names; an empty or unknown hash is the model library. */
 const routeOf = (hash: string): Route => parseHash(hash) ?? LIBRARY;
@@ -705,6 +722,7 @@ export function App() {
         <button type="button" className="library-link" aria-current={route.view === 'models' ? 'page' : undefined} onClick={openLibrary}>Model library <span>{models.length.toString().padStart(2, '0')}</span></button>
         <button type="button" className="library-link" aria-current={partsRoute ? 'page' : undefined} onClick={openParts}>Parts library <span>{parts.length.toString().padStart(2, '0')}</span></button>
         <button type="button" className="library-link" aria-current={route.view === 'concepts' || route.view === 'catio-planner' ? 'page' : undefined} onClick={() => navigate({ view: 'concepts', concept: 'catio', subassembly: null })}>Catio concept</button>
+        <button type="button" className="library-link" aria-current={route.view === 'calibration' ? 'page' : undefined} onClick={() => navigate({ view: 'calibration' })}>Calibration</button>
         {(shopping.enabled || buyList.length > 0) && <button type="button" className="library-link" aria-current={route.view === 'buy-list' ? 'page' : undefined} onClick={() => navigate({ view: 'buy-list' })}><ShoppingBasket size={13} aria-hidden="true" /> Buy list <span>{new Set(buyList.map(item => item.partId)).size.toString().padStart(2, '0')}</span></button>}
         <span className="local-badge"><i /> Local workspace</span></div>
     </header>
@@ -712,6 +730,8 @@ export function App() {
       {route.view === 'buy-list' || route.view === 'disclosure' || route.view === 'privacy' ? <>
         <div className="breadcrumb"><button type="button" onClick={openLibrary}><ArrowLeft size={13} /> Model library</button><span>/</span><span>{{ 'buy-list': 'Buy list', disclosure: 'Disclosure', privacy: 'Privacy' }[route.view]}</span></div>
         {route.view === 'buy-list' ? <BuyListPage /> : route.view === 'disclosure' ? <DisclosurePage /> : <PrivacyPage />}</>
+        : route.view === 'calibration' ? <><div className="breadcrumb"><button type="button" onClick={openLibrary}><ArrowLeft size={13} /> Model library</button><span>/</span><span>Calibration</span></div>
+        <PageLoadBoundary page="calibration page"><Suspense fallback={<div className="empty-state" role="status"><LoaderCircle className="spin" size={30} /><p>Loading the calibration page…</p></div>}><CalibrationPage /></Suspense></PageLoadBoundary></>
         : route.view === 'catio-planner' ? <><div className="breadcrumb"><button type="button" onClick={openLibrary}><ArrowLeft size={13} /> Model library</button><span>/</span>
         <button type="button" onClick={() => navigate({ view: 'concepts', concept: 'catio', subassembly: null })}>Catio concept</button><span>/</span><span>Planner</span></div>
         <CatioPlannerRoute /></>
