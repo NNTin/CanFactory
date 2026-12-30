@@ -69,7 +69,7 @@ referential checks with the same JSON Pointer paths and messages, at most 100 is
 TypeScript tests' cases. Schema messages come from `jsonschema`, so their wording differs from TypeBox's; their paths match.
 The schema is not changed here: `npm run contracts:generate` owns it.
 
-Two points where the TypeScript side is easy to mirror wrongly:
+Three points where the TypeScript side is easy to mirror wrongly:
 
 - **The size gate counts UTF-16 code units, not bytes.** The TypeScript check is `JSON.stringify(value).length` against
   `CALIBRATION_LIMITS.bytes` (10 000 000). `cfcal.session.json_length` reproduces that count exactly: ECMAScript number
@@ -79,6 +79,14 @@ Two points where the TypeScript side is easy to mirror wrongly:
 - **Extension keys are meant to be namespaced** (`cfcal.debug`), but the schema only requires a slug, so `debug` is valid
   there. `extension_warnings(doc)` reports keys without a `.`, and `cfcal validate` prints them as warnings, not errors, so
   that it accepts what the browser accepts.
+- **Patterns are JavaScript regular expressions.** TypeBox runs each `pattern` and `patternProperties` key as
+  `new RegExp(pattern, 'u')`; `jsonschema` would run them with Python's `re`, where `$` also matches before a trailing
+  newline, `.` matches `\r`, U+2028 and U+2029, `\d` and `\w` are Unicode and `\s` differs. `cfcal.session.js_pattern`
+  translates them when the schema loads (`$` → `\Z`, `.` → no line terminator, `\s` → JavaScript's set, `(?a)`), and refuses
+  what Python cannot mirror (`\p{…}`, named groups, inline flags…) instead of matching differently. A differential test runs
+  every schema pattern and a set of stress patterns on mutated samples (line terminators, Unicode spaces and digits, astral
+  and lone-surrogate characters) and every single character in both Python and Node. Lengths need nothing: TypeBox's
+  `minLength`/`maxLength` count code points, as Python does.
 
 Python's `json` reads `NaN` and `Infinity`, which JSON cannot hold; `cfcal.session.parse` refuses them, like `JSON.parse`.
 

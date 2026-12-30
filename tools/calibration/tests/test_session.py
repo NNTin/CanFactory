@@ -11,7 +11,7 @@ import pytest
 
 from cfcal.camera import Camera
 from cfcal.markers import corner_model, edge_mm
-from cfcal.session import (REPO_ROOT, Issue, SessionError, extension_warnings, js_number, js_pattern, json_length, parse, read_session,
+from cfcal.session import (JS_SPACE, REPO_ROOT, Issue, SessionError, extension_warnings, js_number, js_pattern, json_length, parse, read_session,
                            run_step, validate, write_session)
 from cfcal.transforms import Pose
 
@@ -270,11 +270,19 @@ def test_js_pattern():
     assert js_pattern('^a\\$b[$]$') == '(?a)^a\\$b[$]\\Z'  # an escaped $ and a $ in a class are literal
     assert js_pattern('^[\\]$]x$') == '(?a)^[\\]$]x\\Z'
     assert js_pattern('^a.b[.]\\.$') == '(?a)^a[^\\n\\r\\u2028\\u2029]b[.]\\.\\Z'
+    assert js_pattern('\\s[\\s]\\S') == f'(?a)[{JS_SPACE}][{JS_SPACE}][^{JS_SPACE}]'
+    assert js_pattern('[a[&&~~||]') == '(?a)[a\\[\\&\\&\\~\\~\\|\\|]'
+    assert js_pattern('(?:a)(?=b)(?!c)(?<=d)(?<!e)\\u0041') == '(?a)(?:a)(?=b)(?!c)(?<=d)(?<!e)\\u0041'
 
 
-@pytest.mark.skipif(shutil.which('node') is None, reason='node is not installed')
-def test_every_schema_pattern_matches_like_node():
-    import re
+@pytest.mark.parametrize('pattern', ['\\p{L}', '\\P{L}', '(?<n>a)\\k<n>', '\\cJ', '\\u{41}', '\\u41', '\\uD83D\\uDE00', '(?i:a)',
+                                     '(?i)a', '[\\S]', '[]', '[^]', 'a\\'])
+def test_js_pattern_refuses_what_python_cannot_mirror(pattern):
+    with pytest.raises(ValueError, match='no Python equivalent'):
+        js_pattern(pattern)
+
+
+def schema_patterns() -> list[str]:
     schema = json.loads((REPO_ROOT / 'docs' / 'schemas' / 'calibration-session.schema.json').read_text())
     patterns = set()
 
@@ -290,12 +298,66 @@ def test_every_schema_pattern_matches_like_node():
             for item in node:
                 walk(item)
     walk(schema)
-    samples = ['IMG_0012', 'IMG_0012\n', 'a' * 64, 'a' * 64 + '\n', 'cfcal.synth', 'cfcal.synth\n', 'photos/a.jpg', 'photos/a.jpg\n',
-               '/etc/passwd', 'a/../b', '2026-12-29T18:00:00Z', '2026-12-29T18:00:00Z\n', '２０２６-12-29T18:00:00Z', 'C:x', '', 'x y', 'é',
-               'a\rb', 'a\u2028b', 'a\u2029b', 'photos/a\rb.jpg', 'a\u2028b.stl', 'a\nb']
-    cases = [[p, s] for p in sorted(patterns) for s in samples]
-    script = 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(JSON.parse(s).map(([p,v])=>new RegExp(p).test(v)))))'
-    result = subprocess.run(['node', '-e', script], input=json.dumps(cases).encode(), capture_output=True, check=True)
-    expected = json.loads(result.stdout)
-    actual = [re.search(js_pattern(p), s) is not None for p, s in cases]
+    return sorted(patterns)
+
+
+def node(script: str, data):
+    """`script` run by Node on `data`, with `input` the parsed JSON; it prints the result as JSON."""
+    wrapped = f'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{{const input=JSON.parse(s);console.log(JSON.stringify({script}))}})'
+    result = subprocess.run(['node', '-e', wrapped], input=json.dumps(data).encode(), capture_output=True, check=True)
+    return json.loads(result.stdout)
+
+
+#: Patterns that exercise each construct the translator handles, besides the schema's own.
+STRESS_PATTERNS = ['^\\s+$', '^\\S+$', '^a\\sb$', '^[\\s]+$', '^[^\\s]+$', '^[\\s\\d]$', '^\\w+$', '^\\W$', '^[\\w.]+$', '\\bab\\b',
+                   '\\Bb', '^\\d+$', '^\\D$', '^[\\d]+$', '^a.c$', '^.+$', '^[^x]$', '^a$|^b$', '(a|b$)', '^x*$', '^[a[b]$',
+                   '^[a&&b]$', '^\\u0041$', '^(?:a|b)(?=c).(?<!x)$']
+#: Strings valid for one pattern or another; each pattern must accept at least one of them.
+VALID = ['IMG_0012', 'a' * 64, '0123456789abcdef' * 4, 'cfcal.synth', 'cfcal', 'photos/a.jpg', 'mesh/scene.stl', '2026-12-29T18:00:00Z',
+         '2026-12-29T18:00:00.123+01:00', 'board-1', 'my_board.v2', 'a', 'b', 'ab', 'a b', 'abc', 'acx', 'x', 'xx', '1', '12', 'a_b',
+         ' ', '\t', 'A']
+#: What is inserted into each valid string: line terminators, spaces JavaScript's \s knows, non-ASCII digits and letters
+#: (Kelvin sign, dotless i…), an astral character, a lone surrogate, controls and path punctuation.
+INSERTS = ['\n', '\r', '\r\n', '\u2028', '\u2029', '\u0085', '\t', '\v', '\f', ' ', '\u00a0', '\ufeff', '\u3000', '\u1680', '\u200a',
+           '\u202f', '\u205f', '\u180e', '\u0663', '\uff12', '\U0001d7d8', 'é', '\u212a', 'ß', 'ı', 'İ', '😀', '\ud800', '\x00', '\x1c',
+           '/', '\\', '.', '..', '-', '_', 'A', '0']
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node is not installed')
+def test_every_schema_pattern_matches_like_node():
+    """A differential check against Node, with the `u` flag TypeBox uses: every schema pattern and patternProperties key, and
+    the stress patterns, on each valid string, the empty string, and each valid string with an insert at its start, middle
+    and end or with a space around it."""
+    import re
+    patterns = schema_patterns() + STRESS_PATTERNS
+    cases = [[p, v] for p in patterns for v in VALID]
+    valid = node('input.map(([p,v])=>new RegExp(p,"u").test(v))', cases)
+    accepted = {p: [v for (q, v), ok in zip(cases, valid) if ok and q == p] for p in patterns}
+    assert [p for p in schema_patterns() if not accepted[p]] == []
+
+    cases = []
+    for p in patterns:
+        samples = {'', ' '}
+        for v in accepted[p] or VALID:
+            samples |= {' ' + v, v + ' '} | {x for c in INSERTS for x in (c + v, v[:len(v) // 2] + c + v[len(v) // 2:], v + c)}
+        cases += [[p, v] for v in sorted(samples)]
+    expected = node('input.map(([p,v])=>new RegExp(p,"u").test(v))', cases)
+    compiled = {p: re.compile(js_pattern(p)) for p in patterns}
+    actual = [compiled[p].search(v) is not None for p, v in cases]
     assert [c for c, a, e in zip(cases, actual, expected) if a != e] == []
+    assert len(cases) > 20_000
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node is not installed')
+def test_pattern_atoms_match_like_node_on_every_character():
+    """`.`, `\\s`, `\\d`, `\\w`, `\\b` and their complements on every BMP code point (surrogates included) and some astral ones."""
+    import re
+    atoms = ['^.$', '^\\s$', '^\\S$', '^[\\s]$', '^[^\\s]$', '^\\d$', '^\\D$', '^\\w$', '^\\W$', '^[^x]$', '\\b', '^\\B$']
+    points = list(range(0x10000)) + [0x10000, 0x1D7D8, 0x1F600, 0xE0001, 0xF0000, 0x10FFFF]
+    script = ('input.atoms.map(a=>{const r=new RegExp(a,"u");'
+              'return input.points.map(c=>r.test(String.fromCodePoint(c))?"1":"0").join("")})')
+    expected = node(script, {'atoms': atoms, 'points': points})
+    for atom, want in zip(atoms, expected):
+        r = re.compile(js_pattern(atom))
+        got = ''.join('1' if r.search(chr(c)) else '0' for c in points)
+        assert [f'U+{c:04X}' for c, g, w in zip(points, got, want) if g != w][:10] == [], atom

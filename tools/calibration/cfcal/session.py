@@ -15,8 +15,9 @@ Two differences from the TypeScript validator, both deliberate:
   namespace (`cfcal.debug`, not `debug`); they are warnings, not issues, so that a document the browser accepts is accepted
   here. cfcal writes only `cfcal.*` keys.
 
-Patterns are the schema's ECMAScript regular expressions; `js_pattern` translates them so that Python's `re` matches the same
-strings (no `$` before a trailing newline, ASCII-only `\\d`).
+Patterns are the schema's ECMAScript regular expressions, run with the `u` flag as TypeBox runs them; `js_pattern` translates
+them so that Python's `re` matches the same strings (`$`, `.`, `\\s`, ASCII `\\d`; see its docstring), and a differential test
+checks it against Node.
 """
 from __future__ import annotations
 
@@ -73,33 +74,77 @@ def _validator(path: Path = SCHEMA_PATH) -> jsonschema.Draft7Validator:
 
 #: JavaScript's `.` without the `s` flag: anything but a line terminator. Python's `.` excludes only `\\n`.
 JS_DOT = '[^\\n\\r\\u2028\\u2029]'
+#: The members of JavaScript's `\\s`: WhiteSpace and LineTerminator, Unicode's Zs included. Python's, with `(?a)`, is ASCII.
+JS_SPACE = '\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff'
+_HEX4 = frozenset('0123456789abcdefABCDEF')
 
 
 def js_pattern(pattern: str) -> str:
-    """A JSON Schema `pattern` (ECMAScript, as TypeBox runs it) as a Python `re` pattern that matches the same strings.
+    """A JSON Schema `pattern` as TypeBox runs it (`new RegExp(pattern, 'u')`) as a Python `re` pattern that matches the same
+    strings.
 
-    Python's `$` also matches just before a trailing newline, and its `\\d`, `\\w` and `\\b` are Unicode-aware; JavaScript's are
-    neither. Python's `.` excludes only `\\n`; JavaScript's (no `s` flag) also `\\r`, U+2028 and U+2029. So `(?a)` makes the
-    classes ASCII, and outside a character class every unescaped `$` anchor becomes `\\Z`, the true end of the string, and
-    every unescaped `.` becomes `JS_DOT`. Without this, `"IMG_0001\\n"`, a sha256 with a trailing newline or a file name with
-    a `\\r` would pass here and fail in the browser.
+    With the `u` flag JavaScript, like Python, matches code points, and its `\\d`, `\\w` and `\\b` are ASCII; Python's `$`
+    also matches just before a trailing newline, its `.` excludes only `\\n` and its `\\s` (ASCII under `(?a)`) misses
+    JavaScript's Unicode spaces. So `(?a)` makes `\\d`, `\\w` and `\\b` ASCII and, outside a character class, every `$` anchor
+    becomes `\\Z` (the true end of the string) and every `.` becomes `JS_DOT`; `\\s` and `\\S` become JavaScript's set
+    `JS_SPACE`. `[`, `&`, `~` and `|` in a class are escaped: literal in JavaScript, set operators to come in Python.
+
+    What Python cannot mirror is refused with a ValueError rather than matched differently: `\\p{…}`, `\\k<…>`, `\\cX`,
+    `\\u{…}`, a surrogate `\\uXXXX` (a pair is one code point in JavaScript, two in Python), named groups, inline flags, `\\S`
+    in a class, and the empty classes `[]` and `[^]`. Without the translation, `"IMG_0001\\n"`, a sha256 with a trailing
+    newline or a file name with a `\\r` would pass here and fail in the browser.
     """
-    out, escaped, in_class = [], False, False
-    for ch in pattern:
-        if escaped:
-            out.append(ch); escaped = False
-        elif ch == '\\':
-            out.append(ch); escaped = True
-        elif in_class:
-            out.append(ch); in_class = ch != ']'
+    def refuse(what: str):
+        raise ValueError(f'Pattern {pattern!r}: {what} has no Python equivalent.')
+
+    out, i, n, in_class = [], 0, len(pattern), False
+    while i < n:
+        ch = pattern[i]
+        if ch == '\\':
+            if i + 1 == n:
+                refuse('a trailing backslash')
+            e = pattern[i + 1]
+            if e in 'pPkc':
+                refuse(f'\\{e}')
+            if e == 'u':
+                digits = pattern[i + 2:i + 6]
+                if len(digits) < 4 or not set(digits) <= _HEX4:
+                    refuse('\\u{…} or a short \\u escape')
+                if 0xD800 <= int(digits, 16) <= 0xDFFF:
+                    refuse('a surrogate \\u escape')
+                out.append(pattern[i:i + 6]); i += 6
+                continue
+            if e == 's':
+                out.append(JS_SPACE if in_class else f'[{JS_SPACE}]')
+            elif e == 'S':
+                if in_class:
+                    refuse('\\S in a character class')
+                out.append(f'[^{JS_SPACE}]')
+            else:
+                out.append(ch + e)
+            i += 2
+            continue
+        if in_class:
+            if ch == ']':
+                in_class = False
+                out.append(ch)
+            else:
+                out.append('\\' + ch if ch in '[&~|' else ch)
         elif ch == '[':
-            out.append(ch); in_class = True
+            j = i + 2 if pattern.startswith('[^', i) else i + 1
+            if j < n and pattern[j] == ']':
+                refuse('an empty class')
+            out.append(pattern[i:j]); in_class = True; i = j
+            continue
+        elif ch == '(' and pattern.startswith('(?', i) and not pattern.startswith(('(?:', '(?=', '(?!', '(?<=', '(?<!'), i):
+            refuse('a named group or inline flags')
         elif ch == '$':
             out.append('\\Z')
         elif ch == '.':
             out.append(JS_DOT)
         else:
             out.append(ch)
+        i += 1
     return '(?a)' + ''.join(out)
 
 
