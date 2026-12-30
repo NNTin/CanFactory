@@ -1,0 +1,52 @@
+name: Calibration tools
+
+# The Python calibration tools (tools/calibration, #186): pytest on synthetic data only. No COLMAP or OpenMVS
+# (#181, question 3).
+on:
+  push:
+    branches: [develop]
+    paths:
+      - tools/calibration/**
+      - docs/schemas/calibration-session.schema.json
+      - docs/schemas/examples/**
+      - .github/workflows/calibration-tools.yml
+  pull_request:
+    branches: [develop]
+    paths:
+      - tools/calibration/**
+      - docs/schemas/calibration-session.schema.json
+      - docs/schemas/examples/**
+      - .github/workflows/calibration-tools.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: calibration-tools-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: cfcal pytest (synthetic data)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The tools' own budget (tools/calibration/README.md): at most two threads.
+      CFCAL_THREADS: '2'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: tools/calibration/requirements.txt
+
+      - name: Install the pinned requirements
+        run: python -m pip install -r tools/calibration/requirements.txt
+
+      - name: Run the tests
+        run: python -m pytest tools/calibration
