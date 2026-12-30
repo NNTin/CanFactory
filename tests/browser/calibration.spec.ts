@@ -110,3 +110,21 @@ test('stacks the section nav above the content on a phone, without sideways scro
   await page.setViewportSize({ width: 1440, height: 1100 });
   expect(await nav.evaluate(node => getComputedStyle(node).position)).toBe('sticky');
 });
+
+test('keeps the app usable when the page’s chunk fails to load', async ({ page }) => {
+  // A tab on an older build after a redeploy, or offline: the lazy chunk's request fails (dev: /src/CalibrationPage.tsx, build: /assets/CalibrationPage-*.js).
+  await page.route(url => /\/CalibrationPage[^/]*\.(tsx|js)$/.test(url.pathname), route => route.abort());
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Useful things. Made to fit.' })).toBeVisible();
+  await page.getByRole('banner').getByRole('button', { name: 'Calibration' }).click();
+  await expect(page.getByRole('alert')).toContainText('Could not load the calibration page.');
+  await expect(page.getByRole('button', { name: 'Reload' })).toBeVisible();
+  // Only the page failed: the header still works.
+  await page.getByRole('banner').getByRole('button', { name: /Parts library/ }).click();
+  await expect(page).toHaveURL(/#\/parts$/);
+  // Once the chunk loads again, a reload (the alert's button) brings the page back.
+  await page.unrouteAll();
+  await page.goto('/#/calibration');
+  await page.getByRole('button', { name: 'Reload' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Calibration' })).toBeVisible();
+});
