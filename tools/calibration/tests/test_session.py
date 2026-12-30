@@ -249,6 +249,8 @@ def test_run_step_validates_and_appends_provenance(tmp_path):
     (['images', 0, 'id'], 'IMG_0012\n'),
     (['cameras', 0, 'id'], 'phone-main\n'),
     (['images', 0, 'file'], 'photos/IMG_0012.jpg\n'),
+    (['images', 0, 'file'], 'photos/a\rb.jpg'),  # JavaScript's . excludes \r, U+2028 and U+2029 too
+    (['reconstruction', 'mesh', 'file'], 'a\u2028b.stl'),
     (['provenance', 0, 'at'], '２０２６-12-29T18:00:00Z'),  # full-width digits: \d is ASCII in JavaScript
     (['provenance', 0, 'step'], 'inventory\n'),
 ])
@@ -267,6 +269,7 @@ def test_js_pattern():
     assert js_pattern('^[0-9a-f]{64}$') == '(?a)^[0-9a-f]{64}\\Z'
     assert js_pattern('^a\\$b[$]$') == '(?a)^a\\$b[$]\\Z'  # an escaped $ and a $ in a class are literal
     assert js_pattern('^[\\]$]x$') == '(?a)^[\\]$]x\\Z'
+    assert js_pattern('^a.b[.]\\.$') == '(?a)^a[^\\n\\r\\u2028\\u2029]b[.]\\.\\Z'
 
 
 @pytest.mark.skipif(shutil.which('node') is None, reason='node is not installed')
@@ -288,7 +291,8 @@ def test_every_schema_pattern_matches_like_node():
                 walk(item)
     walk(schema)
     samples = ['IMG_0012', 'IMG_0012\n', 'a' * 64, 'a' * 64 + '\n', 'cfcal.synth', 'cfcal.synth\n', 'photos/a.jpg', 'photos/a.jpg\n',
-               '/etc/passwd', 'a/../b', '2026-12-29T18:00:00Z', '2026-12-29T18:00:00Z\n', '２０２６-12-29T18:00:00Z', 'C:x', '', 'x y', 'é']
+               '/etc/passwd', 'a/../b', '2026-12-29T18:00:00Z', '2026-12-29T18:00:00Z\n', '２０２６-12-29T18:00:00Z', 'C:x', '', 'x y', 'é',
+               'a\rb', 'a\u2028b', 'a\u2029b', 'photos/a\rb.jpg', 'a\u2028b.stl', 'a\nb']
     cases = [[p, s] for p in sorted(patterns) for s in samples]
     script = 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(JSON.parse(s).map(([p,v])=>new RegExp(p).test(v)))))'
     result = subprocess.run(['node', '-e', script], input=json.dumps(cases).encode(), capture_output=True, check=True)

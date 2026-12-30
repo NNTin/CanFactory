@@ -71,13 +71,18 @@ def _validator(path: Path = SCHEMA_PATH) -> jsonschema.Draft7Validator:
     return jsonschema.Draft7Validator(_js_patterns(schema))
 
 
+#: JavaScript's `.` without the `s` flag: anything but a line terminator. Python's `.` excludes only `\\n`.
+JS_DOT = '[^\\n\\r\\u2028\\u2029]'
+
+
 def js_pattern(pattern: str) -> str:
     """A JSON Schema `pattern` (ECMAScript, as TypeBox runs it) as a Python `re` pattern that matches the same strings.
 
     Python's `$` also matches just before a trailing newline, and its `\\d`, `\\w` and `\\b` are Unicode-aware; JavaScript's are
-    neither. So `(?a)` makes the classes ASCII, and every `$` anchor (unescaped, outside a character class) becomes `\\Z`, the
-    true end of the string. Without this, `"IMG_0001\\n"` or a sha256 with a trailing newline would pass here and fail in the
-    browser.
+    neither. Python's `.` excludes only `\\n`; JavaScript's (no `s` flag) also `\\r`, U+2028 and U+2029. So `(?a)` makes the
+    classes ASCII, and outside a character class every unescaped `$` anchor becomes `\\Z`, the true end of the string, and
+    every unescaped `.` becomes `JS_DOT`. Without this, `"IMG_0001\\n"`, a sha256 with a trailing newline or a file name with
+    a `\\r` would pass here and fail in the browser.
     """
     out, escaped, in_class = [], False, False
     for ch in pattern:
@@ -91,6 +96,8 @@ def js_pattern(pattern: str) -> str:
             out.append(ch); in_class = True
         elif ch == '$':
             out.append('\\Z')
+        elif ch == '.':
+            out.append(JS_DOT)
         else:
             out.append(ch)
     return '(?a)' + ''.join(out)
