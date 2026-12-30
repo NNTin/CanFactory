@@ -164,11 +164,9 @@
           },
           "model": {
             "enum": [
-              "pinhole",
-              "opencv",
-              "opencv-fisheye"
+              "opencv"
             ],
-            "description": "The projection model: pinhole, opencv (k1 k2 p1 p2 k3) or opencv-fisheye (k1 k2 k3 k4)."
+            "description": "The projection model. v1 has only opencv: pinhole projection with radial-tangential distortion [k1, k2, p1, p2, k3]."
           },
           "width": {
             "type": "integer",
@@ -214,8 +212,8 @@
               "maximum": 1000,
               "description": "A coefficient."
             },
-            "maxItems": 8,
-            "description": "Distortion coefficients in OpenCV’s order; the length the model takes."
+            "maxItems": 5,
+            "description": "Distortion coefficients in OpenCV’s order, the length the model takes: opencv [k1, k2, p1, p2, k3]."
           },
           "source": {
             "enum": [
@@ -267,7 +265,7 @@
                   "maximum": 1000,
                   "description": "σ of a coefficient."
                 },
-                "maxItems": 8,
+                "maxItems": 5,
                 "description": "σ of each `distortion` coefficient, the same length."
               }
             },

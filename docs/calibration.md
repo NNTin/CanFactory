@@ -214,19 +214,22 @@ Every object rejects unknown properties, except `extensions`. Every array, strin
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `id` | id | e.g. `phone-main`. Unique. |
-| `model` | `pinhole` \| `opencv` \| `opencv-fisheye` | The projection model; it fixes the length of `distortion`. |
+| `model` | `opencv` | The projection model; it fixes the length of `distortion`. v1 has only `opencv` (below). |
 | `width`, `height` | integer px | The image size the intrinsics hold for. |
 | `fx`, `fy` | > 0 px | Focal lengths. |
 | `cx`, `cy` | px | Principal point, in the image frame above. |
-| `distortion` | number[] | `pinhole`: `[]`. `opencv`: `[k1, k2, p1, p2, k3]`. `opencv-fisheye`: `[k1, k2, k3, k4]`. |
+| `distortion` | number[] | `opencv`: `[k1, k2, p1, p2, k3]`. Five zeros for a camera without distortion. |
 | `source` | `profile` \| `board` \| `self` \| `exif-estimate` | A stored profile, a board calibration (#188), self-calibration in the solve, or a rough estimate from EXIF. |
 | `rmsPx` | px, optional | RMS reprojection error of the calibration that produced them. |
 | `stddev` | optional | 1σ of `fx`, `fy`, `cx`, `cy` and of each `distortion` coefficient (same length). |
 | `device` | label, optional | Display only, e.g. `Pixel 8, main 1×`. |
 
-The camera models map onto COLMAP's as `pinhole` → `PINHOLE`, `opencv` → `FULL_OPENCV` (k4–k6 = 0, or `OPENCV` when k3 = 0),
-`opencv-fisheye` → `OPENCV_FISHEYE`. **Fisheye:** `opencv-fisheye` is an allowed value in v1 so that documents don't need a
-new schema version if it is needed, but no v1 tool writes it yet (#181, open question 6).
+**One camera model in v1.** Photos come from the phone's main lens (owner decision on #181, question 6). So `opencv` is the
+only model: the pinhole projection with OpenCV's radial-tangential distortion, `cv::calibrateCamera`'s five coefficients. There
+is no fisheye model. A later model, such as `opencv-fisheye` (`[k1, k2, k3, k4]`), is a non-breaking addition: a new allowed
+value with its own `distortion` length.
+
+In COLMAP, `opencv` is `FULL_OPENCV` with k4–k6 = 0, or `OPENCV` when k3 = 0.
 
 ### `images[]`
 
@@ -321,7 +324,7 @@ empty list means the document is valid. It returns at most 100 issues.
    `validation`.
 4. **Unique:** `(family, id)` in `markers`; camera ids; image ids; `(imageId, family, markerId)` in `observations`; component
    ids; one camera pose per image; one marker pose per marker; validation check ids.
-5. **Cameras:** `distortion` has the length the model takes (0, 5 or 4), and so has `stddev.distortion` when given.
+5. **Cameras:** `distortion` has the length the model takes (5 for `opencv`), and so has `stddev.distortion` when given.
 6. **Images:** each references a known camera and has its `width` × `height`.
 7. **Observations:**
    - each references a known image and a known marker;
@@ -394,7 +397,7 @@ The epic (#181) proposed the document's shape; this is v1 as built. The changes:
   "anchor flat on the support" assumption.
 - **Markers by (family, id) everywhere.** `components[].markerIds` became `markers: [{ family, markerId }]`, and `markerPoses`
   gained `family`, so that a second family later needs no change of shape.
-- **Camera models named.** `model` is `pinhole`, `opencv` or `opencv-fisheye`, each with a fixed `distortion` length. `fx`, `fy`
+- **Camera model named.** `model` is `opencv` only, with a fixed `distortion` length (no fisheye in v1, #181 question 6). `fx`, `fy`
   must be positive (the epic's sample had placeholder zeros). `stddev` has named fields instead of a free object, and `device`
   is added for display.
 - **Images:** `sha256` is optional, since an agent may not hash every photo; `used` and `quality.meanLuma` are added.

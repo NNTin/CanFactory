@@ -106,12 +106,16 @@ describe('calibration session', () => {
       .toEqual([{ path: '/images/0', message: 'Image IMG_0012 is 3000 × 4000 px, but camera phone-main is 4000 × 3000 px: intrinsics hold for one size and orientation.' }]);
   });
 
-  it('matches the distortion to the camera model, fisheye included', () => {
+  it('matches the distortion to the camera model, and has only opencv in v1', () => {
     expect(issuesAfter(d => { required(d.cameras?.[0]).distortion = [0, 0, 0, 0]; }))
       .toEqual([{ path: '/cameras/0/distortion', message: 'The opencv model has 5 distortion coefficients, not 4.' }]);
-    expect(issuesAfter(d => { const camera = required(d.cameras?.[0]); camera.model = 'opencv-fisheye'; camera.distortion = [0.01, 0, 0, 0]; delete camera.stddev; })).toEqual([]);
-    expect(issuesAfter(d => { const camera = required(d.cameras?.[0]); camera.model = 'pinhole'; camera.distortion = []; delete camera.stddev; })).toEqual([]);
-    expect(paths(d => { required(d.cameras?.[0]).model = 'opencv-fisheye'; })).toEqual(['/cameras/0/distortion', '/cameras/0/stddev/distortion']);
+    expect(issuesAfter(d => { required(d.cameras?.[0]).distortion = []; }))
+      .toEqual([{ path: '/cameras/0/distortion', message: 'The opencv model has 5 distortion coefficients, not 0.' }]);
+    expect(issuesAfter(d => { const camera = required(d.cameras?.[0]); camera.distortion = [0, 0, 0, 0, 0]; delete camera.stddev; })).toEqual([]);
+    expect(paths(d => { required(d.cameras?.[0]).stddev = { distortion: [0.1] }; })).toEqual(['/cameras/0/stddev/distortion']);
+    // no fisheye or other model in v1 (#181, question 6)
+    expect(paths(d => { (required(d.cameras?.[0]) as { model: string }).model = 'opencv-fisheye'; })).toContain('/cameras/0/model');
+    expect(paths(d => { (required(d.cameras?.[0]) as { model: string }).model = 'pinhole'; })).toContain('/cameras/0/model');
   });
 
   it('wants unit, canonical quaternions', () => {

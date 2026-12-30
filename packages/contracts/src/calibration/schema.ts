@@ -49,14 +49,15 @@ export const CALIBRATION_MARKER_FAMILIES = ['tag36h11'] as const;
 export type CalibrationMarkerFamily = typeof CALIBRATION_MARKER_FAMILIES[number];
 
 /**
- * The camera models and the length of their `distortion`, in OpenCV's order:
- * - `pinhole`: none;
- * - `opencv`: [k1, k2, p1, p2, k3] (`cv::calibrateCamera`'s five);
- * - `opencv-fisheye`: [k1, k2, k3, k4] (`cv::fisheye`). Allowed in v1, though no v1 tool writes it yet (#181, open question 6).
+ * The camera models and the length of their `distortion`. v1 has one (owner decision on #181, question 6: the phone's main lens,
+ * no fisheye): `opencv`, the pinhole projection with OpenCV's radial-tangential distortion [k1, k2, p1, p2, k3]
+ * (`cv::calibrateCamera`'s five). A camera without distortion writes five zeros. Adding a model later is a non-breaking change:
+ * a new entry here and in `CAMERA_MODELS`.
  */
-export const CAMERA_DISTORTION_LENGTHS = { pinhole: 0, opencv: 5, 'opencv-fisheye': 4 } as const;
+export const CAMERA_DISTORTION_LENGTHS = { opencv: 5 } as const;
 export type CameraModel = keyof typeof CAMERA_DISTORTION_LENGTHS;
-export const CAMERA_MODELS = ['pinhole', 'opencv', 'opencv-fisheye'] as const satisfies readonly CameraModel[];
+export const CAMERA_MODELS = ['opencv'] as const satisfies readonly CameraModel[];
+const MAX_DISTORTION = Math.max(...Object.values(CAMERA_DISTORTION_LENGTHS));
 
 /** Where a camera's intrinsics came from. */
 export const CAMERA_SOURCES = ['profile', 'board', 'self', 'exif-estimate'] as const;
@@ -138,19 +139,19 @@ export type CalibrationMarker = Static<typeof CalibrationMarkerSchema>;
 export const CameraIntrinsicsSigmaSchema = Type.Object({
   fx: Type.Optional(NonNegative(L.focalPx, 'σ of fx (px).')), fy: Type.Optional(NonNegative(L.focalPx, 'σ of fy (px).')),
   cx: Type.Optional(NonNegative(L.pixel, 'σ of cx (px).')), cy: Type.Optional(NonNegative(L.pixel, 'σ of cy (px).')),
-  distortion: Type.Optional(Type.Array(NonNegative(L.distortion, 'σ of a coefficient.'), { maxItems: 8, description: 'σ of each `distortion` coefficient, the same length.' })),
+  distortion: Type.Optional(Type.Array(NonNegative(L.distortion, 'σ of a coefficient.'), { maxItems: MAX_DISTORTION, description: 'σ of each `distortion` coefficient, the same length.' })),
 }, { additionalProperties: false, description: 'The intrinsics’ 1σ uncertainty.' });
 
 export const CalibrationCameraSchema = Type.Object({
   id: Id('The camera’s id, e.g. "phone-main".'),
-  model: literals(CAMERA_MODELS, 'The projection model: pinhole, opencv (k1 k2 p1 p2 k3) or opencv-fisheye (k1 k2 k3 k4).'),
+  model: literals(CAMERA_MODELS, 'The projection model. v1 has only opencv: pinhole projection with radial-tangential distortion [k1, k2, p1, p2, k3].'),
   width: Type.Integer({ minimum: 1, maximum: L.imageSide, description: 'Image width the intrinsics are for (px).' }),
   height: Type.Integer({ minimum: 1, maximum: L.imageSide, description: 'Image height the intrinsics are for (px).' }),
   fx: Positive(L.focalPx, 'Focal length along u (px).'),
   fy: Positive(L.focalPx, 'Focal length along v (px).'),
   cx: Pixel('Principal point u (px, image convention: origin at the centre of the top-left pixel).'),
   cy: Pixel('Principal point v (px).'),
-  distortion: Type.Array(Num(-L.distortion, L.distortion, 'A coefficient.'), { maxItems: 8, description: 'Distortion coefficients in OpenCV’s order; the length the model takes.' }),
+  distortion: Type.Array(Num(-L.distortion, L.distortion, 'A coefficient.'), { maxItems: MAX_DISTORTION, description: 'Distortion coefficients in OpenCV’s order, the length the model takes: opencv [k1, k2, p1, p2, k3].' }),
   source: literals(CAMERA_SOURCES, 'Where the intrinsics came from: a stored profile, a board calibration, self-calibration in the solve, or an estimate from EXIF.'),
   rmsPx: Type.Optional(NonNegative(L.pixel, 'RMS reprojection error of the calibration that produced them (px).')),
   stddev: Type.Optional(CameraIntrinsicsSigmaSchema),
