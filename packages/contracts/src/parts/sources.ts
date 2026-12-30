@@ -12,6 +12,7 @@ const BAND_ACCESSED = '2026-10-24';
 const PROTO_ACCESSED = '2026-11-09';
 const WIRE_ACCESSED = '2026-11-10';
 const TORSION_ACCESSED = '2026-11-16';
+const PIXY_ACCESSED = '2026-12-30';
 
 const iso = (number: string, title: string): PartSource => ({
   id: `iso-${number.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, title: `ISO ${number}: ${title}`, publisher: 'ISO',
@@ -126,6 +127,11 @@ export const PART_SOURCES: readonly PartSource[] = [
   // The wand holder's scratching post, read 2026-11-07.
   { id: 'heise-trixie-43991', title: 'Trixie Ersatzstamm für Kratzbäume, 9x40cm, beige (43991): “Abmessungen 40x9x9cm”; retailers’ listings “TRIXIE Sisal-Ersatzstamm für Kratzbäume - ø 9 x 40 cm … inkl. Gewindestange M8 und 2 Schrauben”', publisher: 'heise preisvergleich', url: 'https://preisvergleich.heise.de/trixie-ersatzstamm-fuer-kratzbaeume-9x40cm-beige-43991-a2557956.html', kind: 'reference', accessed: '2026-11-07' },
   { id: 'canfactory-sisal-rope-estimate', title: 'Estimated: sisal rope about 6 mm thick, drawn as one ring per turn (docs/wand-holder.md, “The post”)', publisher: 'CanFactory', url: 'https://github.com/NNTin/CanFactory/blob/develop/docs/wand-holder.md#the-post', kind: 'reference', accessed: '2026-11-07' },
+  // The EMEET PIXY webcam and its monitor clip, read 2026-12-30.
+  { id: 'emeet-pixy-product', title: 'EMEET PIXY product page: specifications “Interface: USB-C Port, 1/4" Threaded Hole”, “Dimension (W x H x D) 54.03*53.07*73.74mm”, “Weight 120±5g”; gallery “Versatile and Easy Setups … the universal 1/4" threaded hole at the bottom”', publisher: 'EMEET', url: 'https://emeet.com/products/emeet-pixy', kind: 'manufacturer', accessed: PIXY_ACCESSED },
+  { id: 'iso-1222', title: 'ISO 1222: Photography — Tripod connections (the 1/4"-20 UNC camera screw: 0.250" = 6.35 mm major diameter, 20 threads per inch)', publisher: 'ISO', url: 'https://www.iso.org/search.html?q=ISO%201222', kind: 'standard', accessed: PIXY_ACCESSED },
+  { id: 'digitalcameraworld-emeet-pixy', title: 'Emeet Pixy Dual-Camera PTZ 4K Webcam review: specifications “Weight 120g (198g when mounted on stand)”', publisher: 'Digital Camera World', url: 'https://www.digitalcameraworld.com/tech/webcams/emeet-pixy-dual-camera-ptz-4k-webcam-review-keeps-you-in-the-picture-at-all-times', kind: 'reference', accessed: PIXY_ACCESSED },
+  { id: 'canfactory-pixy-estimate', title: 'Estimated from EMEET’s and Amazon’s product photographs, scaled by the camera’s published height, its base and the 1/4" stud (docs/webcams.md, “How the clip was measured”)', publisher: 'CanFactory', url: 'https://github.com/NNTin/CanFactory/blob/develop/docs/webcams.md#how-the-clip-was-measured', kind: 'reference', accessed: PIXY_ACCESSED },
   { id: 'canfactory-lighter-estimate', title: 'Estimated from photographs and proportions (docs/cigarette-case-assembly.md, “Reference objects”)', publisher: 'CanFactory', url: 'https://github.com/NNTin/CanFactory/blob/develop/docs/cigarette-case-assembly.md#reference-objects', kind: 'reference', accessed: '2026-09-25' },
   { id: 'seeed-xiao-esp32s3-sense', title: 'XIAO ESP32-S3 Sense: specification (21 × 17.8 × 15 mm), camera variants, USB charging, BAT pads and U.FL antenna', publisher: 'Seeed Studio', url: 'https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/', kind: 'manufacturer', accessed: '2026-10-10' },
   { id: 'seeed-xiao-esp32s3-sense-cad', title: 'XIAO ESP32-S3 Sense STEP assembly (2023-05-29): 1.25 mm main PCB; camera and expansion stack', publisher: 'Seeed Studio', url: 'https://files.seeedstudio.com/wiki/SeeedStudio-XIAO-ESP32S3/res/seeed-studio-xiao-esp32s3-sense-3d_model.zip', kind: 'manufacturer', accessed: '2026-10-10' },

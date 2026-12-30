@@ -1,7 +1,7 @@
 # The parts library
 
 The parts library is a catalogue of real-world parts that models are made to fit: screws, nuts, washers, magnets, threaded
-inserts, bearings, pins, wood screws, staples, insert nuts for wood, levelling feet, toggle latches, insect screen hooks, flat corner brackets, set screws, steel balls, compression springs, torsion springs, split rings, NFC tags, cat collars, development boards, stepper motors and their driver boards, prototype boards (perfboard and stripboard), solid-core hookup wire, mesh and netting by the roll, and everyday objects such as the BIC
+inserts, bearings, pins, wood screws, staples, insert nuts for wood, levelling feet, toggle latches, insect screen hooks, flat corner brackets, set screws, steel balls, compression springs, torsion springs, split rings, NFC tags, cat collars, development boards, stepper motors and their driver boards, prototype boards (perfboard and stripboard), solid-core hookup wire, mesh and netting by the roll, webcams and their monitor clips, and everyday objects such as the BIC
 Mini lighter the cigarette case holds. Every entry is one real
 item, a size of a standard part (ISO 4762 M3 × 10) or a named product (supermagnete S-06-02-N), with its dimensions, their
 tolerances where the source gives them, and the source of every value.
@@ -354,6 +354,15 @@ copper, and the slab in its top surface's colour. Circles are drawn as octagons 
 
 The wires routed on a board and their guide prints are a [wire-guide design](wire-guide.md), which addresses holes by
 `[column, row]` in this frame.
+
+### Webcams and mounts
+
+The **`webcam`** family (`webcams.ts`) holds webcams and the mounts they come with, so that holders and mounting points can be
+designed around them: the EMEET PIXY (`emeet-pixy-camera`) and its folding monitor clip (`emeet-pixy-monitor-clip`). Both are STL
+previews (`parts/webcams/`). Only the camera's size and its 1/4"-20 thread (ISO 1222) are published; the clip's every other value
+is estimated from photographs and named in its SCAD file. [webcams.md](webcams.md) gives the sources, the clip's values with
+their confidence and what to measure on a real clip. The test keeps the library, the SCAD files and the rendered STLs equal, and
+checks that the camera's socket takes the clip's stud.
 
 ### Hookup wire
 
