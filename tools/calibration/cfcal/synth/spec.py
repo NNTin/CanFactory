@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 
 #: The marker layouts and the keys each takes.
 LAYOUT_KEYS = {
@@ -85,8 +86,14 @@ def resolve_spec(preset: str = 'ring', override: dict | None = None) -> dict:
 
 
 def load_spec_file(path) -> dict:
+    def refuse(name):
+        raise SpecError(f'{path}: JSON cannot hold {name}.')
+
     with open(path, encoding='utf-8') as file:
-        value = json.load(file)
+        try:
+            value = json.load(file, parse_constant=refuse)
+        except json.JSONDecodeError as error:
+            raise SpecError(f'{path} is not JSON: {error}') from None
     if not isinstance(value, dict):
         raise SpecError(f'{path}: a scene spec is a JSON object.')
     return value
@@ -97,7 +104,9 @@ def _merge(base: dict, override: dict, path: str) -> None:
         where = f'{path}.{key}' if path else key
         if key not in base:
             raise SpecError(f'Unknown spec key {where!r}.')
-        if isinstance(base[key], dict) and isinstance(value, dict):
+        if isinstance(base[key], dict):
+            if not isinstance(value, dict):
+                raise SpecError(f'{where} is an object of settings; got {value!r}.')
             _merge(base[key], value, where)
         else:
             base[key] = copy.deepcopy(value)
@@ -106,6 +115,8 @@ def _merge(base: dict, override: dict, path: str) -> None:
 def _number(value, where: str, low: float | None = None, high: float | None = None, integer: bool = False) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or (integer and not isinstance(value, int)):
         raise SpecError(f'{where} must be {"an integer" if integer else "a number"}, not {value!r}.')
+    if not math.isfinite(value):
+        raise SpecError(f'{where} must be finite, not {value}.')
     if (low is not None and value < low) or (high is not None and value > high):
         raise SpecError(f'{where} must be in [{low}, {high}], not {value}.')
 
@@ -175,6 +186,8 @@ def check_spec(spec: dict) -> None:
     _number(cams['arcDeg'], 'cameras.arcDeg', 0, 360)
     if not isinstance(cams['targetMm'], list) or len(cams['targetMm']) != 3:
         raise SpecError('cameras.targetMm must be [x, y, z].')
+    for v in cams['targetMm']:
+        _number(v, 'cameras.targetMm', -10_000, 10_000)
     deg = spec['degradations']
     _number(deg['noiseSigma'], 'degradations.noiseSigma', 0, 100)
     _number(deg['blur']['lengthPx'], 'degradations.blur.lengthPx', 0, 100)

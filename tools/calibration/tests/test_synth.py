@@ -314,3 +314,27 @@ def _close(a, b, path='') -> bool:
         return True
     assert a == b, f'{path}: {a!r} != {b!r}'
     return True
+
+
+@pytest.mark.parametrize('text', ['{"degradations": {"noiseSigma": NaN}}', '{"camera": {"focalPx": Infinity}}',
+                                  '{"cameras": {"targetMm": [0, 0, NaN]}}', '{"image": {"width": 640'])
+def test_spec_files_must_be_finite_json(text, tmp_path):
+    spec = tmp_path / 'spec.json'
+    spec.write_text(text)
+    assert main(['synth', '--seed', '1', '--spec', str(spec), '--out', str(tmp_path / 'out')]) == 2
+    assert not (tmp_path / 'out').exists()
+
+
+def test_flags_must_be_finite(tmp_path):
+    assert main(['synth', '--seed', '1', '--noise', 'nan', '--out', str(tmp_path / 'out')]) == 2
+    with pytest.raises(SpecError, match='finite'):
+        resolve_spec('ring', {'degradations': {'noiseSigma': float('nan')}})
+
+
+@pytest.mark.parametrize('override', [{'image': 3}, {'degradations': {'blur': 5}}, {'camera': [1, 2]}, {'render': None}])
+def test_an_object_cannot_be_replaced_by_a_non_object(override, tmp_path):
+    with pytest.raises(SpecError, match='object of settings'):
+        resolve_spec('ring', override)
+    spec = tmp_path / 'spec.json'
+    spec.write_text(json.dumps(override))
+    assert main(['synth', '--seed', '1', '--spec', str(spec), '--out', str(tmp_path / 'out')]) == 2
