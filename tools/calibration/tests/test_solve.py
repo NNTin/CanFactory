@@ -158,6 +158,26 @@ def test_twice_the_noise_and_a_fifth_of_the_observations_corrupted(seed):
         assert ('outlier' in o.get('flags', [])) == ((o['imageId'], o['markerId']) in rejected)
 
 
+def test_rounds_that_do_not_settle_keep_the_solved_inlier_set_and_the_anchor_frame(monkeypatch):
+    """With one round only, the χ² test's new inlier set is never solved. The output must keep the set the poses were solved
+    with (so every rejected observation is one of those), report not-converged, and still be in the anchor's frame: the
+    anchor at exactly the identity, and the poses matching the truth in that frame."""
+    import cfcal.solve as solve_module
+    monkeypatch.setattr(solve_module, 'MAX_ROUNDS', 1)
+    c = solve_and_compare(scene('metric', 1, observations=NOISE_2X))
+    sol = c.doc['solution']
+    assert not validate(c.doc)
+    assert not sol['solver']['converged'] and 'not-converged' in {i['code'] for i in sol['issues']}
+    # One round: nothing was rejected before the poses were solved, so the kept set is every observation.
+    assert all(o['used'] for o in c.doc['observations'])
+    anchors = {(c_['id'], c_['anchor']['markerId']) for c_ in sol['components']}
+    for p in sol['markerPoses']:
+        if (p['componentId'], p['markerId']) in anchors:
+            assert p['worldFromMarker'] == {'q': [1, 0, 0, 0], 'tMm': [0, 0, 0]}
+    # Huber bounds the corrupted observations' pull, so the poses stay close to the truth in the anchor's frame.
+    assert max(c.marker_t.values()) < 3 * TRANSLATION_MM and max(c.marker_r.values()) < 3 * ROTATION_DEG
+
+
 def test_a_mis_sized_marker_is_flagged_at_its_scale():
     """The inventory says 100 mm; it was printed at 97: its scale factor is ~0.97, flagged, and it does not bend the rest."""
     truth = scene('metric', 1, misprinted=[{'marker': 2, 'printedMm': 97}])

@@ -492,6 +492,7 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
     cams = dict(cameras)
     initialiser = Initialiser(candidates, ippes, cams, sizes)
     inlier = np.ones(len(candidates), dtype=bool)
+    solved_inlier = inlier
     wfc: dict[str, Pose] = {}
     wfm: dict[str, Pose] = {}
     anchors_prev: set[str] = set()
@@ -615,9 +616,12 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
             break
         if not new_inlier.any():
             raise SolveError('Every observation was rejected as an outlier: the observations do not fit one scene.')
-        inlier = new_inlier
+        solved_inlier, inlier = inlier, new_inlier
     else:
+        # The rounds did not settle: keep the inlier set the poses were solved with, not the untried one the last χ² test
+        # proposed (whose components and anchors those poses do not describe).
         converged = False
+        inlier = solved_inlier
 
     active = [candidates[n] for n in np.flatnonzero(inlier)]
     comps = components(active)
@@ -625,6 +629,15 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
     for c, comp in enumerate(comps):
         found = [m for m in comp.markers if m in anchors_prev]
         comp_anchor[c] = found[0] if found else default_anchor(comp, active, avoid=set(twins))
+        # The world frame is the anchor's frame, so the anchor is held at exactly the identity: re-express the component
+        # in it (a no-op when the anchor was the one the rounds held fixed).
+        to_anchor = wfm[comp_anchor[c]].inverse()
+        if not to_anchor.almost_equal(Pose.identity()):
+            for i in comp.images:
+                wfc[i] = to_anchor @ wfc[i]
+            for m in comp.markers:
+                wfm[m] = to_anchor @ wfm[m]
+        wfm[comp_anchor[c]] = Pose.identity()
     anchors = set(comp_anchor.values())
     problem = Problem(active, cams, sizes, wfc, wfm, list(wfc), [m for m in wfm if m not in anchors], refine,
                       scale_markers=[m for m in free_scale if m in wfm], scales=scales)
