@@ -7,7 +7,7 @@ import { isSheetText, MARKER_PRINT_INSTRUCTION, markerSheetDrawing, type MarkerS
  * - Exact points: 1 mm = 72 / 25.4 pt; the MediaBox is the paper (A4 595.2756 × 841.8898 pt, Letter 612 × 792 pt).
  * - Tag cells are filled rectangles, merged per tag; cut lines are dashed strokes; text is the standard Helvetica font
  *   (not embedded, printable ASCII only). No raster image anywhere.
- * - `/PrintScaling /None` asks the viewer's print dialog to default to actual size.
+ * - `/PrintScaling /None` asks the viewer's print dialog to default to actual size. It is a PDF 1.6 key, hence the 1.6 header.
  * - The file is plain ASCII with uncompressed streams, so the result is deterministic and easy to inspect.
  */
 
@@ -55,7 +55,7 @@ export function markerSheetPdf(layout: MarkerSheetLayout): Uint8Array {
     objects[6 + 2 * i] = `<< /Length ${content.length} >>\nstream\n${content}endstream`;
   });
 
-  let out = '%PDF-1.4\n';
+  let out = '%PDF-1.6\n';
   const offsets: number[] = [];
   for (let id = 1; id < objects.length; id++) {
     offsets[id] = out.length;

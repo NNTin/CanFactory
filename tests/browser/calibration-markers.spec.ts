@@ -38,7 +38,7 @@ test('prints exact-size tag36h11 sheets as PDF, SVG and layout JSON', async ({ p
 
   // The PDF: an exact Letter page, from the lazily loaded writer.
   const pdf = (await bytes(await saved(page, /Download PDF/))).toString('latin1');
-  expect(pdf.startsWith('%PDF-1.4')).toBe(true);
+  expect(pdf.startsWith('%PDF-1.6')).toBe(true);
   expect(pdf).toContain('/MediaBox [0 0 612 792]');
   expect(pdf).toContain('(tag36h11  ID 7  100 mm black square) Tj');
   // One tag: a single SVG in mm.

@@ -10,7 +10,7 @@ interface Box { x: number; y: number; width: number; height: number }
 /** Reads a PDF the way a viewer finds its pages: trailer → startxref → xref table → objects, each checked at its offset. */
 function parsePdf(bytes: Uint8Array) {
   const text = Array.from(bytes, b => String.fromCharCode(b)).join('');
-  expect(text.startsWith('%PDF-1.4\n')).toBe(true);
+  expect(text.startsWith('%PDF-1.6\n')).toBe(true);
   expect(text.trimEnd().endsWith('%%EOF')).toBe(true);
   const startxref = Number(/startxref\n(\d+)\n%%EOF\s*$/.exec(text)?.[1]);
   expect(text.slice(startxref, startxref + 4)).toBe('xref');

@@ -31,6 +31,9 @@ const sizeName = (sizeMm: number) => String(sizeMm).replace('.', '_');
 
 /** Which edge the size measures: the black square, not the white margin around it. Drawn from the real tag 0. */
 export function MarkerSizeDiagram({ quietZoneCells }: { quietZoneCells: number }): ReactElement {
+  // Ids unique on the page, kept to characters that are safe inside url(#…).
+  const uid = `marker-size-${useId().replace(/[^A-Za-z0-9_-]/g, '')}`;
+  const titleId = `${uid}-title`, arrowId = `${uid}-arrow`;
   const cells = tagCells(0);
   const cell = 12, q = quietZoneCells;
   const left = 20, top = 34;
@@ -38,12 +41,12 @@ export function MarkerSizeDiagram({ quietZoneCells }: { quietZoneCells: number }
   const black = { x: left + q * cell, y: top + q * cell, size: 8 * cell };
   const outer = (8 + 2 * q) * cell;
   const width = left + outer + 150, height = top + outer + 44;
-  return <svg className="calibration-diagram marker-size-diagram" viewBox={`0 0 ${width} ${height}`} role="img" aria-labelledby="marker-size-title">
-    <title id="marker-size-title">The size is the edge of the black square, between its outer corners, not the white margin around it.</title>
-    <defs><marker id="marker-size-arrow" viewBox="0 0 8 8" refX="4" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8 Z" fill="#4d6b38" /></marker></defs>
+  return <svg className="calibration-diagram marker-size-diagram" viewBox={`0 0 ${width} ${height}`} role="img" aria-labelledby={titleId}>
+    <title id={titleId}>The size is the edge of the black square, between its outer corners, not the white margin around it.</title>
+    <defs><marker id={arrowId} viewBox="0 0 8 8" refX="4" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8 Z" fill="#4d6b38" /></marker></defs>
     <rect x={left} y={top} width={outer} height={outer} fill="#fffefa" stroke="#9a9b92" strokeDasharray="5 4" />
     {cells.map((row, y) => row.map((on, x) => on && <rect key={`${x},${y}`} x={left + grid + x * cell} y={top + grid + y * cell} width={cell + 0.3} height={cell + 0.3} fill="#2f3a30" />))}
-    <line x1={black.x} y1={top - 14} x2={black.x + black.size} y2={top - 14} stroke="#4d6b38" strokeWidth={2} markerStart="url(#marker-size-arrow)" markerEnd="url(#marker-size-arrow)" />
+    <line x1={black.x} y1={top - 14} x2={black.x + black.size} y2={top - 14} stroke="#4d6b38" strokeWidth={2} markerStart={`url(#${arrowId})`} markerEnd={`url(#${arrowId})`} />
     <line x1={black.x} y1={top - 20} x2={black.x} y2={black.y} stroke="#4d6b38" strokeDasharray="2 2" />
     <line x1={black.x + black.size} y1={top - 20} x2={black.x + black.size} y2={black.y} stroke="#4d6b38" strokeDasharray="2 2" />
     <text x={black.x + black.size / 2} y={top - 20} textAnchor="middle" fontSize={11} fontWeight={650} fill="#4d6b38">size = black square edge</text>
