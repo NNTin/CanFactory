@@ -1,0 +1,358 @@
+{
+  "schemaVersion": 1,
+  "kind": "canfactory.calibration-session",
+  "conventions": "canfactory-calibration-v1",
+  "units": {
+    "length": "mm",
+    "angle": "rad",
+    "image": "px"
+  },
+  "session": {
+    "id": "example-bench",
+    "title": "Example: three markers on a bench",
+    "createdAt": "2026-12-30T10:00:00Z",
+    "subject": "A synthetic, noise-free scene for the docs and tests",
+    "notes": "Every corner is the projection of the poses below under canfactory-calibration-v1 (docs/calibration.md), rounded to 0.001 px."
+  },
+  "markers": [
+    {
+      "family": "tag36h11",
+      "id": 0,
+      "sizeMm": 100,
+      "measuredSizeMm": 99.8,
+      "inventoryId": "CF-A-000",
+      "notes": "Anchor, flat on the bench."
+    },
+    {
+      "family": "tag36h11",
+      "id": 1,
+      "sizeMm": 50,
+      "inventoryId": "CF-B-001"
+    },
+    {
+      "family": "tag36h11",
+      "id": 2,
+      "sizeMm": 75,
+      "inventoryId": "CF-C-002"
+    }
+  ],
+  "cameras": [
+    {
+      "id": "phone-main",
+      "model": "opencv",
+      "width": 4000,
+      "height": 3000,
+      "fx": 3200,
+      "fy": 3200,
+      "cx": 1999.5,
+      "cy": 1499.5,
+      "distortion": [0.04, -0.08, 0.0005, -0.0003, 0.01],
+      "source": "board",
+      "rmsPx": 0.31,
+      "stddev": {
+        "fx": 1.2,
+        "fy": 1.2,
+        "cx": 0.8,
+        "cy": 0.9,
+        "distortion": [0.002, 0.01, 0.0001, 0.0001, 0.02]
+      },
+      "device": "Example phone, main camera 1×, focus locked"
+    }
+  ],
+  "images": [
+    {
+      "id": "IMG_0012",
+      "file": "photos/IMG_0012.jpg",
+      "cameraId": "phone-main",
+      "width": 4000,
+      "height": 3000,
+      "capturedAt": "2026-12-30T09:41:00Z",
+      "quality": {
+        "sharpness": 412,
+        "meanLuma": 118
+      }
+    },
+    {
+      "id": "IMG_0013",
+      "file": "photos/IMG_0013.jpg",
+      "cameraId": "phone-main",
+      "width": 4000,
+      "height": 3000,
+      "capturedAt": "2026-12-30T09:41:00Z",
+      "quality": {
+        "sharpness": 412,
+        "meanLuma": 118
+      }
+    }
+  ],
+  "observations": [
+    {
+      "imageId": "IMG_0012",
+      "family": "tag36h11",
+      "markerId": 0,
+      "corners": [[1305.1, 1558.823], [1841.635, 1541.654], [1847.371, 1964.782], [1236.45, 1987.797]],
+      "cornerSigmaPx": 0.25,
+      "decisionMargin": 70,
+      "hamming": 0,
+      "edgePx": 501.441,
+      "used": true
+    },
+    {
+      "imageId": "IMG_0012",
+      "family": "tag36h11",
+      "markerId": 1,
+      "corners": [[2250.959, 1569.098], [2462.572, 1470.066], [2634.887, 1628.028], [2417.521, 1737.831]],
+      "cornerSigmaPx": 0.25,
+      "decisionMargin": 70,
+      "hamming": 0,
+      "edgePx": 237.005,
+      "used": true
+    },
+    {
+      "imageId": "IMG_0012",
+      "family": "tag36h11",
+      "markerId": 2,
+      "corners": [[1805.936, 1079.495], [2140.642, 1123.795], [2071.878, 1345.238], [1711.289, 1293.437]],
+      "cornerSigmaPx": 0.25,
+      "decisionMargin": 70,
+      "hamming": 0,
+      "edgePx": 291.933,
+      "used": true
+    },
+    {
+      "imageId": "IMG_0013",
+      "family": "tag36h11",
+      "markerId": 0,
+      "corners": [[1534.01, 1066.42], [1795.991, 1354.484], [1272.171, 1578.616], [1044.716, 1248.461]],
+      "cornerSigmaPx": 0.25,
+      "decisionMargin": 70,
+      "hamming": 0,
+      "edgePx": 470.529,
+      "used": true
+    },
+    {
+      "imageId": "IMG_0013",
+      "family": "tag36h11",
+      "markerId": 1,
+      "corners": [[1979.345, 1643.959], [2264.685, 1750.103], [2128.943, 1982.473], [1829.286, 1861.627]],
+      "cornerSigmaPx": 0.25,
+      "decisionMargin": 70,
+      "hamming": 0,
+      "edgePx": 290.261,
+      "used": true
+    }
+  ],
+  "solution": {
+    "solver": {
+      "tool": "cfcal solve",
+      "version": "0.1.0",
+      "loss": "huber",
+      "lossScalePx": 1,
+      "refinedIntrinsics": false,
+      "iterations": 12,
+      "converged": true
+    },
+    "gauge": {
+      "kind": "anchor-marker",
+      "ground": "anchor-on-support"
+    },
+    "components": [
+      {
+        "id": 0,
+        "anchor": {
+          "family": "tag36h11",
+          "markerId": 0
+        },
+        "imageIds": ["IMG_0012", "IMG_0013"],
+        "markers": [
+          {
+            "family": "tag36h11",
+            "markerId": 0
+          },
+          {
+            "family": "tag36h11",
+            "markerId": 1
+          },
+          {
+            "family": "tag36h11",
+            "markerId": 2
+          }
+        ]
+      }
+    ],
+    "cameraPoses": [
+      {
+        "imageId": "IMG_0012",
+        "componentId": 0,
+        "worldFromCamera": {
+          "q": [0.393533580437, -0.91902970092, 0.020876261029, -0.00893932997],
+          "tMm": [60, -380, 420]
+        },
+        "sigma": {
+          "rotationRad": [0.0004, 0.0004, 0.0002],
+          "translationMm": [0.3, 0.3, 0.4]
+        }
+      },
+      {
+        "imageId": "IMG_0013",
+        "componentId": 0,
+        "worldFromCamera": {
+          "q": [0.338212490448, -0.812367239645, -0.438559460538, 0.182585264545],
+          "tMm": [420, -150, 380]
+        },
+        "sigma": {
+          "rotationRad": [0.0004, 0.0004, 0.0002],
+          "translationMm": [0.3, 0.3, 0.4]
+        }
+      }
+    ],
+    "markerPoses": [
+      {
+        "family": "tag36h11",
+        "markerId": 0,
+        "componentId": 0,
+        "worldFromMarker": {
+          "q": [1, 0, 0, 0],
+          "tMm": [0, 0, 0]
+        }
+      },
+      {
+        "family": "tag36h11",
+        "markerId": 1,
+        "componentId": 0,
+        "worldFromMarker": {
+          "q": [0.965925826289, 0, 0, 0.258819045103],
+          "tMm": [160, 30, 0]
+        },
+        "sigma": {
+          "rotationRad": [0.0006, 0.0006, 0.0003],
+          "translationMm": [0.2, 0.2, 0.3]
+        },
+        "scaleFactor": 1
+      },
+      {
+        "family": "tag36h11",
+        "markerId": 2,
+        "componentId": 0,
+        "worldFromMarker": {
+          "q": [0.991444861374, 0, 0, -0.13052619222],
+          "tMm": [70, 150, 0]
+        },
+        "sigma": {
+          "rotationRad": [0.0006, 0.0006, 0.0003],
+          "translationMm": [0.2, 0.2, 0.3]
+        },
+        "scaleFactor": 1
+      }
+    ],
+    "residuals": {
+      "rmsPx": 0.0006,
+      "p95Px": 0.0009,
+      "maxPx": 0.0011,
+      "count": 20
+    },
+    "issues": [
+      {
+        "code": "single-view-marker",
+        "severity": "info",
+        "message": "Marker tag36h11 2 is seen in one image only: its pose rests on one view.",
+        "marker": {
+          "family": "tag36h11",
+          "markerId": 2
+        }
+      }
+    ]
+  },
+  "reconstruction": {
+    "componentId": 0,
+    "pipeline": [
+      {
+        "tool": "colmap feature_extractor",
+        "version": "3.11"
+      },
+      {
+        "tool": "colmap mapper",
+        "version": "3.11"
+      },
+      {
+        "tool": "openmvs DensifyPointCloud",
+        "version": "2.3"
+      },
+      {
+        "tool": "openmvs ReconstructMesh",
+        "version": "2.3"
+      }
+    ],
+    "alignment": {
+      "method": "sim3-camera-centres",
+      "worldFromModel": {
+        "q": [1, 0, 0, 0],
+        "tMm": [0, 0, 0],
+        "scale": 1
+      },
+      "rmsMm": 0.4,
+      "count": 2
+    },
+    "mesh": {
+      "file": "object.stl",
+      "frame": "world",
+      "units": "mm",
+      "triangles": 120000,
+      "bboxMm": {
+        "min": [-40, -30, 0],
+        "max": [40, 30, 55]
+      }
+    }
+  },
+  "validation": {
+    "checks": [
+      {
+        "id": "marker-edge-length",
+        "status": "pass",
+        "value": 0.2,
+        "tolerance": 1,
+        "unit": "%",
+        "message": "Triangulated marker edges against their sizes."
+      },
+      {
+        "id": "reprojection-rms",
+        "status": "pass",
+        "value": 0.0006,
+        "tolerance": 1,
+        "unit": "px"
+      },
+      {
+        "id": "held-out-distance",
+        "status": "not_checked",
+        "message": "No held-out reference distance was given."
+      }
+    ]
+  },
+  "provenance": [
+    {
+      "tool": "canfactory-web",
+      "version": "1.0.0",
+      "step": "inventory",
+      "at": "2026-12-29T18:00:00Z"
+    },
+    {
+      "tool": "cfcal",
+      "version": "0.1.0",
+      "step": "detect",
+      "at": "2026-12-30T10:00:00Z",
+      "args": ["detect", "photos/"]
+    },
+    {
+      "tool": "cfcal",
+      "version": "0.1.0",
+      "step": "solve",
+      "at": "2026-12-30T10:01:00Z",
+      "args": ["solve", "--anchor", "tag36h11:0", "--ground"]
+    }
+  ],
+  "extensions": {
+    "cfcal.example": {
+      "generatedBy": "hand-written for docs/calibration.md"
+    }
+  }
+}

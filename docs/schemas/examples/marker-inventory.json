@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "kind": "canfactory.marker-inventory",
+  "conventions": "canfactory-calibration-v1",
+  "units": {
+    "length": "mm",
+    "angle": "rad",
+    "image": "px"
+  },
+  "markers": [
+    {
+      "family": "tag36h11",
+      "id": 0,
+      "sizeMm": 100,
+      "measuredSizeMm": 99.8,
+      "inventoryId": "CF-A-000",
+      "notes": "Anchor, flat on the bench."
+    },
+    {
+      "family": "tag36h11",
+      "id": 1,
+      "sizeMm": 50,
+      "inventoryId": "CF-B-001"
+    },
+    {
+      "family": "tag36h11",
+      "id": 2,
+      "sizeMm": 75,
+      "inventoryId": "CF-C-002"
+    }
+  ],
+  "provenance": [
+    {
+      "tool": "canfactory-web",
+      "version": "1.0.0",
+      "step": "inventory",
+      "at": "2026-12-29T18:00:00Z"
+    }
+  ]
+}
