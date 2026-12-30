@@ -5,7 +5,8 @@ import { CATIO_SUBASSEMBLIES, type CatioSubassembly } from '@canfactory/catio';
  * `#/parts/<family>` and `#/parts/<family>/<part>`, each optionally with filters as a query, e.g. `#/parts/screw?thread=M3`.
  * `#/concepts/catio` is the catio concept's overview, `#/concepts/catio/planner` the catio planner and `#/concepts/catio/<sub-assembly>` the
  * detail view of one of its sub-assemblies in the project, of its first window or tunnel, or of `#/concepts/catio/<sub-assembly>/<instance>`.
- * `#/buy-list` is the buy list, `#/disclosure` the affiliate disclosure and `#/privacy` the privacy page.
+ * `#/buy-list` is the buy list, `#/disclosure` the affiliate disclosure, `#/privacy` the privacy page and `#/calibration` the calibration
+ * page (AprilTag markers for measuring real objects from photos).
  * A URL without a hash, or with one that names no page, opens the model library.
  */
 const isSubassembly = (value: string | undefined): value is CatioSubassembly => CATIO_SUBASSEMBLIES.includes(value as CatioSubassembly);
@@ -15,9 +16,9 @@ export type Route =
   | { view: 'catio-planner' }
   | { view: 'models'; model: string | null }
   | { view: 'parts'; family: string | null; part: string | null; filters: Record<string, string> }
-  | { view: 'buy-list' | 'disclosure' | 'privacy' };
+  | { view: 'buy-list' | 'disclosure' | 'privacy' | 'calibration' };
 
-const PAGES = ['buy-list', 'disclosure', 'privacy'] as const;
+const PAGES = ['buy-list', 'disclosure', 'privacy', 'calibration'] as const;
 
 const segment = (value: string | undefined): string | null => value ? decodeURIComponent(value) : null;
 
