@@ -14,6 +14,9 @@ Two differences from the TypeScript validator, both deliberate:
 - **Extensions:** the schema only requires each `extensions` key to be a slug. `extension_warnings` also reports keys without a
   namespace (`cfcal.debug`, not `debug`); they are warnings, not issues, so that a document the browser accepts is accepted
   here. cfcal writes only `cfcal.*` keys.
+
+Patterns are the schema's ECMAScript regular expressions; `js_pattern` translates them so that Python's `re` matches the same
+strings (no `$` before a trailing newline, ASCII-only `\\d`).
 """
 from __future__ import annotations
 
@@ -65,7 +68,49 @@ class SessionError(Exception):
 def _validator(path: Path = SCHEMA_PATH) -> jsonschema.Draft7Validator:
     schema = json.loads(path.read_text(encoding='utf-8'))
     jsonschema.Draft7Validator.check_schema(schema)
-    return jsonschema.Draft7Validator(schema)
+    return jsonschema.Draft7Validator(_js_patterns(schema))
+
+
+def js_pattern(pattern: str) -> str:
+    """A JSON Schema `pattern` (ECMAScript, as TypeBox runs it) as a Python `re` pattern that matches the same strings.
+
+    Python's `$` also matches just before a trailing newline, and its `\\d`, `\\w` and `\\b` are Unicode-aware; JavaScript's are
+    neither. So `(?a)` makes the classes ASCII, and every `$` anchor (unescaped, outside a character class) becomes `\\Z`, the
+    true end of the string. Without this, `"IMG_0001\\n"` or a sha256 with a trailing newline would pass here and fail in the
+    browser.
+    """
+    out, escaped, in_class = [], False, False
+    for ch in pattern:
+        if escaped:
+            out.append(ch); escaped = False
+        elif ch == '\\':
+            out.append(ch); escaped = True
+        elif in_class:
+            out.append(ch); in_class = ch != ']'
+        elif ch == '[':
+            out.append(ch); in_class = True
+        elif ch == '$':
+            out.append('\\Z')
+        else:
+            out.append(ch)
+    return '(?a)' + ''.join(out)
+
+
+def _js_patterns(node):
+    """The schema with every `pattern` and `patternProperties` key translated by `js_pattern`."""
+    if isinstance(node, list):
+        return [_js_patterns(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {}
+    for key, value in node.items():
+        if key == 'pattern' and isinstance(value, str):
+            out[key] = js_pattern(value)
+        elif key == 'patternProperties' and isinstance(value, dict):
+            out[key] = {js_pattern(k): _js_patterns(v) for k, v in value.items()}
+        else:
+            out[key] = _js_patterns(value)
+    return out
 
 
 # --- size, as the TypeScript validator measures it -------------------------------------------------------------------

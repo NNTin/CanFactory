@@ -11,8 +11,8 @@ import pytest
 
 from cfcal.camera import Camera
 from cfcal.markers import corner_model, edge_mm
-from cfcal.session import (REPO_ROOT, Issue, SessionError, extension_warnings, js_number, json_length, parse, read_session, run_step,
-                           validate, write_session)
+from cfcal.session import (REPO_ROOT, Issue, SessionError, extension_warnings, js_number, js_pattern, json_length, parse, read_session,
+                           run_step, validate, write_session)
 from cfcal.transforms import Pose
 
 EXAMPLES = REPO_ROOT / 'docs' / 'schemas' / 'examples'
@@ -242,3 +242,56 @@ def test_run_step_validates_and_appends_provenance(tmp_path):
     source.write_text('{"schemaVersion": 1}')
     with pytest.raises(SessionError):
         run_step(source, target, 'test-step', [], lambda d: pytest.fail('ran on an invalid session'))
+
+
+@pytest.mark.parametrize('path, value', [
+    (['images', 0, 'sha256'], 'a' * 64 + '\n'),
+    (['images', 0, 'id'], 'IMG_0012\n'),
+    (['cameras', 0, 'id'], 'phone-main\n'),
+    (['images', 0, 'file'], 'photos/IMG_0012.jpg\n'),
+    (['provenance', 0, 'at'], '２０２６-12-29T18:00:00Z'),  # full-width digits: \d is ASCII in JavaScript
+    (['provenance', 0, 'step'], 'inventory\n'),
+])
+def test_patterns_match_like_javascript(path, value):
+    """jsonschema runs `pattern` with Python's re, where `$` matches before a trailing newline and `\\d` is any Unicode digit;
+    TypeBox uses JavaScript's RegExp, which allows neither. The validator translates the schema's patterns to match."""
+    assert paths(lambda d: set_path(d, path, value))
+
+
+def test_extension_keys_match_like_javascript():
+    assert paths(lambda d: d.update(extensions={'cfcal.synth\n': 1}))
+    assert paths(lambda d: d.update(extensions={'cfcal.synth': 1})) == []
+
+
+def test_js_pattern():
+    assert js_pattern('^[0-9a-f]{64}$') == '(?a)^[0-9a-f]{64}\\Z'
+    assert js_pattern('^a\\$b[$]$') == '(?a)^a\\$b[$]\\Z'  # an escaped $ and a $ in a class are literal
+    assert js_pattern('^[\\]$]x$') == '(?a)^[\\]$]x\\Z'
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node is not installed')
+def test_every_schema_pattern_matches_like_node():
+    import re
+    schema = json.loads((REPO_ROOT / 'docs' / 'schemas' / 'calibration-session.schema.json').read_text())
+    patterns = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == 'pattern':
+                    patterns.add(value)
+                elif key == 'patternProperties':
+                    patterns.update(value)
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+    walk(schema)
+    samples = ['IMG_0012', 'IMG_0012\n', 'a' * 64, 'a' * 64 + '\n', 'cfcal.synth', 'cfcal.synth\n', 'photos/a.jpg', 'photos/a.jpg\n',
+               '/etc/passwd', 'a/../b', '2026-12-29T18:00:00Z', '2026-12-29T18:00:00Z\n', '２０２６-12-29T18:00:00Z', 'C:x', '', 'x y', 'é']
+    cases = [[p, s] for p in sorted(patterns) for s in samples]
+    script = 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(JSON.parse(s).map(([p,v])=>new RegExp(p).test(v)))))'
+    result = subprocess.run(['node', '-e', script], input=json.dumps(cases).encode(), capture_output=True, check=True)
+    expected = json.loads(result.stdout)
+    actual = [re.search(js_pattern(p), s) is not None for p, s in cases]
+    assert [c for c, a, e in zip(cases, actual, expected) if a != e] == []
