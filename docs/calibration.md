@@ -12,6 +12,7 @@ exported from the browser is the same document with `kind: "canfactory.marker-in
 
 - [Concepts](#concepts)
 - [The marker size](#the-marker-size)
+- [Printing markers](#printing-markers)
 - [Coordinate conventions](#coordinate-conventions-canfactory-calibration-v1)
 - [Knowns and unknowns](#knowns-and-unknowns)
 - [Where the schema lives](#where-the-schema-lives)
@@ -55,6 +56,61 @@ four detected corners span. It is **not** the outer edge of the white margin.
   extra quiet zone around it don't affect scale, though the detector needs them to find the tag.
 - `measuredSizeMm` is the same edge measured on the print (calipers, or the sheet's ruler). Solvers use it instead of
   `sizeMm` when it is present. It catches a printer that scaled the page.
+
+## Printing markers
+
+The Calibration page (`#/calibration?section=print-markers`) prints tag36h11 markers as a vector PDF, single-tag SVGs and a
+sheet layout JSON. The geometry is pure code in `packages/contracts/src/calibration/` (`tag36h11.ts`, `markerSheet.ts`); the
+SVG and PDF writers are in `apps/web/src/markerSheetSvg.ts` and `markerSheetPdf.ts`, and the PDF writer loads only when a PDF
+is downloaded.
+
+- **Codebook.** The 587 codes and the bit layout are copied from AprilRobotics' `tag36h11.c` (BSD 2-Clause, attribution in
+  [packages/contracts/src/calibration/ATTRIBUTION.md](../packages/contracts/src/calibration/ATTRIBUTION.md)). `tagCells(id)`
+  returns the 10 × 10 grid and is checked cell for cell against the official `apriltag-imgs` renders.
+- **Exact size.** A tag is never scaled: its black square is exactly `sizeMm` and a cell is `sizeMm / 8`. The black cells
+  are drawn as filled rectangles, merged per tag. The SVG's `viewBox` is in millimetres and its `width`/`height` carry `mm`;
+  the PDF is in points, 1 mm = 72 / 25.4 pt, on an exact A4 (595.2756 × 841.8898 pt) or Letter (612 × 792 pt) page, with
+  standard Helvetica text and no raster image. It asks viewers not to scale it (`/PrintScaling /None`).
+- **Quiet zone.** `quietZoneCells` (at least 2, default 2) is the white margin between the black square and the cut line on
+  every side, in cells, counting the tag's own white border. A label strip (family, ID and size) sits under it, inside the
+  cut line, so text never enters the quiet zone.
+- **One page per tag at most.** A tag whose quiet zone does not fit the page's printable area (10 mm margins, minus the
+  header and the ruler footer) is refused, with the largest size that fits; it is never tiled. On A4 with a 2-cell quiet
+  zone, labels and the ruler, the largest is 126.6 mm; on Letter 130.6 mm.
+- **Every page** has a header, a 100 mm ruler with 1 mm ticks, a 1 inch check box (outer edge 25.4 mm) and the line
+  "Print at 100 % / Actual size, no fit-to-page. Check the ruler before use." Measure the ruler before using a sheet, and
+  record a tag's measured black square as `measuredSizeMm` if it differs.
+- **Mixed sizes:** `markerSheets` takes a list of `{ id, sizeMm }`, or `ids` with one `sizeMm`, or both. Each ID appears once.
+
+### The sheet layout JSON
+
+`kind: "canfactory.marker-sheet-layout"`, `schemaVersion: 1`, in the **sheet frame**: origin at the paper's top-left corner,
+x to the right, y down, in millimetres at 100 % print scale. It lets a flat printed sheet serve as a rigid calibration board,
+with every tag's corners known relative to the others.
+
+```jsonc
+{
+  "kind": "canfactory.marker-sheet-layout", "schemaVersion": 1, "conventions": "canfactory-calibration-v1", "units": "mm",
+  "paper": { "name": "A4", "widthMm": 210, "heightMm": 297 }, "quietZoneCells": 2, "labels": true, "cutLines": true,
+  "instruction": "Print at 100 % / Actual size, no fit-to-page. Check the ruler before use.",
+  "pages": [{
+    "index": 0,
+    "markers": [{
+      "family": "tag36h11", "id": 0, "sizeMm": 50, "cellMm": 6.25, "quietZoneCells": 2,
+      "blackSquare": { "x": 22.5, "y": 29.5, "sizeMm": 50 }, "centerMm": [47.5, 54.5],
+      "corners": [[22.5, 29.5], [72.5, 29.5], [72.5, 79.5], [22.5, 79.5]],   // c0..c3 = TL, TR, BR, BL as printed
+      "cutRect": { "x": 10, "y": 17, "width": 75, "height": 80 },
+      "label": "tag36h11  ID 0  50 mm black square"
+    }],
+    "ruler": { "originMm": [13, 256.5], "lengthMm": 100 },
+    "inchBox": { "x": 127, "y": 253, "width": 25.4, "height": 25.4 }
+  }]
+}
+```
+
+The corners follow the [canonical corner order](#canonical-corner-order). The sheet frame's y points down, so a marker's
+frame (y to the printed top) has its y axis along −y of the sheet. The layout is the nominal print; a printer that scales or
+a sheet that is not flat moves the real corners, which is why the ruler is checked first.
 
 ## Coordinate conventions (`canfactory-calibration-v1`)
 
