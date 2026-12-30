@@ -23,6 +23,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--camera', type=Path,
                         help='a session (or camera JSON) whose camera the photos were taken with; else one is estimated from EXIF')
     parser.add_argument('--camera-id', help='which camera of --camera (default: its first)')
+    parser.add_argument('--allow-missing-exif', action='store_true',
+                        help='with a profile as --camera: accept photos without the EXIF it records (only the size is then checked)')
     parser.add_argument('--decimate', type=float, default=1.0,
                         help='AprilTag quad_decimate (default 1: full resolution; 2 is faster on large photos but misses small tags)')
     parser.add_argument('--refine', choices=REFINEMENTS, default='area-edges',
@@ -36,17 +38,21 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--force', action='store_true', help='replace an existing --out')
 
 
-def _camera(path: Path, camera_id: str | None) -> dict:
+def _camera(path: Path, camera_id: str | None) -> tuple[dict, dict | None]:
+    """(camera, the profile's fingerprint when the file is a cfcal profile, else None)."""
+    from cfcal.intrinsics.profiles import EXTENSION as PROFILE
     from cfcal.session import parse
     doc = parse(path.read_text(encoding='utf-8'))
+    fingerprint = None
     if isinstance(doc, dict) and 'kind' in doc:
         doc = read_session(path)
         cameras = doc.get('cameras', [])
+        fingerprint = doc.get('extensions', {}).get(PROFILE, {}).get('fingerprint')
     else:
         cameras = doc if isinstance(doc, list) else [doc]
     for camera in cameras:
         if camera_id is None or camera.get('id') == camera_id:
-            return camera
+            return camera, fingerprint
     raise ValueError(f'{path}: no camera {camera_id or ""} in it.'.replace('  ', ' '))
 
 
@@ -58,7 +64,8 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
         raise FileNotFoundError(f'No such image: {", ".join(missing)}')
     inventory = read_session(args.inventory)
     thresholds = {**THRESHOLDS, 'smallEdgePx': args.small_px, 'edgeOfImagePx': args.border_px, 'blurSigmaPx': args.blur_px}
-    options = Options(cross_check=args.cross_check, camera=_camera(args.camera, args.camera_id) if args.camera else None,
+    camera, fingerprint = _camera(args.camera, args.camera_id) if args.camera else (None, None)
+    options = Options(cross_check=args.cross_check, camera=camera, fingerprint=fingerprint, allow_missing_exif=args.allow_missing_exif,
                       refine=args.refine, thresholds=thresholds, timeout_s=args.timeout, args=[a for a in argv if a != '--force'],
                       detector={'quadDecimate': args.decimate, 'refineEdges': 0 if args.no_refine_edges else 1})
     result = detect_session(args.images, inventory, args.out, options)

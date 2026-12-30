@@ -4,7 +4,7 @@ The calibration tools of #181: small Python CLI commands that agents run locally
 **calibration session** document of [docs/calibration.md](../../docs/calibration.md), and CanFactory itself never sees the
 photos. The scaffold (#186) is the CLI, the shared library of conventions, the session validator and `cfcal synth`, a
 generator of synthetic scenes with known ground truth that every later tool is tested against. `cfcal detect` (#187) turns
-photos into observations; #188 intrinsics, #189 solve, … follow.
+photos into observations; `cfcal intrinsics` (#188) calibrates the camera; #189 solve, … follow.
 
 Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, outside the web, api and worker dependencies.
 
@@ -16,6 +16,7 @@ Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, out
 - [Fixtures](#fixtures)
 - [Tests and CI](#tests-and-ci)
 - [cfcal detect](#cfcal-detect)
+- [cfcal intrinsics](#cfcal-intrinsics)
 - [Notes](#notes)
 
 ## Setup
@@ -47,6 +48,9 @@ job (AGENTS.md). `CFCAL_THREADS=1` lowers it; nothing raises it. On the NUC, sta
 | `cfcal synth --seed N --out DIR` | Generate a synthetic scene: images, a ground-truth session and the proxy's STL ([below](#cfcal-synth)). |
 | `cfcal validate FILE…` | Validate sessions or marker inventories, exactly as the browser does. Exit 1 if any is invalid. |
 | `cfcal detect IMAGE… --inventory FILE -o FILE` | Detect tag36h11 markers in photos and write a session of observations ([below](#cfcal-detect)). |
+| `cfcal intrinsics board IMAGE… --layout FILE -o FILE` | Calibrate the camera from photos of a printed marker sheet ([below](#cfcal-intrinsics)). |
+| `cfcal intrinsics save\|list\|apply`, `estimate` | Camera profiles, and the EXIF fallback without one ([below](#profiles)). |
+| `cfcal synth-board --layout FILE --seed N --out DIR` | Synthetic photos of a marker sheet with known K and distortion ([below](#synthetic-board-views)). |
 
 Later issues add their commands as modules in `cfcal/commands/`, each with `NAME`, `HELP`, `configure(parser)` and
 `run(args, argv)`, listed in `cfcal/commands/__init__.py`. Exit codes: 0 done, 1 an invalid session, 2 bad arguments or files.
@@ -105,6 +109,7 @@ The conventions of docs/calibration.md ("Coordinate conventions"), in one place 
 | `cfcal.session` | Validation, reading and writing, provenance (above). |
 | `cfcal.exif`, `cfcal.images` | A dependency-free EXIF reader (JPEG APP1, PNG `eXIf`: orientation, focal length, capture time, device) and `load_gray`, which applies the EXIF orientation itself. |
 | `cfcal.detect` | `cfcal detect`'s pipeline: the isolated AprilTag worker, the refinement, the quality measures and the cross-check ([below](#cfcal-detect)). |
+| `cfcal.intrinsics` | `board` (a sheet layout as a known board), `calibrate` (OpenCV `calibrateCamera`, σ, coverage, warnings), `profiles` (the store, the fingerprint and its checks) and `estimate` (the EXIF fallback, which `cfcal detect` uses too) ([below](#cfcal-intrinsics)). |
 
 ## cfcal synth
 
@@ -208,8 +213,11 @@ PYTHONPATH=tools/calibration .data/calibration-tools/bin/python -m cfcal synth -
 The suite (a couple of minutes on two threads) covers the quaternion and transform round-trips, the camera model against
 OpenCV, the COLMAP exchange against a hand-computed case, the validator against the TypeScript tests' cases, `synth`'s byte
 for byte reproducibility, the ground truth's validity and its corner accuracy, the corner order of both detectors, OpenCV's
-codebook against the AprilTag library, the degradations, the meshes and the fixtures; and `cfcal detect` (`tests/test_detect.py`):
-corner order, detection rate, accuracy, false ids, flags, σ, duplicates, the cross-check, the detector's isolation, EXIF.
+codebook against the AprilTag library, the degradations, the meshes and the fixtures; `cfcal detect` (`tests/test_detect.py`):
+corner order, detection rate, accuracy, false ids, flags, σ, duplicates, the cross-check, the detector's isolation, EXIF; and
+`cfcal intrinsics` (`tests/test_intrinsics.py`): the board, the recovery of K and distortion and the honesty of σ, coverage
+warnings, outliers, profiles and every kind of mismatch, the EXIF fallback. Test data that is not a synth scene (the board
+layout, a synthetic profile) is in `tests/data/`.
 
 The **Calibration tools** workflow (`.github/workflows/calibration-tools.yml`) runs it on every pull request that touches
 `tools/calibration` or the schema, on synthetic data only: Python 3.12, these requirements, no COLMAP or OpenMVS (#181,
@@ -237,10 +245,11 @@ guide is the skill `.claude/skills/apriltag-detection/SKILL.md`.
   upright image, whatever OpenCV's defaults for a format. Damaged EXIF never stops a run: bad entries (wrong type or count,
   offsets outside the block, truncated or looping IFDs) are skipped and the rest is read; a block that cannot be read at all
   is ignored with a warning and `exifError` in the image's extension entry (orientation 1, no focal length).
-- **Cameras.** `--camera` takes a known camera (from a session, e.g. a profile or #188's board calibration). Otherwise each
-  image size gets an `exif-estimate` camera: fx = fy = f₃₅ / 43.27 mm × the image diagonal (px), where f₃₅ is EXIF's
-  35 mm-equivalent focal length, or 26 mm (a phone's main lens) when there is none, which `extensions["cfcal.detect"].cameras`
-  says; the principal point at the centre; no distortion.
+- **Cameras.** `--camera` takes a known camera (from a session, e.g. #188's board calibration, or a profile, whose
+  fingerprint every photo must match: [Profiles](#profiles)). Otherwise each image size gets an `exif-estimate` camera
+  ([the fallback](#the-fallback-without-a-profile)): fx = fy from EXIF's focal length and sensor width, else f₃₅ / 43.27 mm ×
+  the image diagonal (px), where f₃₅ is EXIF's 35 mm-equivalent focal length, or 26 mm (a phone's main lens) when there is
+  none, which `extensions["cfcal.detect"].cameras` says; the principal point at the centre; no distortion.
 
 ### The detector
 
@@ -329,6 +338,99 @@ Detection gives 2D corners, not 3D: no poses, scale or shape (#189). It cannot t
 find a duplicate id across images. It does not measure sizes, calibrate the lens, see mirrored tags or other families. Under
 strong motion blur, tags of under ~30 px are often not found at all. The thresholds and σ are calibrated on synthetic
 renders, not yet on real photos.
+
+## cfcal intrinsics
+
+The camera's intrinsics and distortion, with their uncertainty, in v1's only model, `opencv`: pinhole with
+`[k1, k2, p1, p2, k3]` (#181, question 6: a phone's main lens, so no fisheye). The agents' guide is the skill
+`.claude/skills/camera-calibration/SKILL.md`. A camera's `source` says where it came from:
+
+| `source` | From | Trust |
+| --- | --- | --- |
+| `board` | `cfcal intrinsics board`, this session's own board photos | calibrated, with `rmsPx` and `stddev` |
+| `profile` | `cfcal intrinsics apply` (or `detect --camera`) of a saved board calibration | calibrated, if the fingerprint matches |
+| `exif-estimate` | `cfcal detect` without `--camera`, or `cfcal intrinsics estimate` | a guess: low confidence, never a calibration |
+| `self` | the solve's self-calibration (#189) | |
+
+### Board calibration
+
+```sh
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal intrinsics board board/*.jpg \
+  --layout board/sheet-layout.json -o board/calibration.json [--lens main-1x] [--fix-k3]
+```
+
+A printed sheet is a known board: its layout JSON (#184, downloaded with the PDF) gives every tag's corners on the sheet, so
+each detected tag gives four object points in the sheet frame (z = 0). The tool runs `cfcal detect`'s pipeline on the photos
+(the isolated AprilTag worker, the area-edge refinement) with the layout's markers as the inventory, takes the `used`
+observations, groups them into **views** (one photo and one page: pages of a layout are separate boards), and calls OpenCV's
+`calibrateCameraExtended`. It writes the detect session with the board camera in `cameras`, every image pointing at it, and
+`extensions["cfcal.intrinsics"].board`: the layout's sha256, the fingerprint, every view (markers, points, RMS, tilt,
+distance, used), the coverage and the warnings.
+
+- **Refused:** photos of two sizes or orientations, or mixing EXIF make, model, focal length, zoom or orientation (one
+  calibration is one camera), and fewer than 4 views. Views with fewer than `--min-markers` (3) tags are skipped.
+- **Left out:** tags flagged `edge-of-image` (a corner within 10 px of the border), which may be truncated with corners px
+  off (`--keep-edge-of-image` keeps them); then any view whose RMS exceeds max(1 px, 3 × the median view's), once, and the fit
+  is repeated (`--keep-outliers` keeps them). Both are listed in the extension.
+- **`rmsPx`:** √(Σ‖e‖² / N) over all used corners (OpenCV's definition); per view in the extension.
+- **`stddev`:** OpenCV's `stdDeviationsIntrinsics`, the 1σ from (JᵀJ)⁻¹ scaled by the residual variance. It assumes the
+  model fits and the corners' errors are independent, so a bent sheet makes it optimistic. `--fix-k3` and
+  `--zero-tangential` hold parameters at 0, with σ 0 (an assumption, listed under `fixed`).
+- **Coverage:** the fraction of an 8 × 6 grid over the image that holds a used corner, the corners in each image corner's
+  20 % box, and the farthest corner from the centre as a fraction of the half diagonal. Warnings: grid < 60 % ("poorly
+  spread"), an empty corner box or a radius < 85 % (distortion extrapolated there), fewer than 3 views tilted ≥ 20° (the
+  focal length is poorly determined), fewer than 15 views, RMS > 1 px, σ(fx) > 0.5 % of fx, σ(cx or cy) > 2 px.
+
+Measured (`tests/test_intrinsics.py`): 16 rendered views of the 9-tag A4 sheet at 640 × 480 with σ 2 grey levels of noise
+recover fx, fy within 0.06 %, cx, cy within 0.3 px and k1, k2 within 1σ, at an RMS of 0.08 px. On exact projections with
+0.05 px noise, the errors divided by the reported σ spread with a standard deviation of 0.75–1.0 over 30 seeds: σ is
+honest there. On renders the errors reach about 2σ for fx: the detector's small systematic error near strongly distorted
+edges is not in σ, so treat σ as a lower bound, and the more so for real photos.
+
+### Profiles
+
+```sh
+cfcal intrinsics save board/calibration.json --name pixel8-main-4080x3072 [--lens main-1x] [--shared]
+cfcal intrinsics list
+cfcal intrinsics apply pixel8-main-4080x3072 shoot/session.json -o shoot/session-profiled.json
+cfcal detect shoot/*.jpg --inventory inv.json -o shoot/session.json --camera ~/.config/canfactory/calibration/profiles/pixel8-main-4080x3072.json
+```
+
+A profile is a valid calibration session with one camera (`source: "profile"`, its id the profile's name) and
+`extensions["cfcal.profile"]`: `lensId`, `device`, the **fingerprint** (the upright size, EXIF orientation, make, model,
+focal length in mm and 35 mm equivalent, digital zoom of the board photos) and a summary of the calibration. Only a `board`
+camera can be saved; an `exif-estimate` never becomes a profile.
+
+- **Stored locally by default:** `$CFCAL_PROFILE_DIR`, else `$XDG_CONFIG_HOME/canfactory/calibration/profiles`, else
+  `~/.config/canfactory/calibration/profiles`. `--shared` writes to `tools/calibration/profiles/`, which is empty in the
+  repository unless the owner decides to share a profile; `--store DIR` uses another folder. `list` and `apply` look
+  locally, then in the shared store (a name in both is ambiguous: `--local` or `--shared`).
+- **`apply` refuses any mismatch,** for every photo, and writes nothing: another resolution; a portrait photo for a
+  landscape profile or the reverse; another EXIF orientation (the principal point and tangential terms turn with the
+  sensor); another focal length (mm within 0.5 %, or 35 mm equivalent), i.e. another lens; digital zoom; another make or
+  model. A fingerprint field the photo lacks (no EXIF) is a mismatch too, unless `--allow-missing-exif`, which leaves only
+  the size checked. `detect --camera PROFILE` makes the same checks.
+- What no fingerprint can see, and the skill says: focus at a very different distance, electronic stabilisation, and phone
+  processing that crops or warps the image also invalidate a profile.
+
+### The fallback without a profile
+
+`cfcal intrinsics estimate SESSION -o OUT [--sensor-width-mm W]` (and `cfcal detect` without `--camera`) gives each image
+size and lens an `exif-estimate` camera: fx = fy from EXIF's focal length and the sensor width (`--sensor-width-mm`, else
+EXIF's focal plane resolution, believed only for 1–60 mm), else from the 35 mm-equivalent focal length (f₃₅ / 43.27 mm ×
+the diagonal), else 26 mm equivalent; the principal point at the centre; no distortion; no `stddev` or `rmsPx`.
+`extensions["cfcal.intrinsics"].estimate` marks it `confidence: "low"` and says where f came from. It is a starting point for
+#189's self-calibration, documented as a fallback, never presented as calibrated. `estimate` refuses to replace a `board`,
+`profile` or `self` camera unless `--replace-calibrated`.
+
+### Synthetic board views
+
+`cfcal synth-board --layout FILE --seed N --out DIR [--views 16] [--width 640 --height 480 --focal 560 --noise 2]` renders
+a layout page flat on a table, seen from random tilts (0–50°), turns, distances and offsets, through #186's ray caster and
+the exact `opencv` model with a phone-like distortion (`cfcal/synth/board.py`). It writes `images/`, `layout.json` and
+`truth.json` (the true camera, exact corner projections and each view's `cameraFromSheet`). The test board is
+`tests/data/board/a4-36mm-layout.json`, tags 0–8 at 36 mm on A4, exactly as `markerSheets` writes it (a contracts test checks
+that).
 
 ## Notes
 

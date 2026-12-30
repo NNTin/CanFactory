@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "kind": "canfactory.calibration-session",
+  "conventions": "canfactory-calibration-v1",
+  "units": {
+    "length": "mm",
+    "angle": "rad",
+    "image": "px"
+  },
+  "markers": [],
+  "cameras": [
+    {
+      "id": "synthetic-phone-main",
+      "model": "opencv",
+      "width": 320,
+      "height": 240,
+      "fx": 281.5,
+      "fy": 281.2,
+      "cx": 161.3,
+      "cy": 118.9,
+      "distortion": [
+        -0.091,
+        0.12,
+        0.0006,
+        -0.0004,
+        0.0
+      ],
+      "source": "profile",
+      "rmsPx": 0.08,
+      "stddev": {
+        "fx": 0.2,
+        "fy": 0.2,
+        "cx": 0.18,
+        "cy": 0.16,
+        "distortion": [
+          0.002,
+          0.01,
+          0.0001,
+          0.0001,
+          0.017
+        ]
+      },
+      "device": "Synthetic Phone 1, main-1x"
+    }
+  ],
+  "provenance": [
+    {
+      "tool": "cfcal",
+      "version": "0.1.0",
+      "step": "intrinsics-save",
+      "args": [
+        "intrinsics",
+        "save",
+        "(synthetic test profile)"
+      ]
+    }
+  ],
+  "extensions": {
+    "cfcal.profile": {
+      "name": "synthetic-phone-main",
+      "lensId": "main-1x",
+      "device": "Synthetic Phone 1",
+      "calibratedBy": "board",
+      "fingerprint": {
+        "width": 320,
+        "height": 240,
+        "orientation": 1,
+        "make": "Synthetic",
+        "model": "Phone 1",
+        "focalLengthMm": 6.9,
+        "focalLength35mm": 26.0,
+        "digitalZoomRatio": 1.0
+      },
+      "calibration": {
+        "rmsPx": 0.08,
+        "views": 16,
+        "note": "A synthetic test profile: not a real camera."
+      },
+      "invalidatedBy": [
+        "another lens (wide, tele) or any zoom, optical or digital",
+        "another resolution or aspect ratio, or the other orientation",
+        "focus at a very different distance (focus breathing changes f)",
+        "digital or electronic stabilisation, and phone processing that crops or warps (lens correction on or off)"
+      ]
+    }
+  }
+}

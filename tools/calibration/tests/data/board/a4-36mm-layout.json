@@ -1,0 +1,405 @@
+{
+  "kind": "canfactory.marker-sheet-layout",
+  "schemaVersion": 1,
+  "conventions": "canfactory-calibration-v1",
+  "units": "mm",
+  "frame": "Sheet frame: origin at the paper’s top-left corner, x to the right, y down, in mm, at 100 % print scale.",
+  "paper": {
+    "name": "A4",
+    "widthMm": 210,
+    "heightMm": 297
+  },
+  "quietZoneCells": 2,
+  "labels": true,
+  "cutLines": true,
+  "instruction": "Print at 100 % / Actual size, no fit-to-page. Check the ruler before use.",
+  "pages": [
+    {
+      "index": 0,
+      "markers": [
+        {
+          "family": "tag36h11",
+          "id": 0,
+          "sizeMm": 36,
+          "cellMm": 4.5,
+          "quietZoneCells": 2,
+          "blackSquare": {
+            "x": 19,
+            "y": 26,
+            "sizeMm": 36
+          },
+          "centerMm": [
+            37,
+            44
+          ],
+          "corners": [
+            [
+              19,
+              26
+            ],
+            [
+              55,
+              26
+            ],
+            [
+              55,
+              62
+            ],
+            [
+              19,
+              62
+            ]
+          ],
+          "cutRect": {
+            "x": 10,
+            "y": 17,
+            "width": 54,
+            "height": 59
+          },
+          "label": "tag36h11  ID 0  36 mm black square"
+        },
+        {
+          "family": "tag36h11",
+          "id": 1,
+          "sizeMm": 36,
+          "cellMm": 4.5,
+          "quietZoneCells": 2,
+          "blackSquare": {
+            "x": 77,
+            "y": 26,
+            "sizeMm": 36
+          },
+          "centerMm": [
+            95,
+            44
+          ],
+          "corners": [
+            [
+              77,
+              26
+            ],
+            [
+              113,
+              26
+            ],
+            [
+              113,
+              62
+            ],
+            [
+              77,
+              62
+            ]
+          ],
+          "cutRect": {
+            "x": 68,
+            "y": 17,
+            "width": 54,
+            "height": 59
+          },
+          "label": "tag36h11  ID 1  36 mm black square"
+        },
+        {
+          "family": "tag36h11",
+          "id": 2,
+          "sizeMm": 36,
+          "cellMm": 4.5,
+          "quietZoneCells": 2,
+          "blackSquare": {
+            "x": 135,
+            "y": 26,
+            "sizeMm": 36
+          },
+          "centerMm": [
+            153,
+            44
+          ],
+          "corners": [
+            [
+              135,
+              26
+            ],
+            [
+              171,
+              26
+            ],
+            [
+              171,
+              62
+            ],
+            [
+              135,
+              62
+            ]
+          ],
+          "cutRect": {
+            "x": 126,
+            "y": 17,
+            "width": 54,
+            "height": 59
+          },
+          "label": "tag36h11  ID 2  36 mm black square"
+        },
+        {
+          "family": "tag36h11",
+          "id": 3,
+          "sizeMm": 36,
+          "cellMm": 4.5,
+          "quietZoneCells": 2,
+          "blackSquare": {
+            "x": 19,
+            "y": 89,
+            "sizeMm": 36
+          },
+          "centerMm": [
+            37,
+            107
+          ],
+          "corners": [
+            [
+              19,
+              89
+            ],
+            [
+              55,
+              89
+            ],
+            [
+              55,
+              125
+            ],
+            [
+              19,
+              125
+            ]
+          ],
+          "cutRect": {
+            "x": 10,
+            "y": 80,
+            "width": 54,
+            "height": 59
+          },
+          "label": "tag36h11  ID 3  36 mm black square"
+        },
+        {
+          "family": "tag36h11",
+          "id": 4,
+          "sizeMm": 36,
+          "cellMm": 4.5,
+          "quietZoneCells": 2,
+          "blackSquare": {
+            "x": 77,
+            "y": 89,
+            "sizeMm": 36
+          },
+          "centerMm": [
+            95,
+            107
+          ],
+          "corners": [
+            [
+              77,
+              89
+            ],
+            [
+              113,
+              89
+            ],
+            [
+              113,
+              125
+            ],
+            [
+              77,
+              125
+            ]
+          ],
+          "cutRect": {
+            "x": 68,
+            "y": 80,
+            "width": 54,
+            "height": 59
+          },
+          "label": "tag36h11  ID 4  36 mm black square"
+        },
+        {
+          "family": "tag36h11",
+          "id": 5,
+          "sizeMm": 36,
+          "cellMm": 4.5,
+          "quietZoneCells": 2,
+          "blackSquare": {
+            "x": 135,
+            "y": 89,
+            "sizeMm": 36
+          },
+          "centerMm": [
+            153,
+            107
+          ],
+          "corners": [
+            [
+              135,
+              89
+            ],
+            [
+              171,
+              89
+            ],
+            [
+              171,
+              125
+            ],
+            [
+              135,
+              125
+            ]
+          ],
+          "cutRect": {
+            "x": 126,
+            "y": 80,
+            "width": 54,
+            "height": 59
+          },
+          "label": "tag36h11  ID 5  36 mm black square"
+        },
+        {
+          "family": "tag36h11",
+          "id": 6,
+          "sizeMm": 36,
+          "cellMm": 4.5,
+          "quietZoneCells": 2,
+          "blackSquare": {
+            "x": 19,
+            "y": 152,
+            "sizeMm": 36
+          },
+          "centerMm": [
+            37,
+            170
+          ],
+          "corners": [
+            [
+              19,
+              152
+            ],
+            [
+              55,
+              152
+            ],
+            [
+              55,
+              188
+            ],
+            [
+              19,
+              188
+            ]
+          ],
+          "cutRect": {
+            "x": 10,
+            "y": 143,
+            "width": 54,
+            "height": 59
+          },
+          "label": "tag36h11  ID 6  36 mm black square"
+        },
+        {
+          "family": "tag36h11",
+          "id": 7,
+          "sizeMm": 36,
+          "cellMm": 4.5,
+          "quietZoneCells": 2,
+          "blackSquare": {
+            "x": 77,
+            "y": 152,
+            "sizeMm": 36
+          },
+          "centerMm": [
+            95,
+            170
+          ],
+          "corners": [
+            [
+              77,
+              152
+            ],
+            [
+              113,
+              152
+            ],
+            [
+              113,
+              188
+            ],
+            [
+              77,
+              188
+            ]
+          ],
+          "cutRect": {
+            "x": 68,
+            "y": 143,
+            "width": 54,
+            "height": 59
+          },
+          "label": "tag36h11  ID 7  36 mm black square"
+        },
+        {
+          "family": "tag36h11",
+          "id": 8,
+          "sizeMm": 36,
+          "cellMm": 4.5,
+          "quietZoneCells": 2,
+          "blackSquare": {
+            "x": 135,
+            "y": 152,
+            "sizeMm": 36
+          },
+          "centerMm": [
+            153,
+            170
+          ],
+          "corners": [
+            [
+              135,
+              152
+            ],
+            [
+              171,
+              152
+            ],
+            [
+              171,
+              188
+            ],
+            [
+              135,
+              188
+            ]
+          ],
+          "cutRect": {
+            "x": 126,
+            "y": 143,
+            "width": 54,
+            "height": 59
+          },
+          "label": "tag36h11  ID 8  36 mm black square"
+        }
+      ],
+      "ruler": {
+        "originMm": [
+          13,
+          256.5
+        ],
+        "lengthMm": 100
+      },
+      "inchBox": {
+        "x": 127,
+        "y": 253,
+        "width": 25.4,
+        "height": 25.4
+      }
+    }
+  ]
+}

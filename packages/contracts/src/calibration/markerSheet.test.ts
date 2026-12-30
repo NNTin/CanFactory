@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   helveticaWidthMm, MARKER_PAPER_SIZES, MARKER_PAPERS, MARKER_PRINT_INSTRUCTION, MARKER_SHEET_GEOMETRY as G, markerFills, markerSheetDrawing,
@@ -152,5 +153,13 @@ describe('markerSheetDrawing', () => {
     expect(drawing.heightMm).toBe(150 + G.labelMm);
     expect(bbox(drawing.fills)).toEqual({ x: 25, y: 25, width: 100, height: 100 });
     expect(marker.corners[0]).toEqual([25, 25]);
+  });
+});
+
+describe('the board layout fixture of cfcal intrinsics', () => {
+  it('is exactly what markerSheets writes, so the Python tests calibrate against the real layout JSON', () => {
+    // tools/calibration/tests/data/board/a4-36mm-layout.json: the rigid board of `cfcal intrinsics board`'s tests (#188).
+    const fixture: unknown = JSON.parse(readFileSync(new URL('../../../../tools/calibration/tests/data/board/a4-36mm-layout.json', import.meta.url), 'utf8'));
+    expect(fixture).toEqual(markerSheets({ ids: range(0, 8), sizeMm: 36, paper: 'A4' }));
   });
 });
