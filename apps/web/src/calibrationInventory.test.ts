@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { validateCalibrationSession, type CalibrationMarker } from '@canfactory/contracts';
 import {
   addMarkers, applyImport, createInventoryStore, INVENTORY_FILE_MAX_BYTES, INVENTORY_STORAGE_KEY, inventoryDocument, inventoryFileName,
-  inventoryFileText, measuredDeviationPercent, planImport, readInventoryFile, readSavedInventory, sortMarkers, updateMarker, type StorageAccess,
+  inventoryFileText, measuredDeviationPercent, planImport, sameConflicts, readInventoryFile, readSavedInventory, sortMarkers, updateMarker, type StorageAccess,
 } from './calibrationInventory.ts';
 
 const tag = (id: number, sizeMm: number, extra: Partial<CalibrationMarker> = {}): CalibrationMarker => ({ family: 'tag36h11', id, sizeMm, ...extra });
@@ -154,6 +154,30 @@ describe('export and import', () => {
     expect(replaced).toEqual([local[0], tag(1, 100), local[2], tag(3, 50)]);
     // Whatever is chosen, every (family, id) stays once.
     expect(validateCalibrationSession(inventoryDocument(applyImport(local, plan, new Set(plan.conflicts.map(c => c.key)))))).toEqual([]);
+  });
+});
+
+describe('an import applied after the inventory changed', () => {
+  const local = [tag(1, 50)];
+  const incoming = [tag(1, 100), tag(7, 50)];
+  const plan = planImport(local, incoming);
+
+  it('does not add a planned new marker the list now has', () => {
+    const now = [tag(1, 50), tag(7, 50, { notes: 'typed meanwhile' })];
+    const result = applyImport(now, plan, new Set());
+    expect(result).toEqual(now);
+    expect(validateCalibrationSession(inventoryDocument(result))).toEqual([]);
+  });
+
+  it('adds a chosen replacement whose local entry was deleted, rather than dropping it', () => {
+    expect(sortMarkers(applyImport([], plan, new Set(['tag36h11:1'])), 'id')).toEqual([tag(1, 100), tag(7, 50)]);
+  });
+
+  it('tells when a fresh plan asks different questions', () => {
+    expect(sameConflicts(plan, planImport([tag(1, 50)], incoming))).toBe(true);
+    expect(sameConflicts(plan, planImport([tag(1, 50, { notes: 'edited' })], incoming))).toBe(false);
+    expect(sameConflicts(plan, planImport([tag(1, 50), tag(7, 75)], incoming))).toBe(false);
+    expect(sameConflicts(plan, planImport([], incoming))).toBe(false);
   });
 });
 

@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type
 import { AlertTriangle, ArrowDown, ArrowUp, Download, Plus, Printer, Trash2, Upload } from 'lucide-react';
 import { CALIBRATION_LIMITS, markerKey, type CalibrationIssue, type CalibrationMarker } from '@canfactory/contracts';
 import {
-  applyImport, INVENTORY_FILE_MAX_BYTES, INVENTORY_STORAGE_KEY, inventoryFileName, inventoryFileText, inventoryStore, measuredDeviationPercent, planImport,
+  applyImport, INVENTORY_FILE_MAX_BYTES, sameConflicts, INVENTORY_STORAGE_KEY, inventoryFileName, inventoryFileText, inventoryStore, measuredDeviationPercent, planImport,
   readInventoryFile, sameSize, sortMarkers, type AddResult, type ImportPlan, type InventorySort, type InventoryState, type MarkerPatch,
 } from './calibrationInventory.ts';
 import { formatTagIds, parseTagIds } from './markerIds.ts';
@@ -87,7 +87,7 @@ function SortHeader({ label, by, sort, onSort }: { label: string; by: InventoryS
 }
 
 /** An import with conflicts, waiting for the user to choose per ID. */
-interface PendingImport { file: string; incoming: CalibrationMarker[]; plan: ImportPlan; replace: Set<string> }
+interface PendingImport { file: string; incoming: CalibrationMarker[]; plan: ImportPlan; replace: Set<string>; changed: boolean }
 
 export function MarkerInventory({ onPrint }: { onPrint: (ids: number[], sizeMm: number) => void }): ReactElement {
   const id = useId();
@@ -145,9 +145,25 @@ export function MarkerInventory({ onPrint }: { onPrint: (ids: number[], sizeMm: 
   };
 
   const exportInventory = () => save(inventoryFileText(markers), inventoryFileName());
-  const finishImport = (file: string, incoming: CalibrationMarker[], plan: ImportPlan, replace: ReadonlySet<string>) => {
-    store.set(applyImport(store.get().markers, plan, replace));
-    const replaced = plan.conflicts.filter(c => replace.has(c.key)).length;
+  /**
+   * Applies an import, planned again against the inventory as it is now: it may have changed while the conflict table was open
+   * (Add markers, the generator, a delete, another tab). If that changed the conflicts, the table opens again with the new plan,
+   * keeping the choices for the ids still in it.
+   */
+  const finishImport = (file: string, incoming: CalibrationMarker[], shown: ImportPlan | null, choices: ReadonlySet<string>) => {
+    const plan = planImport(store.get().markers, incoming);
+    const replace = new Set(plan.conflicts.map(c => c.key).filter(key => choices.has(key)));
+    if (plan.conflicts.length > 0 && (shown === null || !sameConflicts(shown, plan))) {
+      setPending({ file, incoming, plan, replace, changed: shown !== null });
+      return;
+    }
+    try { store.set(applyImport(store.get().markers, plan, replace)); }
+    catch (error) {
+      setImportIssues({ file, issues: [{ path: '', message: `The import could not be applied: ${error instanceof Error ? error.message : String(error)}` }] });
+      setPending(null);
+      return;
+    }
+    const replaced = replace.size;
     const skipped = plan.conflicts.length - replaced;
     setImported(`Imported ${file}: ${plural(incoming.length, 'marker')}; ${plan.added.length} added, ${replaced} replaced, ${skipped} skipped, ${plan.unchanged} already the same.`);
     setPending(null);
@@ -158,9 +174,7 @@ export function MarkerInventory({ onPrint }: { onPrint: (ids: number[], sizeMm: 
     if (file.size > INVENTORY_FILE_MAX_BYTES) { setImportIssues({ file: file.name, issues: [{ path: '', message: `This file is larger than ${INVENTORY_FILE_MAX_BYTES / 1_000_000} MB.` }] }); return; }
     const read = readInventoryFile(await file.text());
     if ('issues' in read) { setImportIssues({ file: file.name, issues: read.issues }); return; }
-    const plan = planImport(store.get().markers, read.markers);
-    if (plan.conflicts.length === 0) finishImport(file.name, read.markers, plan, new Set());
-    else setPending({ file: file.name, incoming: read.markers, plan, replace: new Set() });
+    finishImport(file.name, read.markers, null, new Set());
   };
   const choose = (key: string, replace: boolean) => setPending(current => {
     if (!current) return current;
@@ -205,6 +219,7 @@ export function MarkerInventory({ onPrint }: { onPrint: (ids: number[], sizeMm: 
     {imported && <p role="status">{imported}</p>}
 
     {pending && <section className="inventory-conflicts" aria-label="Import conflicts">
+      {pending.changed && <p role="status">Your inventory changed while this import was open, so its conflicts changed too: check the choices again.</p>}
       <p><strong>{pending.file}</strong> has {plural(pending.plan.conflicts.length, 'ID')} that your inventory already has with different data. For each, keep your marker (skip) or replace it with the file’s. {pending.plan.added.length > 0 && `${plural(pending.plan.added.length, 'new marker')} will be added either way.`}</p>
       <div className="calibration-table-wrap">
         <table className="calibration-table">

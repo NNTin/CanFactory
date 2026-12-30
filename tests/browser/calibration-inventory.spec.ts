@@ -69,8 +69,18 @@ test('print → add to inventory → reload persists → export → re-import', 
   await expect(conflicts).toContainText('1 ID that your inventory already has');
   await expect(conflicts.locator('tbody tr')).toHaveCount(1);
   await conflicts.getByRole('radiogroup', { name: 'ID 0' }).getByLabel('Replace').check();
+  // While the table is open, the file's new ID 1 is added by hand: the import is planned again, not applied twice.
+  await inventory.getByLabel('IDs').fill('1');
+  await inventory.getByLabel('Black square (mm)').fill('50');
+  await inventory.getByRole('button', { name: 'Add markers' }).click();
+  await expect(rows).toHaveCount(4);
   await conflicts.getByRole('button', { name: 'Apply import' }).click();
-  await expect(inventory.getByRole('status')).toContainText('1 added, 1 replaced, 0 skipped, 2 already the same.');
+  // The hand-added ID 1 lacks the file's measured size, so it is a new conflict: the table opens again, keeping the ID 0 choice.
+  await expect(conflicts).toContainText('Your inventory changed while this import was open');
+  await expect(conflicts.locator('tbody tr')).toHaveCount(2);
+  await expect(conflicts.getByRole('radiogroup', { name: 'ID 0' }).getByLabel('Replace')).toBeChecked();
+  await conflicts.getByRole('button', { name: 'Apply import' }).click();
+  await expect(inventory.getByText(/^Imported .*: 4 markers; 0 added, 1 replaced, 1 skipped, 2 already the same\.$/)).toBeVisible();
   await expect(rows).toHaveCount(4);
   await expect(inventory.getByLabel('Serial of ID 0')).toHaveValue('CF-A-000');
 

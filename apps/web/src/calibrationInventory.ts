@@ -192,10 +192,26 @@ export function planImport(local: readonly CalibrationMarker[], incoming: readon
   return plan;
 }
 
-/** The inventory after an import: the new markers added, and each conflict's incoming entry in place of the local one if its key is in `replace`. */
+/**
+ * The inventory after an import: the new markers added, and each conflict's incoming entry in place of the local one if its key is
+ * in `replace`. Safe on a list that changed since the plan was made: an `added` marker the list now has is not added again, and a
+ * replacement whose local entry is gone is added. Each (family, id) stays once.
+ */
 export function applyImport(local: readonly CalibrationMarker[], plan: ImportPlan, replace: ReadonlySet<string>): CalibrationMarker[] {
   const replacing = new Map(plan.conflicts.filter(c => replace.has(c.key)).map(c => [c.key, c.incoming]));
-  return [...local.map(marker => replacing.get(markerKey(marker)) ?? marker), ...plan.added];
+  const result = local.map(marker => replacing.get(markerKey(marker)) ?? marker);
+  const have = new Set(result.map(markerKey));
+  for (const marker of [...plan.added, ...replacing.values()]) {
+    const key = markerKey(marker);
+    if (!have.has(key)) { have.add(key); result.push(marker); }
+  }
+  return result;
+}
+
+/** Whether two plans ask the same questions: the same conflicting ids, with the same local and incoming entries. */
+export function sameConflicts(a: ImportPlan, b: ImportPlan): boolean {
+  const text = (plan: ImportPlan) => JSON.stringify(plan.conflicts.map(c => [c.key, canonical(c.local), canonical(c.incoming)]));
+  return text(a) === text(b);
 }
 
 /** Why the saved inventory did not open: storage that cannot be read, or data that is not a valid inventory (kept until an edit). */
