@@ -169,4 +169,5 @@ class AprilTagWorker:
                 except OSError:
                     pass
         self.restarts += 1
+        self._timed_out = False  # the new worker has not timed out; a later crash must not be reported as a hang
         self.start()

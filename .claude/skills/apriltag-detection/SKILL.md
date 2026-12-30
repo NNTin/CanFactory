@@ -101,6 +101,7 @@ Cameras: without `--camera`, each image size gets an `exif-estimate` camera: fx 
 ## Pitfalls
 
 - Photos outside `-o`'s folder are refused. Write the session next to (or above) the photos.
+- Damaged EXIF in a photo is ignored with a warning (orientation 1, no focal length); the run goes on.
 - The EXIF orientation is applied: corners and `width`/`height` are in the upright image, as the photo is meant to be
   seen. Don't rotate photos by hand afterwards.
 - pupil-apriltags runs in a worker process because its own teardown corrupts the heap. A native crash fails that photo

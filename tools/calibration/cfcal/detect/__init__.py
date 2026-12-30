@@ -60,10 +60,13 @@ def _round(x, digits=4):
 
 
 def _image_id(path: Path, taken: set[str]) -> str:
-    base = re.sub(r'[^A-Za-z0-9_.+-]', '_', path.stem).lstrip('_.+-')[:60] or 'image'
+    """The file's stem as a schema id (`^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$`), made unique with `-2`, `-3`, …; the stem is
+    shortened so that the id stays within 64 characters however many files share it."""
+    base = re.sub(r'[^A-Za-z0-9_.+-]', '_', path.stem).lstrip('_.+-')[:64] or 'image'
     candidate, n = base, 2
     while candidate in taken:
-        candidate, n = f'{base}-{n}', n + 1
+        suffix = f'-{n}'
+        candidate, n = base[:64 - len(suffix)] + suffix, n + 1
     taken.add(candidate)
     return candidate
 
@@ -94,15 +97,18 @@ def estimate_camera(width: int, height: int, exif, camera_id: str) -> tuple[dict
                     **({'focalLengthMm': exif.focal_mm} if exif.focal_mm else {})}
 
 
-def refined(gray: np.ndarray, corners: np.ndarray, marker_id: int, method: str) -> tuple[np.ndarray, str]:
-    """(corners, the refinement actually used). `area-edges` falls back to the detector's corners when it cannot refine."""
+def refined(gray: np.ndarray, corners: np.ndarray, marker_id: int, method: str) -> tuple[np.ndarray, str, dict | None]:
+    """(corners, the refinement actually used, the template fit if one was made). `area-edges` fits the tag once, refines
+    with the fitted levels, and falls back to the detector's corners when it cannot refine. The fit is passed on to
+    `measure`, so each detection is fitted once."""
+    fit = None
     if method == 'area-edges':
         fit = template_fit(gray, corners, marker_id)
         levels = (fit['black'], fit['black'] + fit['contrast']) if fit is not None and fit['contrast'] > 10 else None
         better = refine_corners(gray, corners, levels)
         if better is not None:
-            return better, 'area-edges' if levels is not None else 'area-edges-profile-levels'
-    return corners, 'apriltag-refine-edges'
+            return better, 'area-edges' if levels is not None else 'area-edges-profile-levels', fit
+    return corners, 'apriltag-refine-edges', fit
 
 
 def detect_session(image_paths: list[Path], inventory: dict, out_path: Path, options: Options | None = None) -> Result:
@@ -154,8 +160,12 @@ def detect_session(image_paths: list[Path], inventory: dict, out_path: Path, opt
             if loaded.exif.captured_at():
                 image['capturedAt'] = loaded.exif.captured_at()
             image['quality'] = {'sharpness': _round(min(laplacian.var(), 1e9), 3), 'meanLuma': _round(gray.mean(), 3)}
+            if loaded.exif.error:
+                warnings.append(f'{image_id}: {loaded.exif.error}; its EXIF is ignored (orientation 1, no focal length).')
             ext_image = {'imageId': image_id, 'orientation': loaded.exif.orientation,
                          'storedSize': list(loaded.stored_size), 'exif': loaded.exif.to_json() if loaded.exif.found else None}
+            if loaded.exif.error:
+                ext_image['exifError'] = loaded.exif.error
             images.append(image)
             ext_images.append(ext_image)
 
@@ -172,8 +182,8 @@ def detect_session(image_paths: list[Path], inventory: dict, out_path: Path, opt
             ext_image['detections'] = len(raw)
             for d in raw:
                 raw_corners = to_canonical(d['corners'])
-                corners, refinement = refined(gray, raw_corners, d['id'], options.refine)
-                m = measure(gray, corners, d['id'], d['margin'], d['hamming'], thresholds)
+                corners, refinement, fit = refined(gray, raw_corners, d['id'], options.refine)
+                m = measure(gray, corners, d['id'], d['margin'], d['hamming'], thresholds, fit=fit)
                 flags = list(m.flags)
                 reason = None
                 if d['id'] not in known:

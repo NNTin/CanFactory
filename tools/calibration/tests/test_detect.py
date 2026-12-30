@@ -479,6 +479,130 @@ def test_exif_in_jpeg_and_png(tmp_path):
     assert exif.parse_tiff(exif.build_tiff({}, {exif.DATETIME_ORIGINAL: '2026:12:30 14:05:00'})).captured_at() is None
 
 
+def _ifd(entries: list[tuple[int, int, int, bytes]], next_ifd: int = 0) -> bytes:
+    """A raw little-endian IFD: (tag, type, count, 4-byte value-or-offset) entries, unvalidated."""
+    return struct.pack('<H', len(entries)) + b''.join(struct.pack('<HHI', t, k, n) + v for t, k, n, v in entries) + struct.pack('<I', next_ifd)
+
+
+def _tiff(*ifd_bytes: bytes) -> bytes:
+    return b'II*\x00' + struct.pack('<I', 8) + b''.join(ifd_bytes)
+
+
+ORIENT_3 = (exif.ORIENTATION, 3, 1, struct.pack('<HH', 3, 0))
+MALFORMED = {
+    'pointer with two LONGs': (_tiff(_ifd([(exif.EXIF_IFD, 4, 2, struct.pack('<I', 38)), ORIENT_3]), b'\x10\x00\x00\x00\x20\x00\x00\x00'), 3),
+    'pointer as BYTEs': (_tiff(_ifd([(exif.EXIF_IFD, 1, 3, b'\x01\x02\x03\x00'), ORIENT_3])), 3),
+    'pointer as ASCII': (_tiff(_ifd([(exif.EXIF_IFD, 2, 4, b'abc\x00'), ORIENT_3])), 3),
+    'pointer as RATIONAL': (_tiff(_ifd([(exif.EXIF_IFD, 5, 1, struct.pack('<I', 38)), ORIENT_3]), struct.pack('<II', 8, 0)), 3),
+    'pointer to itself': (_tiff(_ifd([(exif.EXIF_IFD, 4, 1, struct.pack('<I', 8)), ORIENT_3])), 3),
+    'pointer out of range': (_tiff(_ifd([(exif.EXIF_IFD, 4, 1, struct.pack('<I', 0xFFFFFFF0)), ORIENT_3])), 3),
+    'pointer into the header': (_tiff(_ifd([(exif.EXIF_IFD, 4, 1, struct.pack('<I', 2)), ORIENT_3])), 3),
+    'value offset out of range': (_tiff(_ifd([(exif.MAKE, 2, 40, struct.pack('<I', 0x7FFFFFFF)), ORIENT_3])), 3),
+    'huge count': (_tiff(_ifd([(exif.MODEL, 2, 0xFFFFFFFF, struct.pack('<I', 8)), ORIENT_3])), 3),
+    'unknown type': (_tiff(_ifd([(exif.FOCAL_LENGTH, 99, 1, b'\x00' * 4), ORIENT_3])), 3),
+    'zero count': (_tiff(_ifd([(exif.FOCAL_LENGTH_35MM, 3, 0, b'\x00' * 4), ORIENT_3])), 3),
+    'rational 0/0': (_tiff(_ifd([(exif.FOCAL_LENGTH, 5, 1, struct.pack('<I', 38)), ORIENT_3]), struct.pack('<II', 0, 0)), 3),
+    'orientation out of range': (_tiff(_ifd([(exif.ORIENTATION, 3, 1, struct.pack('<HH', 99, 0))])), 1),
+    'orientation as a string': (_tiff(_ifd([(exif.ORIENTATION, 2, 2, b'6\x00\x00\x00')])), 1),
+    'IFD count beyond the block': (_tiff(struct.pack('<H', 400) + struct.pack('<HHI', *ORIENT_3[:3]) + ORIENT_3[3]), 3),
+    'IFD offset past the end': (b'II*\x00' + struct.pack('<I', 4000), 1),
+    'IFD offset zero': (b'II*\x00' + struct.pack('<I', 0), 1),
+    'header only': (b'II*\x00', 1),
+    'bad byte order': (b'XX*\x00' + struct.pack('<I', 8), 1),
+    'not 42': (b'II+\x00' + struct.pack('<I', 8), 1),
+    'empty': (b'', 1),
+}
+
+
+@pytest.mark.parametrize('name', sorted(MALFORMED))
+def test_malformed_exif_never_raises(name, tmp_path):
+    """Each malformed block: `read` returns (never raises), the good entry next to the bad one (orientation 3) is still
+    read, and a photo carrying it still loads and still detects."""
+    block, expected = MALFORMED[name]
+    image = card(5, 10)
+    png = cv2.imencode('.png', image)[1].tobytes()
+    jpeg = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 98])[1].tobytes()
+    (tmp_path / 'a.png').write_bytes(exif.with_png_exif(png, block))
+    (tmp_path / 'a.jpg').write_bytes(exif.with_jpeg_exif(jpeg, block))
+    for file in ('a.png', 'a.jpg'):
+        assert exif.read(tmp_path / file).orientation == expected, file
+        assert load_gray(tmp_path / file).gray.size
+    result = detect_session([tmp_path / 'a.png'], inventory({5: 40}), tmp_path / 's.json')
+    assert validate(result.doc) == []
+    assert [o['markerId'] for o in result.doc['observations']] == [5]  # upright or turned 180°, the tag is found
+
+
+def test_exif_fuzz_never_raises():
+    """Random byte flips, truncations and insertions in a valid block (fixed seed): `parse_tiff` may refuse a broken header
+    (ValueError, or struct.error when it is too short), but never raises anything else, and `read` never raises at all."""
+    valid = exif.build_tiff({exif.ORIENTATION: 6, exif.MAKE: 'Google', exif.MODEL: 'Pixel 8'},
+                            {exif.FOCAL_LENGTH: 6.9, exif.FOCAL_LENGTH_35MM: 25, exif.DATETIME_ORIGINAL: '2026:12:30 14:05:00'})
+    png = cv2.imencode('.png', card(5, 4))[1].tobytes()
+    rng = np.random.default_rng(187)
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'f.png'
+        for trial in range(1500):
+            block = bytearray(valid)
+            for _ in range(int(rng.integers(1, 6))):
+                op = rng.integers(0, 3)
+                at = int(rng.integers(0, len(block))) if block else 0
+                if op == 0 and block:
+                    block[at] = int(rng.integers(0, 256))
+                elif op == 1:
+                    del block[at:]
+                else:
+                    block[at:at] = rng.integers(0, 256, int(rng.integers(1, 8)), dtype=np.uint8).tobytes()
+            try:
+                info = exif.parse_tiff(bytes(block))
+                assert 1 <= info.orientation <= 8
+            except ValueError as error:
+                assert 'TIFF header' in str(error)
+            except struct.error:
+                assert len(block) < 8  # a header too short to hold the IFD0 offset; `read` turns it into `error`
+            path.write_bytes(exif.with_png_exif(png, bytes(block)))
+            info = exif.read(path)
+            assert 1 <= info.orientation <= 8
+
+
+def test_damaged_exif_is_warned_about_and_the_run_goes_on(tmp_path):
+    png = cv2.imencode('.png', card(5, 10))[1].tobytes()
+    (tmp_path / 'bad.png').write_bytes(exif.with_png_exif(png, b'II*\x00\x08'))  # a header cut short
+    (tmp_path / 'good.png').write_bytes(png)
+    result = detect_session([tmp_path / 'bad.png', tmp_path / 'good.png'], inventory({5: 40}), tmp_path / 's.json')
+    assert sorted(o['imageId'] for o in result.doc['observations']) == ['bad', 'good']
+    assert any(w.startswith('bad: damaged EXIF') for w in result.warnings)
+    assert 'damaged EXIF' in next(i for i in result.doc['extensions']['cfcal.detect']['images'] if i['imageId'] == 'bad')['exifError']
+
+
+def test_image_ids_stay_within_the_schema_pattern():
+    from cfcal.detect import ID_PATTERN, _image_id
+    taken: set[str] = set()
+    ids = [_image_id(Path(f'/x/{"A" * 80}.jpg'), taken) for _ in range(1200)]
+    ids += [_image_id(Path('/x/__ +odd name!.jpg'), taken) for _ in range(3)] + [_image_id(Path('/x/___.png'), taken)]
+    assert len(set(ids)) == len(ids)
+    assert all(ID_PATTERN.match(i) for i in ids), [i for i in ids if not ID_PATTERN.match(i)][:3]
+    assert ids[0] == 'A' * 64 and ids[1] == 'A' * 62 + '-2' and ids[1199] == 'A' * 59 + '-1200'
+    assert ids[-1] == 'image'
+
+
+def test_a_crash_after_a_hang_is_reported_as_a_crash():
+    crash_value = 3
+    bad = card(5, 10)
+    bad[0, 0] = crash_value
+    worker = AprilTagWorker({'testCrashOnPixel': crash_value}, timeout_s=0.5)
+    worker.start()
+    try:
+        os.kill(worker.process.pid, 19)  # SIGSTOP
+        with pytest.raises(DetectorFailed, match='did not answer'):
+            worker.detect(card(5, 10))
+        worker.timeout_s = 60
+        with pytest.raises(DetectorFailed, match='signal'):
+            worker.detect(bad)
+    finally:
+        worker.close()
+
+
 def test_camera_estimate_from_exif():
     info = exif.Exif(focal_35mm=26.0, make='Google', model='Pixel 8')
     camera, how = estimate_camera(4000, 3000, info, 'exif-4000x3000-26mm')

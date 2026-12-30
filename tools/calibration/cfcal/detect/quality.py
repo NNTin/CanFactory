@@ -155,11 +155,14 @@ def corner_sigma(edge_px: float, blur_sigma_px: float | None, margin: float, mod
     return float(np.clip(sigma, model['minPx'], model['maxPx']))
 
 
-def measure(gray: np.ndarray, corners: np.ndarray, marker_id: int, margin: float, hamming: int, thresholds: dict = THRESHOLDS) -> Measures:
-    """Every measure of one detection, and its flags (README.md, "cfcal detect")."""
+def measure(gray: np.ndarray, corners: np.ndarray, marker_id: int, margin: float, hamming: int, thresholds: dict = THRESHOLDS,
+            fit: dict | None = None) -> Measures:
+    """Every measure of one detection, and its flags (README.md, "cfcal detect"). `fit`: the template fit the refinement
+    already made (on the detector's corners, at most a few tenths of a pixel away); made here when there is none."""
     edge, aspect, skew = geometry(corners)
     m = Measures(edge_px=edge, aspect=aspect, skew_deg=skew, sharpness=laplacian_sharpness(gray, corners))
-    fit = template_fit(gray, corners, marker_id)
+    if fit is None:
+        fit = template_fit(gray, corners, marker_id)
     if fit is not None:
         m.blur_sigma_px, m.occluded_fraction, m.contrast, m.fit_rms = fit['blurSigmaPx'], fit['occludedFraction'], fit['contrast'], fit['fitRms']
     h, w = gray.shape

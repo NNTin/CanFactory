@@ -234,7 +234,9 @@ guide is the skill `.claude/skills/apriltag-detection/SKILL.md`.
 - **Images** must be inside the folder of `-o`: `images[].file` is relative and has no `..`. The id is the file's stem.
 - **EXIF orientation is applied by cfcal** (`cfcal.images.load_gray`: OpenCV reads the stored pixels with
   `IMREAD_IGNORE_ORIENTATION`, then `apply_orientation`), so all of a photo's coordinates and its `width` × `height` are in the
-  upright image, whatever OpenCV's defaults for a format.
+  upright image, whatever OpenCV's defaults for a format. Damaged EXIF never stops a run: bad entries (wrong type or count,
+  offsets outside the block, truncated or looping IFDs) are skipped and the rest is read; a block that cannot be read at all
+  is ignored with a warning and `exifError` in the image's extension entry (orientation 1, no focal length).
 - **Cameras.** `--camera` takes a known camera (from a session, e.g. a profile or #188's board calibration). Otherwise each
   image size gets an `exif-estimate` camera: fx = fy = f₃₅ / 43.27 mm × the image diagonal (px), where f₃₅ is EXIF's
   35 mm-equivalent focal length, or 26 mm (a phone's main lens) when there is none, which `extensions["cfcal.detect"].cameras`
@@ -279,6 +281,7 @@ The schema's fields: `corners` (c0..c3), `cornerSigmaPx`, `decisionMargin`, `ham
 through the corners' homography at 4× and box-filtered down, is fitted to the image as black + contrast · Gaussian(σ) ∗
 ideal for σ from 0.4 to 5 px; the σ with the smallest median residual is the tag's **blur**. Pixels whose residual exceeds
 25 % of the contrast (after a 2 × 2 opening) are the **occluded fraction**. Tags whose ring leaves the image are not fitted.
+Each detection is fitted once, on the detector's corners: the refinement takes its levels and the measures reuse it.
 
 **Flags.** The schema has `blurry`, `small`, `oblique`, `edge-of-image`, `low-margin`, `hamming` (and `outlier`, for the solve);
 the others live in the extension.
