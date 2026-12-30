@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -204,12 +205,13 @@ def test_a_crashing_detector_fails_one_image_not_the_run(tmp_path):
 
 
 def test_a_hanging_detector_times_out():
-    worker = AprilTagWorker(timeout_s=0.5)
+    worker = AprilTagWorker(timeout_s=0.5)  # per image; starting (and restarting) gets STARTUP_TIMEOUT_S
     worker.start()
     try:
         os.kill(worker.process.pid, 19)  # SIGSTOP: it neither answers nor exits
         with pytest.raises(DetectorFailed, match='did not answer'):
             worker.detect(card(5, 10))
+        assert worker.restarts == 1  # restarted within the short per-image timeout
         worker.timeout_s = 60
         assert [d['id'] for d in worker.detect(card(5, 10))] == [5]
     finally:
@@ -461,6 +463,18 @@ def test_exif_in_jpeg_and_png(tmp_path):
     for name in ('b.png', 'c.jpg'):
         info = exif.read(tmp_path / name)
         assert info.orientation == 1 and info.focal_35mm is None and info.captured_at() is None
+    # An ExifIFD pointer with two values (a tuple, not an offset) or of type BYTE: ignored, never an exception.
+    for kind, count, payload in ((4, 2, b'\x10\x00\x00\x00\x20\x00\x00\x00'), (1, 3, b'\x01\x02\x03\x00')):
+        entry = struct.pack('<HHI', exif.EXIF_IFD, kind, count)
+        if len(payload) > 4:
+            block = b'II*\x00' + struct.pack('<IH', 8, 2) + entry + struct.pack('<I', 38) + \
+                struct.pack('<HHIHH', exif.ORIENTATION, 3, 1, 3, 0) + struct.pack('<I', 0) + payload
+        else:
+            block = b'II*\x00' + struct.pack('<IH', 8, 2) + entry + payload + struct.pack('<HHIHH', exif.ORIENTATION, 3, 1, 3, 0) + struct.pack('<I', 0)
+        assert exif.parse_tiff(block).orientation == 3
+        (tmp_path / 'd.png').write_bytes(exif.with_png_exif(png, block))
+        assert exif.read(tmp_path / 'd.png').orientation == 3
+        assert load_gray(tmp_path / 'd.png').gray.shape == (30, 40)  # 180°: same shape
     # A time without its offset is not turned into an RFC 3339 time.
     assert exif.parse_tiff(exif.build_tiff({}, {exif.DATETIME_ORIGINAL: '2026:12:30 14:05:00'})).captured_at() is None
 

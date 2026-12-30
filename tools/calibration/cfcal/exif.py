@@ -68,7 +68,7 @@ def read(path: Path | str) -> Exif:
         return Exif()
     try:
         return parse_tiff(block)
-    except (struct.error, ValueError, IndexError):
+    except (struct.error, ValueError, IndexError, TypeError, OverflowError):
         return Exif()
 
 
@@ -124,8 +124,8 @@ def parse_tiff(block: bytes) -> Exif:
             if len(raw) < total:
                 continue
             tags[tag] = _value(order, kind, num, raw)
-            if tag == EXIF_IFD:
-                ifd(int(tags[tag]), depth + 1)
+            if tag == EXIF_IFD and isinstance(tags[tag], int):  # a pointer is one LONG; anything else is damage
+                ifd(tags[tag], depth + 1)
 
     ifd(struct.unpack(order + 'I', block[4:8])[0])
     exif = Exif(found=True, tags=tags)

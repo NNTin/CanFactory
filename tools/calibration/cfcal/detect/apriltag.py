@@ -29,6 +29,8 @@ import cfcal
 PUPIL_TO_CANONICAL = (1, 0, 3, 2)
 PIXEL_OFFSET_PX = -0.5
 WORKER = Path(__file__).with_name('apriltag_worker.py')
+#: How long a starting worker may take to import its libraries and say it is ready, whatever the per-image timeout.
+STARTUP_TIMEOUT_S = 60.0
 
 
 def to_canonical(raw_corners) -> np.ndarray:
@@ -65,8 +67,9 @@ class AprilTagWorker:
             env[name] = str(cfcal.THREADS)
         self.process = subprocess.Popen([sys.executable, '-I', str(WORKER), json.dumps(self.params)], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        line = self._readline()
+        line = self._readline(max(self.timeout_s, STARTUP_TIMEOUT_S))  # imports, not an image: not the per-image timeout
         if line is None:
+            self._timed_out = False
             raise DetectorFailed(f'The AprilTag worker did not start: {self._stderr()}')
         self.info = json.loads(line)
 
@@ -110,10 +113,10 @@ class AprilTagWorker:
 
     # --- internals ---
 
-    def _readline(self) -> str | None:
+    def _readline(self, timeout_s: float | None = None) -> str | None:
         """One reply line, or None if the worker died or did not answer within the timeout."""
         process = self.process
-        deadline = time.monotonic() + self.timeout_s
+        deadline = time.monotonic() + (self.timeout_s if timeout_s is None else timeout_s)
         buffer = b''
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
