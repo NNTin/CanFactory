@@ -1,0 +1,1529 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/NNTin/CanFactory/blob/develop/docs/schemas/calibration-session.schema.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "kind",
+    "conventions",
+    "units",
+    "markers"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "kind": {
+      "enum": [
+        "canfactory.calibration-session",
+        "canfactory.marker-inventory"
+      ],
+      "description": "A full session, or a marker inventory (only markers: no cameras, images, observations, solution, reconstruction or validation)."
+    },
+    "conventions": {
+      "type": "string",
+      "const": "canfactory-calibration-v1",
+      "description": "The coordinate conventions, docs/calibration.md."
+    },
+    "units": {
+      "type": "object",
+      "required": [
+        "length",
+        "angle",
+        "image"
+      ],
+      "properties": {
+        "length": {
+          "type": "string",
+          "const": "mm"
+        },
+        "angle": {
+          "type": "string",
+          "const": "rad"
+        },
+        "image": {
+          "type": "string",
+          "const": "px"
+        }
+      },
+      "additionalProperties": false,
+      "description": "The units: always mm, rad and px in v1. Stated so that a reader never has to assume them."
+    },
+    "session": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
+          "description": "The session’s id, e.g. \"pixy-base-2026-12-30\"."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "A display title."
+        },
+        "createdAt": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$",
+          "maxLength": 40,
+          "description": "An RFC 3339 date-time, e.g. 2026-12-30T14:05:00Z."
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "What is being measured, e.g. \"EMEET PIXY folding base\"."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Free text."
+        }
+      },
+      "additionalProperties": false,
+      "description": "What the session is about. Display and traceability only."
+    },
+    "markers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "family",
+          "id",
+          "sizeMm"
+        ],
+        "properties": {
+          "family": {
+            "enum": [
+              "tag36h11"
+            ],
+            "description": "The tag family. v1 has only tag36h11."
+          },
+          "id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 586,
+            "description": "The tag id within its family (tag36h11: 0–586)."
+          },
+          "sizeMm": {
+            "type": "number",
+            "minimum": 4,
+            "maximum": 1000,
+            "description": "The nominal edge of the black square (mm): AprilTag’s distance between the detection corners, not the white margin’s outer edge."
+          },
+          "measuredSizeMm": {
+            "type": "number",
+            "minimum": 4,
+            "maximum": 1000,
+            "description": "The black square’s edge as measured on the print (mm). Solvers use it instead of `sizeMm` when present."
+          },
+          "inventoryId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The user’s serial or label for the physical marker, e.g. \"CF-A-010\"."
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Free text, e.g. what the marker is stuck to."
+          }
+        },
+        "additionalProperties": false,
+        "description": "A physical marker. (family, id) is unique in `markers`."
+      },
+      "maxItems": 587,
+      "description": "The physical markers. (family, id) is unique."
+    },
+    "cameras": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "model",
+          "width",
+          "height",
+          "fx",
+          "fy",
+          "cx",
+          "cy",
+          "distortion",
+          "source"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
+            "description": "The camera’s id, e.g. \"phone-main\"."
+          },
+          "model": {
+            "enum": [
+              "pinhole",
+              "opencv",
+              "opencv-fisheye"
+            ],
+            "description": "The projection model: pinhole, opencv (k1 k2 p1 p2 k3) or opencv-fisheye (k1 k2 k3 k4)."
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20000,
+            "description": "Image width the intrinsics are for (px)."
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20000,
+            "description": "Image height the intrinsics are for (px)."
+          },
+          "fx": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1000000,
+            "description": "Focal length along u (px)."
+          },
+          "fy": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1000000,
+            "description": "Focal length along v (px)."
+          },
+          "cx": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000,
+            "description": "Principal point u (px, image convention: origin at the centre of the top-left pixel)."
+          },
+          "cy": {
+            "type": "number",
+            "minimum": -100000,
+            "maximum": 100000,
+            "description": "Principal point v (px)."
+          },
+          "distortion": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -1000,
+              "maximum": 1000,
+              "description": "A coefficient."
+            },
+            "maxItems": 8,
+            "description": "Distortion coefficients in OpenCV’s order; the length the model takes."
+          },
+          "source": {
+            "enum": [
+              "profile",
+              "board",
+              "self",
+              "exif-estimate"
+            ],
+            "description": "Where the intrinsics came from: a stored profile, a board calibration, self-calibration in the solve, or an estimate from EXIF."
+          },
+          "rmsPx": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100000,
+            "description": "RMS reprojection error of the calibration that produced them (px)."
+          },
+          "stddev": {
+            "type": "object",
+            "properties": {
+              "fx": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000000,
+                "description": "σ of fx (px)."
+              },
+              "fy": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000000,
+                "description": "σ of fy (px)."
+              },
+              "cx": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100000,
+                "description": "σ of cx (px)."
+              },
+              "cy": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100000,
+                "description": "σ of cy (px)."
+              },
+              "distortion": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1000,
+                  "description": "σ of a coefficient."
+                },
+                "maxItems": 8,
+                "description": "σ of each `distortion` coefficient, the same length."
+              }
+            },
+            "additionalProperties": false,
+            "description": "The intrinsics’ 1σ uncertainty."
+          },
+          "device": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The device and lens, display only, e.g. \"Pixel 8, main 1×\"."
+          }
+        },
+        "additionalProperties": false,
+        "description": "One set of intrinsics: one device, lens, zoom, focus and resolution."
+      },
+      "maxItems": 16
+    },
+    "images": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "file",
+          "cameraId",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
+            "description": "The image’s id, e.g. \"IMG_0012\"."
+          },
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!.*(^|[/\\\\])\\.\\.([/\\\\]|$)).+$",
+            "description": "The file, relative to the session document’s directory."
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 of the file’s bytes, lowercase hex."
+          },
+          "cameraId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
+            "description": "The camera (intrinsics) it was taken with."
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20000,
+            "description": "Width (px), as stored (after EXIF rotation is applied). Equals its camera’s."
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20000,
+            "description": "Height (px). Equals its camera’s."
+          },
+          "capturedAt": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$",
+            "maxLength": 40,
+            "description": "An RFC 3339 date-time, e.g. 2026-12-30T14:05:00Z."
+          },
+          "quality": {
+            "type": "object",
+            "properties": {
+              "sharpness": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000000000,
+                "description": "Variance of the Laplacian (higher is sharper)."
+              },
+              "meanLuma": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 255,
+                "description": "Mean 8-bit luma."
+              }
+            },
+            "additionalProperties": false,
+            "description": "Image quality measures from the detect step."
+          },
+          "used": {
+            "type": "boolean",
+            "description": "False when the image is excluded from the solve. Default true."
+          }
+        },
+        "additionalProperties": false,
+        "description": "A photo of the session."
+      },
+      "maxItems": 1000
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "imageId",
+          "family",
+          "markerId",
+          "corners",
+          "used"
+        ],
+        "properties": {
+          "imageId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
+            "description": "The image."
+          },
+          "family": {
+            "enum": [
+              "tag36h11"
+            ],
+            "description": "The tag family. v1 has only tag36h11."
+          },
+          "markerId": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 586,
+            "description": "The tag id within its family (tag36h11: 0–586)."
+          },
+          "corners": {
+            "type": "array",
+            "additionalItems": false,
+            "items": [
+              {
+                "type": "array",
+                "additionalItems": false,
+                "items": [
+                  {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000,
+                    "description": "u (px)."
+                  },
+                  {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000,
+                    "description": "v (px)."
+                  }
+                ],
+                "minItems": 2,
+                "description": "An image point [u, v] (px): origin at the centre of the top-left pixel, u right, v down."
+              },
+              {
+                "type": "array",
+                "additionalItems": false,
+                "items": [
+                  {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000,
+                    "description": "u (px)."
+                  },
+                  {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000,
+                    "description": "v (px)."
+                  }
+                ],
+                "minItems": 2,
+                "description": "An image point [u, v] (px): origin at the centre of the top-left pixel, u right, v down."
+              },
+              {
+                "type": "array",
+                "additionalItems": false,
+                "items": [
+                  {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000,
+                    "description": "u (px)."
+                  },
+                  {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000,
+                    "description": "v (px)."
+                  }
+                ],
+                "minItems": 2,
+                "description": "An image point [u, v] (px): origin at the centre of the top-left pixel, u right, v down."
+              },
+              {
+                "type": "array",
+                "additionalItems": false,
+                "items": [
+                  {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000,
+                    "description": "u (px)."
+                  },
+                  {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000,
+                    "description": "v (px)."
+                  }
+                ],
+                "minItems": 2,
+                "description": "An image point [u, v] (px): origin at the centre of the top-left pixel, u right, v down."
+              }
+            ],
+            "minItems": 4,
+            "description": "The detected corners c0..c3 = the black square’s TL, TR, BR, BL as printed: clockwise in the image."
+          },
+          "cornerSigmaPx": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "The corners’ 1σ (px), for weighting."
+          },
+          "decisionMargin": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "AprilTag’s decision margin (higher is more certain)."
+          },
+          "hamming": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5,
+            "description": "Bits the detector corrected."
+          },
+          "edgePx": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100000,
+            "description": "The mean edge length of the detected square (px)."
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "blurry",
+                "small",
+                "oblique",
+                "edge-of-image",
+                "low-margin",
+                "hamming",
+                "outlier"
+              ],
+              "description": "A flag."
+            },
+            "maxItems": 8,
+            "uniqueItems": true,
+            "description": "Why the observation is doubtful."
+          },
+          "used": {
+            "type": "boolean",
+            "description": "Whether the solve uses it."
+          }
+        },
+        "additionalProperties": false,
+        "description": "One detection of one marker in one image. (imageId, family, markerId) is unique."
+      },
+      "maxItems": 20000
+    },
+    "solution": {
+      "type": "object",
+      "required": [
+        "solver",
+        "gauge",
+        "components",
+        "cameraPoses",
+        "markerPoses",
+        "residuals",
+        "issues"
+      ],
+      "properties": {
+        "solver": {
+          "type": "object",
+          "required": [
+            "tool",
+            "version"
+          ],
+          "properties": {
+            "tool": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "The tool, e.g. \"cfcal solve\"."
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Its version."
+            },
+            "loss": {
+              "enum": [
+                "linear",
+                "huber",
+                "soft_l1",
+                "cauchy"
+              ],
+              "description": "The robust loss."
+            },
+            "lossScalePx": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 100,
+              "description": "The robust loss’s scale (px)."
+            },
+            "refinedIntrinsics": {
+              "type": "boolean",
+              "description": "Whether the intrinsics were refined in the solve."
+            },
+            "iterations": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "converged": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "description": "How the solution was found."
+        },
+        "gauge": {
+          "type": "object",
+          "required": [
+            "kind",
+            "ground"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "anchor-marker",
+              "description": "Each component’s world frame is its anchor marker’s frame."
+            },
+            "ground": {
+              "enum": [
+                "none",
+                "anchor-on-support"
+              ],
+              "description": "`anchor-on-support`: the user declared the anchors flat on the support surface, so world +z is up. `none`: world +z means nothing."
+            }
+          },
+          "additionalProperties": false,
+          "description": "How the six free gauge degrees of freedom were fixed. Scale is metric from the marker sizes; the origin is arbitrary."
+        },
+        "components": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "anchor",
+              "imageIds",
+              "markers"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 63,
+                "description": "The component’s id, 0-based."
+              },
+              "anchor": {
+                "type": "object",
+                "required": [
+                  "family",
+                  "markerId"
+                ],
+                "properties": {
+                  "family": {
+                    "enum": [
+                      "tag36h11"
+                    ],
+                    "description": "The tag family. v1 has only tag36h11."
+                  },
+                  "markerId": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 586,
+                    "description": "The tag id within its family (tag36h11: 0–586)."
+                  }
+                },
+                "additionalProperties": false,
+                "description": "A marker of `markers`, by (family, id)."
+              },
+              "imageIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
+                  "description": "An image."
+                },
+                "maxItems": 1000,
+                "description": "The images in the component."
+              },
+              "markers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "family",
+                    "markerId"
+                  ],
+                  "properties": {
+                    "family": {
+                      "enum": [
+                        "tag36h11"
+                      ],
+                      "description": "The tag family. v1 has only tag36h11."
+                    },
+                    "markerId": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 586,
+                      "description": "The tag id within its family (tag36h11: 0–586)."
+                    }
+                  },
+                  "additionalProperties": false,
+                  "description": "A marker of `markers`, by (family, id)."
+                },
+                "maxItems": 587,
+                "description": "The markers in the component."
+              }
+            },
+            "additionalProperties": false,
+            "description": "A connected group of the image–marker graph, solved in its own world frame: the frame of its `anchor` marker. Components are never merged."
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "cameraPoses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "imageId",
+              "componentId",
+              "worldFromCamera"
+            ],
+            "properties": {
+              "imageId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
+                "description": "The image."
+              },
+              "componentId": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 63
+              },
+              "worldFromCamera": {
+                "type": "object",
+                "required": [
+                  "q",
+                  "tMm"
+                ],
+                "properties": {
+                  "q": {
+                    "type": "array",
+                    "additionalItems": false,
+                    "items": [
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": "w, ≥ 0."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": -1,
+                        "maximum": 1,
+                        "description": "x."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": -1,
+                        "maximum": 1,
+                        "description": "y."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": -1,
+                        "maximum": 1,
+                        "description": "z."
+                      }
+                    ],
+                    "minItems": 4,
+                    "description": "A unit rotation quaternion [w, x, y, z], canonical (w ≥ 0)."
+                  },
+                  "tMm": {
+                    "type": "array",
+                    "additionalItems": false,
+                    "items": [
+                      {
+                        "type": "number",
+                        "minimum": -10000,
+                        "maximum": 10000,
+                        "description": "x (mm)."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": -10000,
+                        "maximum": 10000,
+                        "description": "y (mm)."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": -10000,
+                        "maximum": 10000,
+                        "description": "z (mm)."
+                      }
+                    ],
+                    "minItems": 3,
+                    "description": "The translation t (mm): frame B’s origin in frame A."
+                  }
+                },
+                "additionalProperties": false,
+                "description": "A rigid transform aFromB: p_A = R(q)·p_B + t (mm)."
+              },
+              "sigma": {
+                "type": "object",
+                "required": [
+                  "rotationRad",
+                  "translationMm"
+                ],
+                "properties": {
+                  "rotationRad": {
+                    "type": "array",
+                    "additionalItems": false,
+                    "items": [
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 3.141592653589793,
+                        "description": "x."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 3.141592653589793,
+                        "description": "y."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 3.141592653589793,
+                        "description": "z."
+                      }
+                    ],
+                    "minItems": 3,
+                    "description": "σ of the rotation vector δ in R = exp([δ]×)·R̂, about frame A’s axes (rad)."
+                  },
+                  "translationMm": {
+                    "type": "array",
+                    "additionalItems": false,
+                    "items": [
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 10000,
+                        "description": "x."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 10000,
+                        "description": "y."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 10000,
+                        "description": "z."
+                      }
+                    ],
+                    "minItems": 3,
+                    "description": "σ of t along frame A’s axes (mm)."
+                  }
+                },
+                "additionalProperties": false,
+                "description": "The pose’s 1σ uncertainty, from the solver’s covariance."
+              }
+            },
+            "additionalProperties": false,
+            "description": "Where the camera was for one image, in its component’s world frame."
+          },
+          "maxItems": 1000
+        },
+        "markerPoses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "family",
+              "markerId",
+              "componentId",
+              "worldFromMarker"
+            ],
+            "properties": {
+              "family": {
+                "enum": [
+                  "tag36h11"
+                ],
+                "description": "The tag family. v1 has only tag36h11."
+              },
+              "markerId": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 586,
+                "description": "The tag id within its family (tag36h11: 0–586)."
+              },
+              "componentId": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 63
+              },
+              "worldFromMarker": {
+                "type": "object",
+                "required": [
+                  "q",
+                  "tMm"
+                ],
+                "properties": {
+                  "q": {
+                    "type": "array",
+                    "additionalItems": false,
+                    "items": [
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": "w, ≥ 0."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": -1,
+                        "maximum": 1,
+                        "description": "x."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": -1,
+                        "maximum": 1,
+                        "description": "y."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": -1,
+                        "maximum": 1,
+                        "description": "z."
+                      }
+                    ],
+                    "minItems": 4,
+                    "description": "A unit rotation quaternion [w, x, y, z], canonical (w ≥ 0)."
+                  },
+                  "tMm": {
+                    "type": "array",
+                    "additionalItems": false,
+                    "items": [
+                      {
+                        "type": "number",
+                        "minimum": -10000,
+                        "maximum": 10000,
+                        "description": "x (mm)."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": -10000,
+                        "maximum": 10000,
+                        "description": "y (mm)."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": -10000,
+                        "maximum": 10000,
+                        "description": "z (mm)."
+                      }
+                    ],
+                    "minItems": 3,
+                    "description": "The translation t (mm): frame B’s origin in frame A."
+                  }
+                },
+                "additionalProperties": false,
+                "description": "A rigid transform aFromB: p_A = R(q)·p_B + t (mm)."
+              },
+              "sigma": {
+                "type": "object",
+                "required": [
+                  "rotationRad",
+                  "translationMm"
+                ],
+                "properties": {
+                  "rotationRad": {
+                    "type": "array",
+                    "additionalItems": false,
+                    "items": [
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 3.141592653589793,
+                        "description": "x."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 3.141592653589793,
+                        "description": "y."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 3.141592653589793,
+                        "description": "z."
+                      }
+                    ],
+                    "minItems": 3,
+                    "description": "σ of the rotation vector δ in R = exp([δ]×)·R̂, about frame A’s axes (rad)."
+                  },
+                  "translationMm": {
+                    "type": "array",
+                    "additionalItems": false,
+                    "items": [
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 10000,
+                        "description": "x."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 10000,
+                        "description": "y."
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 10000,
+                        "description": "z."
+                      }
+                    ],
+                    "minItems": 3,
+                    "description": "σ of t along frame A’s axes (mm)."
+                  }
+                },
+                "additionalProperties": false,
+                "description": "The pose’s 1σ uncertainty, from the solver’s covariance."
+              },
+              "scaleFactor": {
+                "type": "number",
+                "minimum": 0.1,
+                "maximum": 10,
+                "description": "Free-scale diagnostic: the size the views suggest over the size used. Far from 1: mis-printed or mis-registered."
+              }
+            },
+            "additionalProperties": false,
+            "description": "Where a marker is, in its component’s world frame. The anchor is the identity."
+          },
+          "maxItems": 587
+        },
+        "residuals": {
+          "type": "object",
+          "required": [
+            "rmsPx"
+          ],
+          "properties": {
+            "rmsPx": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100000,
+              "description": "RMS corner reprojection error over the used observations (px)."
+            },
+            "p95Px": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100000,
+              "description": "95th percentile (px)."
+            },
+            "maxPx": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100000,
+              "description": "Largest (px)."
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 80000,
+              "description": "Corner residuals counted."
+            }
+          },
+          "additionalProperties": false
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "code",
+              "severity",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+([._-][a-z0-9]+)*$",
+                "maxLength": 64,
+                "description": "A stable code, e.g. \"disconnected-component\" or \"marker-scale\"."
+              },
+              "severity": {
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ],
+                "description": "How serious it is."
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "What is wrong, for a person."
+              },
+              "imageId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
+                "description": "The image it is about."
+              },
+              "marker": {
+                "type": "object",
+                "required": [
+                  "family",
+                  "markerId"
+                ],
+                "properties": {
+                  "family": {
+                    "enum": [
+                      "tag36h11"
+                    ],
+                    "description": "The tag family. v1 has only tag36h11."
+                  },
+                  "markerId": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 586,
+                    "description": "The tag id within its family (tag36h11: 0–586)."
+                  }
+                },
+                "additionalProperties": false,
+                "description": "A marker of `markers`, by (family, id)."
+              }
+            },
+            "additionalProperties": false,
+            "description": "A problem a tool found."
+          },
+          "maxItems": 500
+        }
+      },
+      "additionalProperties": false,
+      "description": "The marker-metric solution: camera and marker poses from the detections and the known marker sizes."
+    },
+    "reconstruction": {
+      "type": "object",
+      "required": [
+        "componentId",
+        "pipeline"
+      ],
+      "properties": {
+        "componentId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 63,
+          "description": "The component whose world frame the result is in."
+        },
+        "pipeline": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "tool"
+            ],
+            "properties": {
+              "tool": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "The tool or engine command, e.g. \"colmap mapper\"."
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Its version or image digest."
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                "maxItems": 64
+              }
+            },
+            "additionalProperties": false
+          },
+          "maxItems": 32,
+          "description": "The dense steps, in order."
+        },
+        "alignment": {
+          "type": "object",
+          "required": [
+            "method",
+            "rmsMm"
+          ],
+          "properties": {
+            "method": {
+              "enum": [
+                "sim3-camera-centres",
+                "fixed-marker-triangulation",
+                "joint-ba"
+              ],
+              "description": "How the model was put in the metric world frame (#181: A, B or C)."
+            },
+            "worldFromModel": {
+              "type": "object",
+              "required": [
+                "q",
+                "tMm",
+                "scale"
+              ],
+              "properties": {
+                "q": {
+                  "type": "array",
+                  "additionalItems": false,
+                  "items": [
+                    {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1,
+                      "description": "w, ≥ 0."
+                    },
+                    {
+                      "type": "number",
+                      "minimum": -1,
+                      "maximum": 1,
+                      "description": "x."
+                    },
+                    {
+                      "type": "number",
+                      "minimum": -1,
+                      "maximum": 1,
+                      "description": "y."
+                    },
+                    {
+                      "type": "number",
+                      "minimum": -1,
+                      "maximum": 1,
+                      "description": "z."
+                    }
+                  ],
+                  "minItems": 4,
+                  "description": "A unit rotation quaternion [w, x, y, z], canonical (w ≥ 0)."
+                },
+                "tMm": {
+                  "type": "array",
+                  "additionalItems": false,
+                  "items": [
+                    {
+                      "type": "number",
+                      "minimum": -10000,
+                      "maximum": 10000,
+                      "description": "x (mm)."
+                    },
+                    {
+                      "type": "number",
+                      "minimum": -10000,
+                      "maximum": 10000,
+                      "description": "y (mm)."
+                    },
+                    {
+                      "type": "number",
+                      "minimum": -10000,
+                      "maximum": 10000,
+                      "description": "z (mm)."
+                    }
+                  ],
+                  "minItems": 3,
+                  "description": "The translation (mm)."
+                },
+                "scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1000000000,
+                  "description": "The scale from model units to mm."
+                }
+              },
+              "additionalProperties": false,
+              "description": "A similarity worldFromModel: p_world = scale·R(q)·p_model + t (mm)."
+            },
+            "rmsMm": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10000,
+              "description": "RMS of the aligned camera centres or marker corners (mm)."
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 80000,
+              "description": "Points the alignment used."
+            }
+          },
+          "additionalProperties": false
+        },
+        "mesh": {
+          "type": "object",
+          "required": [
+            "file",
+            "frame",
+            "units"
+          ],
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!.*(^|[/\\\\])\\.\\.([/\\\\]|$)).+$",
+              "description": "The STL, relative to the session document’s directory."
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "SHA-256 of the file’s bytes, lowercase hex."
+            },
+            "frame": {
+              "type": "string",
+              "const": "world",
+              "description": "The mesh is in the component’s world frame."
+            },
+            "units": {
+              "type": "string",
+              "const": "mm"
+            },
+            "triangles": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000000
+            },
+            "bboxMm": {
+              "type": "object",
+              "required": [
+                "min",
+                "max"
+              ],
+              "properties": {
+                "min": {
+                  "type": "array",
+                  "additionalItems": false,
+                  "items": [
+                    {
+                      "type": "number",
+                      "minimum": -10000,
+                      "maximum": 10000,
+                      "description": "x (mm)."
+                    },
+                    {
+                      "type": "number",
+                      "minimum": -10000,
+                      "maximum": 10000,
+                      "description": "y (mm)."
+                    },
+                    {
+                      "type": "number",
+                      "minimum": -10000,
+                      "maximum": 10000,
+                      "description": "z (mm)."
+                    }
+                  ],
+                  "minItems": 3,
+                  "description": "The lowest corner (mm)."
+                },
+                "max": {
+                  "type": "array",
+                  "additionalItems": false,
+                  "items": [
+                    {
+                      "type": "number",
+                      "minimum": -10000,
+                      "maximum": 10000,
+                      "description": "x (mm)."
+                    },
+                    {
+                      "type": "number",
+                      "minimum": -10000,
+                      "maximum": 10000,
+                      "description": "y (mm)."
+                    },
+                    {
+                      "type": "number",
+                      "minimum": -10000,
+                      "maximum": 10000,
+                      "description": "z (mm)."
+                    }
+                  ],
+                  "minItems": 3,
+                  "description": "The highest corner (mm)."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "description": "The dense reconstruction and the mesh, in a component’s metric world frame."
+    },
+    "validation": {
+      "type": "object",
+      "required": [
+        "checks"
+      ],
+      "properties": {
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+([._-][a-z0-9]+)*$",
+                "maxLength": 64,
+                "description": "The check, e.g. \"marker-edge-length\" or \"bbox-x\"."
+              },
+              "status": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "not_checked"
+                ],
+                "description": "pass, fail or not_checked. A check that could not run is not_checked, never pass."
+              },
+              "value": {
+                "type": "number",
+                "minimum": -1000000000,
+                "maximum": 1000000000,
+                "description": "The measured value."
+              },
+              "tolerance": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000000000,
+                "description": "The tolerance the value is judged against."
+              },
+              "unit": {
+                "enum": [
+                  "mm",
+                  "%",
+                  "px",
+                  "rad",
+                  "count",
+                  "ratio"
+                ],
+                "description": "The unit of value and tolerance."
+              },
+              "message": {
+                "type": "string",
+                "maxLength": 2000,
+                "description": "What was checked and against what."
+              }
+            },
+            "additionalProperties": false
+          },
+          "maxItems": 200,
+          "description": "The checks; ids are unique."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Metric validation of the solution and the reconstruction."
+    },
+    "provenance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "tool",
+          "version",
+          "step"
+        ],
+        "properties": {
+          "tool": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The tool, e.g. \"canfactory-web\" or \"cfcal\"."
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Its version."
+          },
+          "step": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+([._-][a-z0-9]+)*$",
+            "maxLength": 64,
+            "description": "What it did: \"inventory\", \"detect\", \"intrinsics\", \"solve\", \"dense\", \"validate\", \"export\", …"
+          },
+          "at": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$",
+            "maxLength": 40,
+            "description": "An RFC 3339 date-time, e.g. 2026-12-30T14:05:00Z."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "maxItems": 64
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Free text."
+          }
+        },
+        "additionalProperties": false,
+        "description": "One step that wrote to the document, in order."
+      },
+      "maxItems": 100
+    },
+    "extensions": {
+      "type": "object",
+      "patternProperties": {
+        "^[a-z0-9]+([._-][a-z0-9]+)*$": {}
+      },
+      "additionalProperties": false,
+      "maxProperties": 32,
+      "description": "Free-form data for tools, under namespaced keys (e.g. \"cfcal.debug\"). The only place unknown properties are allowed."
+    }
+  },
+  "additionalProperties": false,
+  "title": "CalibrationSession",
+  "description": "A CanFactory calibration session or marker inventory (docs/calibration.md), conventions canfactory-calibration-v1. Beyond this schema, validateCalibrationSession bounds a document to 10 MB as JSON and checks its references: unique (family, id) markers and ids; observations, images, poses and components that reference what exists; distortion lengths that match the camera model; unit, canonical (w ≥ 0) quaternions; finite, clockwise corners; and that an inventory holds only markers."
+}

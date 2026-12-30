@@ -325,6 +325,22 @@ The planner replaced the concept page's Direct and Modular modes in #116. No sec
   - The old concept page's `canfactory.catio.v1` is read only by the planner's one-time **Import my existing catio**
     (`catioLegacyImport.ts`), when the owner asks for it. It is never written.
 
+### Calibration
+
+Status: the document only (#182). The page and the tools follow in #183–#194; see the epic #181 and
+[calibration.md](calibration.md).
+
+Calibration is **contracts plus web plus tools**. It has **no API and no worker part**: CanFactory never receives, stores or
+processes the photos.
+
+- **Contracts:** `packages/contracts/src/calibration/` holds `CalibrationSession` (TypeBox), `CALIBRATION_LIMITS` and
+  `validateCalibrationSession`. `npm run contracts:generate` exports it to `docs/schemas/calibration-session.schema.json` for
+  the Python tools.
+- **Web:** the `#/calibration` page (#183–#185) explains the method, prints markers and keeps the marker inventory in
+  `localStorage`. It exports the inventory as a `canfactory.marker-inventory` document.
+- **Tools:** `tools/calibration` (#186–#192, Python) and the agent skills run locally. They read the inventory and the photos,
+  and write the session document, the report and the STL. Reconstructions then enter the parts and models workflow (#193).
+
 ## Where data lives
 
 | Data | Source of truth | Copies and consumers |
