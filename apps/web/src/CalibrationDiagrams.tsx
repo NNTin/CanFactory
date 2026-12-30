@@ -120,7 +120,7 @@ export function PlacementRingsDiagram() {
       const a = (offset + i * 360 / count) * Math.PI / 180;
       return <Tag key={`${radius}-${i}`} x={160 + radius * Math.cos(a)} y={120 + radius * 0.82 * Math.sin(a)} size={size} angle={(i * 47 + seed) % 360} seed={seed + i} />;
     });
-  return <svg viewBox="0 0 320 240" role="img" aria-labelledby="cal-rings-title" className="calibration-diagram calibration-diagram-wide">
+  return <svg viewBox="0 -16 320 256" role="img" aria-labelledby="cal-rings-title" className="calibration-diagram calibration-diagram-wide">
     <title id="cal-rings-title">Placement from above: the object in the middle, an inner ring of five small tags close around it and an outer ring of seven larger tags, every tag turned to a different angle</title>
     <ellipse cx={160} cy={120} rx={62} ry={51} fill="none" stroke={MUTED} strokeDasharray="4 4" />
     <ellipse cx={160} cy={120} rx={118} ry={97} fill="none" stroke={MUTED} strokeDasharray="4 4" />
@@ -128,7 +128,7 @@ export function PlacementRingsDiagram() {
     <text x={160} y={124} textAnchor="middle" {...label} fill={INK}>object</text>
     {ring(62, 5, -60, 14, 3)}
     {ring(118, 7, -80, 20, 20)}
-    <text x={160} y={14} textAnchor="middle" {...label}>outer ring: larger tags</text>
+    <text x={160} y={-5} textAnchor="middle" {...label}>outer ring: larger tags</text>
     <text x={160} y={236} textAnchor="middle" {...label}>inner ring: smaller tags, close to the object</text>
   </svg>;
 }
