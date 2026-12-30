@@ -44,6 +44,27 @@ _RING = {
     'render': {'supersample': 6, 'quietCells': 2},
 }
 
+#: Optional top-level keys, absent from the original presets so that their scenes (and the fixtures) stay byte for byte the
+#: same: a spec that leaves them out gets these defaults. They serve the solve's tests (#189), at phone resolution, where
+#: rendering every pixel would cost minutes per image.
+OPTIONAL: dict[str, object] = {
+    'observations': {
+        # False: render no images; an observation is the exact projection of a marker the camera sees, decided geometrically
+        # (faces the camera, corners in the image, edge ≥ 8 px, at least half of a 6 × 6 grid on its black square unhidden).
+        'render': True,
+        # Gaussian noise added to every observed corner, σ per axis (px); written as the observations' cornerSigmaPx.
+        'cornerNoisePx': 0,
+        # A fraction of the observations made outliers, as a covered tag that a detector misses would be: one corner moved
+        # by a random shiftPx in a random direction. Not flagged: finding them is the solve's job.
+        'outliers': {'fraction': 0, 'shiftPx': [1, 7]},
+        # > 0: no camera sees a marker farther than this (mm), as walls or separate rooms would hide it.
+        'maxDistanceMm': 0,
+    },
+    # Markers printed at another size than the inventory says: {marker: its index in placement order, printedMm}. The
+    # session's sizeMm stays the registered size; the scene (and every projection) uses printedMm.
+    'misprinted': [],
+}
+
 PRESETS: dict[str, dict] = {
     'ring': _RING,
     # Every layout and mixed sizes, a cylinder proxy, mild noise.
@@ -64,6 +85,47 @@ PRESETS: dict[str, dict] = {
                                   'occlusion': {'fraction': 0.3, 'coverage': [0.15, 0.35]}},
                  'disconnected': {'markers': 3, 'images': 2, 'offsetMm': 6000, 'sizesMm': [50]}},
 }
+
+#: A phone's main lens (4032 × 3024, 26 mm equivalent: f ≈ 26 / 43.27 × 5040 px), observations only, σ 0.25 px corners.
+_PHONE = {'image': {'width': 4032, 'height': 3024},
+          'camera': {'focalPx': 3030, 'principalOffsetPx': [9.5, -6.2], 'distortion': [0.06, -0.14, 0.0004, -0.0003, 0.05]},
+          'observations': {'render': False, 'cornerNoisePx': 0.25, 'outliers': {'fraction': 0, 'shiftPx': [1, 7]}, 'maxDistanceMm': 0}}
+
+PRESETS.update({
+    # The solve's reference scene (#189): 100 mm tags flat round the object, seen from 0.5–1.5 m.
+    'metric': {**copy.deepcopy(_RING), **copy.deepcopy(_PHONE),
+               'markers': [{'layout': 'plane', 'count': 8, 'sizesMm': [100], 'radiusMm': [170, 380]}],
+               'object': {'shape': 'box', 'sizeMm': [120, 90, 100], 'radiusMm': 30, 'heightMm': 60, 'facets': 48},
+               'cameras': {'count': 24, 'radiusMm': [380, 1000], 'heightMm': [300, 750], 'jitterMm': 0, 'rollDeg': 10,
+                           'arcDeg': 360, 'targetMm': [0, 0, 0]}},
+    # Mixed sizes (50/100/150 mm) on every layout, from varied heights and distances.
+    'metric-mixed': {**copy.deepcopy(_RING), **copy.deepcopy(_PHONE),
+                     'markers': [{'layout': 'plane', 'count': 6, 'sizesMm': [50, 100, 150], 'radiusMm': [180, 480]},
+                                 {'layout': 'box', 'count': 1, 'sizesMm': [50], 'radiusMm': [250, 400], 'boxMm': [150, 170]},
+                                 {'layout': 'scattered', 'count': 4, 'sizesMm': [50, 100], 'radiusMm': [180, 450],
+                                  'heightMm': [80, 200], 'maxTiltDeg': 50}],
+                     'object': {'shape': 'cylinder', 'sizeMm': [60, 45, 50], 'radiusMm': 60, 'heightMm': 120, 'facets': 48},
+                     'cameras': {'count': 30, 'radiusMm': [400, 1300], 'heightMm': [150, 900], 'jitterMm': 0, 'rollDeg': 25,
+                                 'arcDeg': 360, 'targetMm': [0, 0, 30]}},
+    # The planar-pose flip trap: small tags nearly facing cameras high above them, where both IPPE solutions fit a single
+    # view about equally well, at a modest resolution.
+    'ippe-trap': {**copy.deepcopy(_RING), **copy.deepcopy(_PHONE),
+                  'image': {'width': 1280, 'height': 960},
+                  'camera': {'focalPx': 1000, 'principalOffsetPx': [2.5, -1.5], 'distortion': [-0.05, 0.03, 0.0002, -0.0001, 0.0]},
+                  'markers': [{'layout': 'plane', 'count': 8, 'sizesMm': [20, 25], 'radiusMm': [60, 220]}],
+                  'object': {'shape': 'box', 'sizeMm': [40, 40, 20], 'radiusMm': 30, 'heightMm': 60, 'facets': 48},
+                  'cameras': {'count': 12, 'radiusMm': [60, 160], 'heightMm': [650, 850], 'jitterMm': 0, 'rollDeg': 180,
+                              'arcDeg': 360, 'targetMm': [0, 0, 0]}},
+    # The size of a real shoot: 60 images, 20 markers.
+    'large': {**copy.deepcopy(_RING), **copy.deepcopy(_PHONE),
+              'markers': [{'layout': 'plane', 'count': 12, 'sizesMm': [50, 75, 100], 'radiusMm': [170, 600]},
+                          {'layout': 'box', 'count': 1, 'sizesMm': [50], 'radiusMm': [300, 450], 'boxMm': [150, 170]},
+                          {'layout': 'scattered', 'count': 5, 'sizesMm': [50, 75], 'radiusMm': [200, 550], 'heightMm': [80, 220],
+                           'maxTiltDeg': 45}],
+              'object': {'shape': 'box', 'sizeMm': [120, 90, 100], 'radiusMm': 30, 'heightMm': 60, 'facets': 48},
+              'cameras': {'count': 60, 'radiusMm': [450, 1300], 'heightMm': [250, 900], 'jitterMm': 0, 'rollDeg': 20,
+                          'arcDeg': 360, 'targetMm': [0, 0, 20]}},
+})
 
 
 class SpecError(ValueError):
@@ -102,6 +164,8 @@ def load_spec_file(path) -> dict:
 def _merge(base: dict, override: dict, path: str) -> None:
     for key, value in override.items():
         where = f'{path}.{key}' if path else key
+        if not path and key not in base and key in OPTIONAL:
+            base[key] = copy.deepcopy(OPTIONAL[key])
         if key not in base:
             raise SpecError(f'Unknown spec key {where!r}.')
         if isinstance(base[key], dict):
@@ -137,7 +201,15 @@ def _sizes(value, where: str) -> None:
         _number(v, where, 4, 1000)
 
 
+def option(spec: dict, key: str):
+    """An OPTIONAL key's value: the spec's own, else the default."""
+    return spec[key] if key in spec else copy.deepcopy(OPTIONAL[key])
+
+
 def check_spec(spec: dict) -> None:
+    for key in spec:
+        if key not in _RING and key not in OPTIONAL:
+            raise SpecError(f'Unknown spec key {key!r}.')
     image = spec['image']
     _number(image['width'], 'image.width', 64, 8000, integer=True)
     _number(image['height'], 'image.height', 64, 8000, integer=True)
@@ -180,7 +252,11 @@ def check_spec(spec: dict) -> None:
     cams = spec['cameras']
     _number(cams['count'], 'cameras.count', 1, 500, integer=True)
     for key in ('radiusMm', 'heightMm'):
-        _number(cams[key], f'cameras.{key}', 1, 10_000)
+        # A number (each camera ± jitterMm), or [min, max]: each camera drawn uniformly in it.
+        if isinstance(cams[key], list):
+            _range(cams[key], f'cameras.{key}', 1, 10_000)
+        else:
+            _number(cams[key], f'cameras.{key}', 1, 10_000)
     _number(cams['jitterMm'], 'cameras.jitterMm', 0, 1000)
     _number(cams['rollDeg'], 'cameras.rollDeg', 0, 180)
     _number(cams['arcDeg'], 'cameras.arcDeg', 0, 360)
@@ -204,12 +280,35 @@ def check_spec(spec: dict) -> None:
     render = spec['render']
     _number(render['supersample'], 'render.supersample', 1, 8, integer=True)
     _number(render['quietCells'], 'render.quietCells', 1, 4, integer=True)
+    obs = option(spec, 'observations')
+    if not isinstance(obs, dict) or set(obs) != set(OPTIONAL['observations']):
+        raise SpecError(f"observations takes exactly {sorted(OPTIONAL['observations'])}.")
+    if not isinstance(obs['render'], bool):
+        raise SpecError('observations.render must be true or false.')
+    _number(obs['cornerNoisePx'], 'observations.cornerNoisePx', 0, 20)
+    if not isinstance(obs['outliers'], dict) or set(obs['outliers']) != {'fraction', 'shiftPx'}:
+        raise SpecError('observations.outliers takes exactly fraction and shiftPx.')
+    _number(obs['outliers']['fraction'], 'observations.outliers.fraction', 0, 1)
+    _range(obs['outliers']['shiftPx'], 'observations.outliers.shiftPx', 0, 1000)
+    _number(obs['maxDistanceMm'], 'observations.maxDistanceMm', 0, 100_000)
     samples = image['width'] * image['height'] * render['supersample'] ** 2
-    if samples > 24_000_000:
+    if obs['render'] and samples > 24_000_000:
         raise SpecError(f'{samples} rays per image is too many (at most 24 000 000): lower render.supersample or the image size.')
     total = sum(g['count'] * (3 if g['layout'] == 'box' else 1) for g in spec['markers']) + dis['markers']
     if total > 587:
         raise SpecError(f'{total} markers is more than tag36h11’s 587 ids.')
+    misprinted = option(spec, 'misprinted')
+    if not isinstance(misprinted, list):
+        raise SpecError('misprinted must be a list of {marker, printedMm}.')
+    seen = set()
+    for index, entry in enumerate(misprinted):
+        if not isinstance(entry, dict) or set(entry) != {'marker', 'printedMm'}:
+            raise SpecError(f'misprinted[{index}] takes exactly marker and printedMm.')
+        _number(entry['marker'], f'misprinted[{index}].marker', 0, total - 1, integer=True)
+        _number(entry['printedMm'], f'misprinted[{index}].printedMm', 4, 1000)
+        if entry['marker'] in seen:
+            raise SpecError(f"misprinted lists marker {entry['marker']} twice.")
+        seen.add(entry['marker'])
     ids = spec['ids']
     if ids != 'random':
         if not isinstance(ids, list) or len(ids) != total or len(set(ids)) != total:

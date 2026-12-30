@@ -21,7 +21,7 @@ from cfcal.markers import corner_model, signed_area
 from cfcal.session import dumps, provenance_entry, validate, SessionError
 from cfcal.synth.render import Frame, Rays, render
 from cfcal.synth.scene import Scene, build_scene
-from cfcal.synth.spec import PlacementError, SpecError
+from cfcal.synth.spec import PlacementError, SpecError, option
 from cfcal.transforms import Pose, _clean
 
 limit_opencv_threads()
@@ -57,7 +57,10 @@ def generate(spec: dict, seed: int, preset: str = 'custom', args: list[str] | No
     offset = spec['camera']['principalOffsetPx']
     camera = Camera(width, height, spec['camera']['focalPx'], spec['camera']['focalPx'],
                     (width - 1) / 2 + offset[0], (height - 1) / 2 + offset[1], tuple(spec['camera']['distortion']))
-    rays = Rays(camera, spec['render']['supersample'])
+    options = option(spec, 'observations')
+    rendered = options['render']
+    perturbed = options['cornerNoisePx'] > 0 or options['outliers']['fraction'] > 0
+    rays = Rays(camera, spec['render']['supersample']) if rendered else None
     deg = spec['degradations']
 
     result = Result(session={})
@@ -65,8 +68,21 @@ def generate(spec: dict, seed: int, preset: str = 'custom', args: list[str] | No
     for i, (scene_from_camera, cluster) in enumerate(scene.cameras):
         image_id = f'IMG_{i:04d}'
         image_rng = np.random.default_rng([seed, i])
+        if not rendered:
+            seen = _observe_geometric(scene, camera, scene_from_camera, image_id, options['maxDistanceMm'])
+            if perturbed:
+                seen = _perturb(seen, np.random.default_rng([seed, i, 1]), options)
+            images.append({'id': image_id, 'file': f'{IMAGE_DIR}/{image_id}.png', 'cameraId': CAMERA_ID, 'width': width, 'height': height})
+            synth_images.append({'imageId': image_id, 'cluster': cluster, 'sceneFromCamera': scene_from_camera.to_json(), 'rendered': False})
+            for obs in seen:
+                observations.append(obs['session'])
+                synth_observations.append({'imageId': image_id, 'markerId': obs['marker'].id, 'visibleFraction': _clean(obs['visible'], 6),
+                                           'viewAngleDeg': _clean(obs['viewAngle'], 6), 'outlierShiftPx': _clean(obs.get('outlierShiftPx', 0.0), 6)})
+            continue
         frame = render(scene, scene_from_camera, rays)
-        seen = _observe(scene, frame, camera, scene_from_camera, image_id)
+        seen = _observe(scene, frame, camera, scene_from_camera, image_id, options['maxDistanceMm'])
+        if perturbed:
+            seen = _perturb(seen, np.random.default_rng([seed, i, 1]), options)
         picture = frame.image * 255.0
         # Degradations, in the order a camera adds them: something in front of a tag, motion during exposure, then sensor noise.
         for obs in seen:
@@ -94,8 +110,11 @@ def generate(spec: dict, seed: int, preset: str = 'custom', args: list[str] | No
                              'blurLengthPx': blur_length, 'blurAngleDeg': _clean(blur_angle, 6), 'noiseSigma': deg['noiseSigma']})
         for obs in seen:
             observations.append(obs['session'])
-            synth_observations.append({'imageId': image_id, 'markerId': obs['marker'].id, 'visibleFraction': _clean(obs['visible'], 6),
-                                       'occludedFraction': _clean(obs['occludedFraction'], 6), 'viewAngleDeg': _clean(obs['viewAngle'], 6)})
+            entry = {'imageId': image_id, 'markerId': obs['marker'].id, 'visibleFraction': _clean(obs['visible'], 6),
+                     'occludedFraction': _clean(obs['occludedFraction'], 6), 'viewAngleDeg': _clean(obs['viewAngle'], 6)}
+            if perturbed:
+                entry['outlierShiftPx'] = _clean(obs['outlierShiftPx'], 6)
+            synth_observations.append(entry)
 
     result.session = _session(spec, seed, preset, args, scene, camera, images, observations, synth_images, synth_observations, result)
     result.session['extensions']['cfcal.synth']['layoutAttempt'] = attempt
@@ -138,39 +157,115 @@ def _layout(spec: dict, seed: int) -> tuple[Scene, int]:
 # --- observations ----------------------------------------------------------------------------------------------------
 
 
-def _observe(scene: Scene, frame: Frame, camera: Camera, scene_from_camera: Pose, image_id: str) -> list[dict]:
+def _observe(scene: Scene, frame: Frame, camera: Camera, scene_from_camera: Pose, image_id: str, max_distance: float = 0) -> list[dict]:
     """The ground-truth observations of one image: the exact projections of the markers it sees (see MIN_VISIBLE)."""
-    camera_from_scene = scene_from_camera.inverse()
     visible = np.bincount(frame.surface[frame.black].ravel(), minlength=len(scene.surfaces))
     out = []
     for index, surface in enumerate(scene.surfaces):
         if surface.kind != 'marker' or frame.black_total[index] == 0:
             continue
-        marker = scene.markers[surface.marker]
-        fraction = visible[index] / frame.black_total[index]
-        points = camera_from_scene.apply(marker.scene_from_marker.apply(corner_model(marker.size_mm)))
-        if fraction < MIN_VISIBLE or np.any(points[:, 2] <= 0):
-            continue
-        corners = camera.project(points)
-        if np.any(corners < 0) or np.any(corners[:, 0] > camera.width - 1) or np.any(corners[:, 1] > camera.height - 1):
-            continue
-        edge = float(np.mean(np.linalg.norm(corners - np.roll(corners, -1, axis=0), axis=1)))
-        if edge < MIN_EDGE_PX or signed_area(corners) <= 0:
-            continue
-        to_camera = scene_from_camera.t - marker.scene_from_marker.t
-        normal = marker.scene_from_marker.R[:, 2]
-        angle = math.degrees(math.acos(np.clip(normal @ to_camera / np.linalg.norm(to_camera), -1, 1)))
-        margin = min(corners[:, 0].min(), corners[:, 1].min(), camera.width - 1 - corners[:, 0].max(), camera.height - 1 - corners[:, 1].max())
-        flags = [flag for flag, on in (('small', edge < SMALL_EDGE_PX), ('oblique', angle > OBLIQUE_DEG),
-                                        ('edge-of-image', margin < EDGE_OF_IMAGE_PX)) if on]
-        session = {'imageId': image_id, 'family': FAMILY, 'markerId': marker.id,
-                   'corners': [[_clean(u, 4), _clean(v, 4)] for u, v in corners], 'edgePx': _clean(edge, 3)}
-        if flags:
-            session['flags'] = flags
-        session['used'] = True
-        out.append({'session': session, 'marker': marker, 'surface': index, 'corners': corners, 'visible': float(fraction), 'viewAngle': angle})
+        obs = _observation(scene, index, visible[index] / frame.black_total[index], camera, scene_from_camera, image_id, max_distance)
+        if obs:
+            out.append(obs)
     out.sort(key=lambda o: o['marker'].id)
     return out
+
+
+#: Observations without rendering: the points of a VISIBILITY_GRID × VISIBILITY_GRID grid on the black square that are hidden.
+VISIBILITY_GRID = 6
+
+
+def _observe_geometric(scene: Scene, camera: Camera, scene_from_camera: Pose, image_id: str, max_distance: float = 0) -> list[dict]:
+    """The observations of one image without rendering it (spec.observations.render false): the same rules as `_observe`,
+    with the visible fraction from rays cast to a grid of points on each black square, through the renderer's own surfaces,
+    back faces and coplanar rule."""
+    eye = scene_from_camera.t
+    cells = (np.arange(VISIBILITY_GRID) + 0.5) / VISIBILITY_GRID - 0.5
+    grid = np.array([[a, b, 0.0] for b in cells for a in cells])
+    out = []
+    for index, surface in enumerate(scene.surfaces):
+        if surface.kind != 'marker' or surface.pose.inverse().apply(eye)[2] <= 0:
+            continue
+        marker = scene.markers[surface.marker]
+        points = marker.scene_from_marker.apply(grid * marker.size_mm)
+        hidden = np.zeros(len(points), dtype=bool)
+        for other_index, other in enumerate(scene.surfaces):
+            if other_index == index:
+                continue
+            to_surface = other.pose.inverse()
+            e = to_surface.apply(eye)
+            if e[2] <= 0:
+                continue  # a back face, which the renderer does not draw
+            p = to_surface.apply(points)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                t = e[2] / (e[2] - p[:, 2])  # where the ray from the eye to each point crosses the surface's plane
+            hit = (p[:, 2] < e[2]) & (t > 0) & (t < 1 - 1e-7)
+            if hit.any():
+                at = e + t[:, None] * (p - e)
+                hit &= other.inside(at[:, 0], at[:, 1])
+            hidden |= hit
+        obs = _observation(scene, index, 1 - hidden.mean(), camera, scene_from_camera, image_id, max_distance)
+        if obs:
+            out.append(obs)
+    out.sort(key=lambda o: o['marker'].id)
+    return out
+
+
+def _observation(scene: Scene, index: int, fraction: float, camera: Camera, scene_from_camera: Pose, image_id: str,
+                 max_distance: float = 0) -> dict | None:
+    """Marker surface `index`'s observation in an image, if the image sees it (MIN_VISIBLE, the corners in the image,
+    MIN_EDGE_PX, facing the camera, and within max_distance when that is > 0)."""
+    marker = scene.markers[scene.surfaces[index].marker]
+    if max_distance > 0 and np.linalg.norm(scene_from_camera.t - marker.scene_from_marker.t) > max_distance:
+        return None
+    points = scene_from_camera.inverse().apply(marker.scene_from_marker.apply(corner_model(marker.size_mm)))
+    if fraction < MIN_VISIBLE or np.any(points[:, 2] <= 0):
+        return None
+    corners = camera.project(points)
+    if np.any(corners < 0) or np.any(corners[:, 0] > camera.width - 1) or np.any(corners[:, 1] > camera.height - 1):
+        return None
+    edge = float(np.mean(np.linalg.norm(corners - np.roll(corners, -1, axis=0), axis=1)))
+    if edge < MIN_EDGE_PX or signed_area(corners) <= 0:
+        return None
+    to_camera = scene_from_camera.t - marker.scene_from_marker.t
+    normal = marker.scene_from_marker.R[:, 2]
+    angle = math.degrees(math.acos(np.clip(normal @ to_camera / np.linalg.norm(to_camera), -1, 1)))
+    margin = min(corners[:, 0].min(), corners[:, 1].min(), camera.width - 1 - corners[:, 0].max(), camera.height - 1 - corners[:, 1].max())
+    flags = [flag for flag, on in (('small', edge < SMALL_EDGE_PX), ('oblique', angle > OBLIQUE_DEG),
+                                    ('edge-of-image', margin < EDGE_OF_IMAGE_PX)) if on]
+    session = {'imageId': image_id, 'family': FAMILY, 'markerId': marker.id,
+               'corners': [[_clean(u, 4), _clean(v, 4)] for u, v in corners], 'edgePx': _clean(edge, 3)}
+    if flags:
+        session['flags'] = flags
+    session['used'] = True
+    return {'session': session, 'marker': marker, 'surface': index, 'corners': corners, 'visible': float(fraction), 'viewAngle': angle}
+
+
+def _perturb(seen: list[dict], rng: np.random.Generator, options: dict) -> list[dict]:
+    """spec.observations: Gaussian noise of cornerNoisePx on every corner, then a fraction made outliers (one corner moved
+    by shiftPx). Recorded per observation; the inlier σ becomes cornerSigmaPx. A nearly edge-on tag whose corners the noise
+    turns anticlockwise is dropped, as no detector would decode it."""
+    sigma = options['cornerNoisePx']
+    kept = []
+    for obs in seen:
+        corners = obs['corners'].copy()
+        if sigma > 0:
+            corners = corners + rng.normal(0.0, sigma, corners.shape)
+        obs['outlierShiftPx'] = 0.0
+        if options['outliers']['fraction'] > 0 and rng.random() < options['outliers']['fraction']:
+            shift = rng.uniform(*options['outliers']['shiftPx'])
+            direction = rng.uniform(0, 2 * math.pi)
+            corners[int(rng.integers(4))] += shift * np.array([math.cos(direction), math.sin(direction)])
+            obs['outlierShiftPx'] = shift
+        obs['session']['corners'] = [[_clean(u, 4), _clean(v, 4)] for u, v in corners]
+        if signed_area(np.asarray(obs['session']['corners'])) <= 0:
+            continue
+        kept.append(obs)
+        if sigma > 0:
+            obs['session'] = {**{k: v for k, v in obs['session'].items() if k not in ('used', 'edgePx', 'flags')},
+                              'cornerSigmaPx': sigma,
+                              **{k: obs['session'][k] for k in ('edgePx', 'flags', 'used') if k in obs['session']}}
+    return kept
 
 
 def _occlude(picture: np.ndarray, frame: Frame, obs: dict, rng: np.random.Generator, coverage, rays: Rays) -> float:
@@ -319,7 +414,7 @@ def _session(spec, seed, preset, args, scene: Scene, camera: Camera, images, obs
         'session': {'id': f'synth-{preset}-{seed}', 'title': f'cfcal synth: {preset}, seed {seed}',
                     'subject': f"Synthetic {scene.object['shape']} proxy (ground truth)",
                     'notes': 'Generated by cfcal synth. solution, reconstruction.mesh and extensions["cfcal.synth"] are the ground truth.'},
-        'markers': [{'family': FAMILY, 'id': m.id, 'sizeMm': m.size_mm} for m in sorted(scene.markers, key=lambda m: m.id)],
+        'markers': [{'family': FAMILY, 'id': m.id, 'sizeMm': m.inventory_mm} for m in sorted(scene.markers, key=lambda m: m.id)],
         'cameras': [camera.to_json(CAMERA_ID, 'profile', device='cfcal synth')],
         'images': images,
         'observations': observations,
@@ -346,7 +441,8 @@ def _session(spec, seed, preset, args, scene: Scene, camera: Camera, images, obs
             'sceneFrame': 'z up, z = 0 the support surface, the object at the origin; worldFromScene maps it into each component’s world frame.',
             'worldFromScene': world_from_scene,
             'object': {**scene.object, 'componentId': object_component},
-            'markers': [{'markerId': m.id, 'layout': m.layout, 'cluster': m.cluster, 'sceneFromMarker': m.scene_from_marker.to_json()}
+            'markers': [{'markerId': m.id, 'layout': m.layout, 'cluster': m.cluster, 'sceneFromMarker': m.scene_from_marker.to_json(),
+                         **({'printedMm': m.size_mm} if m.registered_mm is not None else {})}
                         for m in sorted(scene.markers, key=lambda m: m.id)],
             'images': synth_images,
             'observations': synth_observations,
