@@ -186,25 +186,24 @@ def test_pupil_apriltags_corner_order_and_ids(clean_scene, tmp_path):
 
 
 def test_opencv_codebook_matches_the_apriltag_library(tmp_path):
-    """All 587 tag36h11 bitmaps OpenCV draws decode to the same id, without corrections, in the AprilTag 3 library."""
-    cell, quiet = 6, 2
+    """All 587 tag36h11 bitmaps OpenCV draws decode to the same id, without corrections, in the AprilTag 3 library.
+
+    One tag per image: on GitHub's runners, pupil-apriltags 1.0.4.post11 segfaults on a single 1800 × 1728 sheet of all 587
+    tags (every run; never on the NUC). See tools/calibration/README.md, "Notes for the detect tool"."""
+    cell, quiet = 8, 2
     side = (8 + 2 * quiet) * cell
-    per_row = 25
-    rows = -(-587 // per_row)
-    sheet = np.full((rows * side, per_row * side), 255, np.uint8)
+    paths = []
     for tag_id in range(587):
-        r, c = divmod(tag_id, per_row)
-        bits = np.kron(tag_bitmap(tag_id).astype(np.uint8) * 255, np.ones((cell, cell), np.uint8))
-        sheet[r * side + quiet * cell:r * side + quiet * cell + 8 * cell, c * side + quiet * cell:c * side + quiet * cell + 8 * cell] = bits
-    path = tmp_path / 'codebook.png'
-    cv2.imwrite(str(path), sheet)
-    detections = probe_apriltags([path])[str(path)]
-    assert sorted(d['id'] for d in detections) == list(range(587))
-    assert all(d['hamming'] == 0 for d in detections)
-    for d in detections:
-        r, c = divmod(d['id'], per_row)
-        centre = np.mean(d['corners'], axis=0)
-        assert abs(centre[0] - (c + 0.5) * side) < cell and abs(centre[1] - (r + 0.5) * side) < cell
+        image = np.full((side, side), 255, np.uint8)
+        image[quiet * cell:quiet * cell + 8 * cell, quiet * cell:quiet * cell + 8 * cell] = \
+            np.kron(tag_bitmap(tag_id).astype(np.uint8) * 255, np.ones((cell, cell), np.uint8))
+        path = tmp_path / f'tag-{tag_id:03d}.png'
+        cv2.imwrite(str(path), image)
+        paths.append(path)
+    detections = probe_apriltags(paths)
+    for tag_id, path in enumerate(paths):
+        found = detections[str(path)]
+        assert [(d['id'], d['hamming']) for d in found] == [(tag_id, 0)], f'tag {tag_id}: {found}'
 
 
 # --- degradations, components and the mesh ---------------------------------------------------------------------------

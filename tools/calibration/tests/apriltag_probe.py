@@ -1,8 +1,8 @@
 """Run pupil-apriltags on PNG files and print the detections as JSON: {file: [{id, hamming, corners}]}.
 
-The tests run it in its own process. In one process with OpenCV's ArUco detector and a synthetic render, pupil-apriltags
-1.0.4.post11 intermittently corrupted the heap at exit (`malloc(): mismatching next->prev_size`), with OpenCV 4.14 and 5.1
-alike; each library alone never did. Until that is understood, keep the two detectors in separate processes (#187).
+The tests run it in its own process: pupil-apriltags 1.0.4.post11 corrupts memory in some cases (a segfault on GitHub's
+runners on one large sheet of tags; heap corruption at exit when it shares a process with OpenCV's ArUco detector). See
+tools/calibration/README.md, "Notes for the detect tool (#187)".
 """
 import json
 import sys

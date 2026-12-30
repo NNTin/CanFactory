@@ -211,9 +211,15 @@ last-bit floating point differences don't fail it. Byte-for-byte reproducibility
 - **Accuracy as they come.** On the clean scene, pupil-apriltags' corners are typically ~0.6 px off the truth, which is
   consistent with a half-pixel origin difference, and ArUco's sub-pixel refinement ~0.4 px, with up to several px on small or
   oblique tags. Neither is close to the renders' 0.05 px yet, which leaves room for #187's own refinement and measurement.
-- **One detector per process.** With OpenCV's ArUco detector and a synthetic render in the same process, pupil-apriltags
-  1.0.4.post11 intermittently corrupted the heap at exit (`malloc(): mismatching next->prev_size`), with OpenCV 4.14 and 5.1
-  alike; each library alone never did. The tests run pupil-apriltags in a subprocess (`tests/apriltag_probe.py`). The cause is
-  not known yet.
+- **pupil-apriltags crashes.** Version 1.0.4.post11, which bundles AprilTag 3.1, corrupts memory in some cases:
+  - On GitHub's runners it segfaults, every run, on one 1800 × 1728 sheet of all 587 tags, but never on the NUC.
+  - On the NUC, in one process with OpenCV's ArUco detector and a synthetic render, it intermittently corrupted the heap at
+    exit (`malloc(): mismatching next->prev_size`), with OpenCV 4.14 and 5.1 alike. Each library alone never did.
+
+  So the tests run pupil-apriltags in a subprocess (`tests/apriltag_probe.py`), on images like real photos' tag counts (the
+  codebook test uses one tag per image). The cause is not known. #187 should isolate the detector too, and look for a fix or
+  a newer AprilTag.
+- **pupil-apriltags ignores `decode_sharpening`.** Its binding writes `int(decode_sharpening)`, so the default 0.25 becomes
+  0, which turns sharpening off.
 - **OpenCV 4.x, not 5.** The pinned 4.14 is the line the wider ecosystem tests against. OpenCV 5.1 drops
   `undistortPointsIter` (its `undistortPoints` takes the criteria instead), which `tests/test_camera.py` uses.
