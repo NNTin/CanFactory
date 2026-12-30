@@ -1,17 +1,25 @@
 import { useId, useMemo, useState, type ReactElement } from 'react';
-import { AlertTriangle, Download, FileJson, FileText, Image as ImageIcon, LoaderCircle, Ruler } from 'lucide-react';
+import { AlertTriangle, Download, FileJson, FileText, Image as ImageIcon, ListPlus, LoaderCircle, Ruler } from 'lucide-react';
 import {
   MARKER_PAPERS, MARKER_PRINT_INSTRUCTION, MarkerSheetError, markerSheets, maxMarkerSizeMm, MAX_QUIET_ZONE_CELLS, MIN_QUIET_ZONE_CELLS,
   tagCells, TAG36H11_CREDIT, type MarkerPaper, type MarkerSheetLayout,
 } from '@canfactory/contracts';
-import { parseTagIds } from './markerIds.ts';
+import { inventoryStore, type AddResult } from './calibrationInventory.ts';
+import { formatTagIds, parseTagIds } from './markerIds.ts';
+import { AddOutcome } from './MarkerInventory.tsx';
 import { markerSheetSvg, singleMarkerSvg } from './markerSheetSvg.ts';
 
 /**
  * The marker generator (#184), section 2 of the calibration page: exact-size tag36h11 sheets as a vector PDF, single-tag SVGs and
  * the sheet layout JSON. The layout and drawing are the pure `markerSheets`/`markerSheetDrawing` in contracts; the PDF writer is
  * imported only when a PDF is downloaded, so it stays out of the page's chunk.
+ *
+ * "Add to inventory" adds the sheet's ids at its size to the marker inventory (#185, section 3), under its duplicate rule; the
+ * inventory's "Print selected" comes back here as a `request` that fills in the ids and size.
  */
+
+/** Ids and a size to print, from the inventory's "Print selected". A new object each time, so that the same selection can be sent again. */
+export interface MarkerPrintRequest { ids: readonly number[]; sizeMm: number }
 
 const SIZE_CHIPS = [50, 75, 100, 150, 200];
 /** Pages drawn in the live preview; the downloads always hold all of them. */
@@ -62,10 +70,17 @@ export function MarkerSizeDiagram({ quietZoneCells }: { quietZoneCells: number }
   </svg>;
 }
 
-export function MarkerGenerator(): ReactElement {
+export function MarkerGenerator({ request = null, onShowInventory }: { request?: MarkerPrintRequest | null; onShowInventory?: () => void }): ReactElement {
   const id = useId();
-  const [idsText, setIdsText] = useState('0-5');
-  const [sizeText, setSizeText] = useState('50');
+  const [idsText, setIdsText] = useState(() => request ? formatTagIds(request.ids) : '0-5');
+  const [sizeText, setSizeText] = useState(() => request ? String(request.sizeMm) : '50');
+  const [added, setAdded] = useState<AddResult | null>(null);
+  // A new request replaces the ids and size (React's "adjusting state when a prop changes").
+  const [shown, setShown] = useState(request);
+  if (request !== shown) {
+    setShown(request);
+    if (request) { setIdsText(formatTagIds(request.ids)); setSizeText(String(request.sizeMm)); setAdded(null); }
+  }
   const [paper, setPaper] = useState<MarkerPaper>('A4');
   const [quietZoneCells, setQuietZoneCells] = useState(MIN_QUIET_ZONE_CELLS);
   const [labels, setLabels] = useState(true);
@@ -112,6 +127,10 @@ export function MarkerGenerator(): ReactElement {
       }
     } catch { setDownloadError('Could not create the SVG files. Reload the page and try again.'); }
     finally { setBusy(null); }
+  };
+  const addToInventory = () => {
+    if (!layout) return;
+    setAdded(inventoryStore().add(layout.pages.flatMap(page => page.markers).map(m => ({ family: 'tag36h11' as const, id: m.id, sizeMm: m.sizeMm }))));
   };
   const downloadLayout = () => { if (layout) save(`${JSON.stringify(layout, null, 2)}\n`, 'application/json', `${baseName}-layout.json`); };
 
@@ -178,7 +197,14 @@ export function MarkerGenerator(): ReactElement {
           <button type="button" className="marker-download" onClick={downloadLayout} disabled={!layout}>
             <FileJson size={16} aria-hidden="true" /> Download sheet layout (JSON)
           </button>
+          <button type="button" className="marker-download" onClick={addToInventory} disabled={!layout}>
+            <ListPlus size={16} aria-hidden="true" /> Add to inventory
+          </button>
         </div>
+        {added && <div className="marker-added">
+          <AddOutcome result={added} />
+          {onShowInventory && (added.added.length > 0 || added.reprinted.length > 0) && <button type="button" className="link-button" onClick={onShowInventory}>Show the inventory</button>}
+        </div>}
         {downloadError && <p className="marker-error" role="alert"><AlertTriangle size={16} aria-hidden="true" /> {downloadError}</p>}
         <p className="calibration-note"><Download size={12} aria-hidden="true" /> The PDF holds every page; the SVGs are one file per tag; the layout gives every tag’s corners on the sheet in mm, so a flat, printed sheet can also serve as a rigid calibration board.</p>
         {layout && <ol className="marker-preview" aria-label="Sheet preview">

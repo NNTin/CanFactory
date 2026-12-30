@@ -26,3 +26,15 @@ export function parseTagIds(text: string): ParsedIds {
   }
   return { ok: true, ids };
 }
+
+/** Tag ids as `parseTagIds` reads them, in the order given, with runs of consecutive ids as ranges: [0, 1, 2, 5, 7, 8] → "0-2, 5, 7-8". */
+export function formatTagIds(ids: readonly number[]): string {
+  const parts: string[] = [];
+  for (let i = 0; i < ids.length;) {
+    let j = i;
+    while (j + 1 < ids.length && ids[j + 1] === (ids[j] as number) + 1) j++;
+    parts.push(j > i ? `${ids[i]}-${ids[j]}` : String(ids[i]));
+    i = j + 1;
+  }
+  return parts.join(', ');
+}

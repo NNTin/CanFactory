@@ -1,12 +1,14 @@
-import { useEffect, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import { Bot, Camera, CircleCheck, CircleX, ExternalLink, Info, ListChecks, Printer, Table2 } from 'lucide-react';
-import { MarkerGenerator } from './MarkerGenerator.tsx';
+import { MarkerGenerator, type MarkerPrintRequest } from './MarkerGenerator.tsx';
+import { MarkerInventory } from './MarkerInventory.tsx';
 import { BundleDiagram, CameraPathDiagram, HeightsAnglesDiagram, IntrinsicsDiagram, MetricDiagram, PHOTO_EXAMPLES, PhotoExample, PlacementRingsDiagram, PoseDiagram } from './CalibrationDiagrams.tsx';
 
 /**
  * `#/calibration`: how to measure a real object with printed AprilTag markers and photos, for people without a computer-vision
  * background (epic #181). The page explains the method, guides placement and photography and says what to hand to an AI agent;
- * CanFactory itself never sees the photos. Section 2 is the marker generator (#184); the inventory (#185) fills its placeholder section.
+ * CanFactory itself never sees the photos. Section 2 is the marker generator (#184) and section 3 the marker inventory (#185),
+ * which pass printed sheets and selected markers to each other.
  *
  * Every section has a stable id. A section is linked as `#/calibration?section=<id>`: the router ignores the query (it still names
  * the calibration page), and the page scrolls to the section it names, so section links survive reloads and new tabs.
@@ -103,7 +105,7 @@ const PHOTOGRAPHY = [
 const AUTOMATION: { step: string; who: string; status: string }[] = [
   { step: 'Explain the method, guide placement and photography', who: 'This page', status: 'Available' },
   { step: 'Print exact-size markers with a check ruler', who: 'This page', status: 'Available' },
-  { step: 'Keep the list of your markers and export it as JSON', who: 'This page, in your browser', status: 'Coming soon' },
+  { step: 'Keep the list of your markers and export it as JSON', who: 'This page, in your browser', status: 'Available' },
   { step: 'Print, measure, place the markers and take the photos', who: 'You', status: 'Always by hand' },
   { step: 'Detect the tags and estimate the camera’s intrinsics', who: 'An AI agent with the calibration tools, on your computer', status: 'In development' },
   { step: 'Solve camera and marker poses together, with uncertainty', who: 'An AI agent with the calibration tools', status: 'In development' },
@@ -125,12 +127,13 @@ export function CalibrationPage() {
     window.addEventListener('hashchange', follow);
     return () => { window.removeEventListener('hashchange', follow); };
   }, []);
+  const [printRequest, setPrintRequest] = useState<MarkerPrintRequest | null>(null);
+  // Replace rather than push: moving within the page adds no history entry, and the address still names the section.
+  const goTo = (id: SectionId) => { window.history.replaceState(null, '', sectionHash(id)); scrollToSection(id, true); };
   const follow = (id: SectionId) => (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
     event.preventDefault();
-    // Replace rather than push: moving within the page adds no history entry, and the address still names the section.
-    window.history.replaceState(null, '', sectionHash(id));
-    scrollToSection(id, true);
+    goTo(id);
   };
 
   return <article className="calibration-page">
@@ -163,14 +166,11 @@ export function CalibrationPage() {
         </Section>
 
         <Section id="print-markers" title="Print markers" icon={<Printer size={18} />}>
-          <MarkerGenerator />
+          <MarkerGenerator request={printRequest} onShowInventory={() => goTo('marker-inventory')} />
         </Section>
 
         <Section id="marker-inventory" title="Marker inventory" icon={<Table2 size={18} />}>
-          <div className="calibration-placeholder" role="note">
-            <p><strong>Coming soon:</strong> a list of the markers you own (ID, size, serial and notes), kept in this browser and exported as JSON for the agent.</p>
-            <p>Until then, write it down: for every marker its family, ID and black-square size in millimetres, and every ID only once.</p>
-          </div>
+          <MarkerInventory onPrint={(ids, sizeMm) => { setPrintRequest({ ids, sizeMm }); goTo('print-markers'); }} />
         </Section>
 
         <Section id="prepare-place-photograph" title="Prepare, place, photograph" icon={<Camera size={18} />}>
@@ -202,7 +202,7 @@ export function CalibrationPage() {
           <p>The reconstruction is done by an AI agent working with small, tested command-line tools on your computer. Give it:</p>
           <ol className="calibration-handover">
             <li><strong>The photo folder:</strong> the original files, unedited, at full resolution.</li>
-            <li><strong>The marker inventory as JSON</strong> (<code>canfactory.marker-inventory</code>): the family, ID and black-square size in millimetres of every marker in the photos. Until the inventory is on this page, a written list does.</li>
+            <li><strong>The marker inventory as JSON</strong> (<code>canfactory.marker-inventory</code>): the family, ID and black-square size in millimetres of every marker in the photos. Export it from <em>Marker inventory</em> above.</li>
             <li><strong>Optionally,</strong> what you want measured and how accurately, and the camera’s intrinsics if you have calibrated it.</li>
           </ol>
           <h3 className="calibration-subheading">Documents for the agent</h3>

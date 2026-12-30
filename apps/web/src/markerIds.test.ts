@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseTagIds } from './markerIds.ts';
+import { formatTagIds, parseTagIds } from './markerIds.ts';
 
 describe('parseTagIds', () => {
   it('reads lists and ranges in the order typed', () => {
@@ -13,5 +13,15 @@ describe('parseTagIds', () => {
     const result = parseTagIds(text);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toMatch(error);
+  });
+});
+
+describe('formatTagIds', () => {
+  it('writes runs as ranges, in order, and reads back', () => {
+    expect(formatTagIds([0, 1, 2, 5, 7, 8])).toBe('0-2, 5, 7-8');
+    expect(formatTagIds([12, 3])).toBe('12, 3');
+    expect(formatTagIds([])).toBe('');
+    const ids = [9, 10, 11, 40, 2, 3];
+    expect(parseTagIds(formatTagIds(ids))).toEqual({ ok: true, ids });
   });
 });
