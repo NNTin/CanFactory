@@ -70,8 +70,9 @@ def _orientation_word(width: int, height: int) -> str:
     return 'landscape' if width > height else 'portrait' if height > width else 'square'
 
 
-def _zoom(fp: dict) -> float | None:
-    """The digital zoom; a photo with EXIF but no DigitalZoomRatio was not zoomed digitally (1)."""
+def zoom_ratio(fp: dict) -> float | None:
+    """A fingerprint's digital zoom, normalised: a photo with EXIF but no DigitalZoomRatio was not zoomed digitally (1; EXIF's
+    0, "not used", is read as 1 already). None only without EXIF. Every zoom comparison goes through this."""
     zoom = fp.get('digitalZoomRatio')
     return 1.0 if zoom is None and fp.get('orientation') is not None else zoom
 
@@ -89,7 +90,7 @@ def compare(profile: dict, photo: dict, allow_missing_exif: bool = False) -> tup
     for key, what in (('orientation', 'EXIF orientation'), ('make', 'make'), ('model', 'model'),
                       ('focalLengthMm', 'focal length (mm)'), ('focalLength35mm', '35 mm-equivalent focal length'),
                       ('digitalZoomRatio', 'digital zoom')):
-        want, have = (_zoom(profile), _zoom(photo)) if key == 'digitalZoomRatio' else (profile.get(key), photo.get(key))
+        want, have = (zoom_ratio(profile), zoom_ratio(photo)) if key == 'digitalZoomRatio' else (profile.get(key), photo.get(key))
         if want is None:
             if have is not None:
                 notes.append(f'the profile has no {what}; the photo\'s ({have}) is not checked')

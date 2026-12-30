@@ -142,7 +142,8 @@ def run_board(args: argparse.Namespace, argv: list[str]) -> int:
     fingerprints = {}
     for path in args.images:
         info = exif_module.read(path)
-        fingerprints[path] = profiles.fingerprint(0, 0, info)
+        fp = profiles.fingerprint(0, 0, info)
+        fingerprints[path] = {**fp, 'digitalZoomRatio': profiles.zoom_ratio(fp)}  # no tag, 0 and 1 all mean no zoom
     keys = ('orientation', 'make', 'model', 'focalLengthMm', 'focalLength35mm', 'digitalZoomRatio')
     for key in keys:
         values = {fp[key] for fp in fingerprints.values()}

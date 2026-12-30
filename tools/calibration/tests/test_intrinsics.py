@@ -397,3 +397,22 @@ def test_photos_at_different_focal_lengths_get_their_own_estimates(tmp_path):
                               'units': {'length': 'mm', 'angle': 'rad', 'image': 'px'}, 'markers': [{'family': 'tag36h11', 'id': 0, 'sizeMm': 36}]})
     assert main(['detect', *(str(tmp_path / name) for name, _, _ in photos), '--inventory', str(inventory), '-o', str(tmp_path / 'd.json')]) == 0
     check(read_session(tmp_path / 'd.json'))
+
+
+def test_board_photos_without_a_zoom_tag_and_with_zoom_1_are_one_camera(board_run, tmp_path):
+    """No DigitalZoomRatio, 0 ("not used") and 1 all mean no digital zoom: not a mix (review of #203). A real 2× is."""
+    out, _ = board_run
+    images = sorted((out / 'images').glob('*.png'))[:6]
+
+    def shoot(folder: Path, zooms) -> list[str]:
+        folder.mkdir()
+        for p, zoom in zip(images, zooms):
+            (folder / p.name).write_bytes(exif.with_png_exif(p.read_bytes(), _exif(zoom=zoom)))
+        return [str(folder / p.name) for p in images]
+
+    same = shoot(tmp_path / 'same', [None, 0.0, 1.0, None, None, 1.0])
+    assert main(['intrinsics', 'board', *same, '--layout', str(LAYOUT), '-o', str(tmp_path / 'same' / 's.json')]) == 0
+    fp = read_session(tmp_path / 'same' / 's.json')['extensions']['cfcal.intrinsics']['board']['fingerprint']
+    assert fp['digitalZoomRatio'] == 1.0 and fp['focalLengthMm'] == 6.9
+    mixed = shoot(tmp_path / 'mixed', [None, 2.0, None, None, None, None])
+    assert main(['intrinsics', 'board', *mixed, '--layout', str(LAYOUT), '-o', str(tmp_path / 'mixed' / 's.json')]) == 2
