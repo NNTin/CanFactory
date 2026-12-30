@@ -103,6 +103,52 @@ test('print → add to inventory → reload persists → export → re-import', 
   expect(errors).toEqual([]);
 });
 
+test('an import re-plans when another tab changes the inventory while its conflict table is open', async ({ page, context }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto('/#/calibration?section=marker-inventory');
+  const inventory = page.locator('section#marker-inventory');
+  const rows = inventory.getByRole('region', { name: 'Marker inventory table' }).locator('tbody tr');
+  const addByHand = async (section: typeof inventory, ids: string, size: string) => {
+    await section.getByLabel('IDs').fill(ids);
+    await section.getByLabel('Black square (mm)').fill(size);
+    await section.getByRole('button', { name: 'Add markers' }).click();
+  };
+  await addByHand(inventory, '0-1', '50');
+  await expect(rows).toHaveCount(2);
+
+  // The file: ID 0 with a serial (a conflict) and a new ID 7.
+  const file = {
+    schemaVersion: 1, kind: 'canfactory.marker-inventory', conventions: 'canfactory-calibration-v1', units: { length: 'mm', angle: 'rad', image: 'px' },
+    markers: [{ family: 'tag36h11', id: 0, sizeMm: 50, inventoryId: 'FROM-FILE' }, { family: 'tag36h11', id: 7, sizeMm: 50 }],
+  };
+  await inventory.locator('input[type="file"]').setInputFiles({ name: 'other.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+  const conflicts = inventory.getByRole('region', { name: 'Import conflicts' });
+  await conflicts.getByRole('radiogroup', { name: 'ID 0' }).getByLabel('Replace').check();
+
+  // Another tab adds ID 7 (same as the file) and deletes ID 0; this tab follows through its storage event.
+  const other = await context.newPage();
+  await other.goto('/#/calibration?section=marker-inventory');
+  const otherInventory = other.locator('section#marker-inventory');
+  await expect(otherInventory.locator('tbody tr')).toHaveCount(2);
+  await addByHand(otherInventory, '7', '50');
+  await otherInventory.getByRole('button', { name: 'Delete ID 0' }).click();
+  await expect(otherInventory.locator('tbody tr')).toHaveCount(2);
+  await other.close();
+  await expect(rows).toHaveCount(2);
+  await expect(inventory.getByRole('button', { name: 'Delete ID 7' })).toBeVisible();
+
+  // Applying now: ID 7 is not added twice, and the chosen ID 0 comes back from the file rather than being dropped.
+  await conflicts.getByRole('button', { name: 'Apply import' }).click();
+  await expect(inventory.getByText('Imported other.json: 2 markers; 1 added, 0 replaced, 0 skipped, 1 already the same.')).toBeVisible();
+  await expect(conflicts).toHaveCount(0);
+  await expect(rows).toHaveCount(3);
+  await expect(inventory.getByLabel('Serial of ID 0')).toHaveValue('FROM-FILE');
+  await page.reload();
+  await expect(rows).toHaveCount(3);
+  expect(errors).toEqual([]);
+});
+
 test('the page works when the browser does not allow storage', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('The operation is insecure.', 'SecurityError'); } });

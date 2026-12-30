@@ -214,6 +214,26 @@ export function sameConflicts(a: ImportPlan, b: ImportPlan): boolean {
   return text(a) === text(b);
 }
 
+/** What an import does now: ask (again) about its conflicts, or the inventory it results in and what it did. */
+export type ImportStep =
+  | { kind: 'review'; plan: ImportPlan; replace: Set<string>; changed: boolean }
+  | { kind: 'apply'; markers: CalibrationMarker[]; added: number; replaced: number; skipped: number; unchanged: number };
+
+/**
+ * The next step of an import, planned against `current`, the inventory as it is now: it may have changed since the conflict table
+ * was shown (`shown`, null on the first step), by Add markers, the generator, a delete or another tab. When the conflicts are not
+ * the ones the user answered, they are asked again, keeping the choices (`choices`, keys to replace) for ids still in conflict.
+ */
+export function resolveImport(current: readonly CalibrationMarker[], incoming: readonly CalibrationMarker[], shown: ImportPlan | null, choices: ReadonlySet<string>): ImportStep {
+  const plan = planImport(current, incoming);
+  const replace = new Set(plan.conflicts.map(c => c.key).filter(key => choices.has(key)));
+  if (plan.conflicts.length > 0 && (shown === null || !sameConflicts(shown, plan))) return { kind: 'review', plan, replace, changed: shown !== null };
+  return {
+    kind: 'apply', markers: applyImport(current, plan, replace),
+    added: plan.added.length, replaced: replace.size, skipped: plan.conflicts.length - replace.size, unchanged: plan.unchanged,
+  };
+}
+
 /** Why the saved inventory did not open: storage that cannot be read, or data that is not a valid inventory (kept until an edit). */
 export type InventoryProblem = { kind: 'unavailable'; message: string } | { kind: 'invalid'; issues: CalibrationIssue[]; text: string };
 

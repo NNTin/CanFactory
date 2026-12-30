@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { validateCalibrationSession, type CalibrationMarker } from '@canfactory/contracts';
 import {
   addMarkers, applyImport, createInventoryStore, INVENTORY_FILE_MAX_BYTES, INVENTORY_STORAGE_KEY, inventoryDocument, inventoryFileName,
-  inventoryFileText, measuredDeviationPercent, planImport, sameConflicts, readInventoryFile, readSavedInventory, sortMarkers, updateMarker, type StorageAccess,
+  inventoryFileText, measuredDeviationPercent, planImport, resolveImport, sameConflicts, readInventoryFile, readSavedInventory, sortMarkers, updateMarker, type StorageAccess,
 } from './calibrationInventory.ts';
 
 const tag = (id: number, sizeMm: number, extra: Partial<CalibrationMarker> = {}): CalibrationMarker => ({ family: 'tag36h11', id, sizeMm, ...extra });
@@ -178,6 +178,60 @@ describe('an import applied after the inventory changed', () => {
     expect(sameConflicts(plan, planImport([tag(1, 50, { notes: 'edited' })], incoming))).toBe(false);
     expect(sameConflicts(plan, planImport([tag(1, 50), tag(7, 75)], incoming))).toBe(false);
     expect(sameConflicts(plan, planImport([], incoming))).toBe(false);
+  });
+});
+
+describe('an import whose inventory changed while its conflict table was open', () => {
+  const file = [tag(0, 100, { inventoryId: 'FILE' }), tag(7, 50)];
+
+  it('asks first, then applies the choices when nothing changed', () => {
+    const local = [tag(0, 100), tag(1, 50)];
+    const first = resolveImport(local, file, null, new Set());
+    expect(first).toMatchObject({ kind: 'review', changed: false, plan: { conflicts: [{ key: 'tag36h11:0' }] } });
+    if (first.kind !== 'review') return;
+    expect(resolveImport(local, file, first.plan, new Set(['tag36h11:0']))).toEqual({
+      kind: 'apply', markers: [tag(0, 100, { inventoryId: 'FILE' }), tag(1, 50), tag(7, 50)], added: 1, replaced: 1, skipped: 0, unchanged: 0,
+    });
+    // Without conflicts there is nothing to ask.
+    expect(resolveImport([], file, null, new Set())).toMatchObject({ kind: 'apply', added: 2 });
+  });
+
+  it('does not add the file’s new ID twice when it was added meanwhile', () => {
+    const shown = planImport([tag(0, 100)], file);
+    const step = resolveImport([tag(0, 100), tag(7, 50)], file, shown, new Set());
+    expect(step).toEqual({ kind: 'apply', markers: [tag(0, 100), tag(7, 50)], added: 0, replaced: 0, skipped: 1, unchanged: 1 });
+    if (step.kind === 'apply') expect(validateCalibrationSession(inventoryDocument(step.markers))).toEqual([]);
+  });
+
+  it('adds a replacement whose local row was deleted meanwhile, instead of dropping it', () => {
+    const shown = planImport([tag(0, 100), tag(1, 50)], file);
+    expect(resolveImport([tag(1, 50)], file, shown, new Set(['tag36h11:0']))).toMatchObject({
+      kind: 'apply', markers: [tag(1, 50), tag(0, 100, { inventoryId: 'FILE' }), tag(7, 50)], added: 2, replaced: 0,
+    });
+  });
+
+  it('asks again, keeping the choices still asked, when the conflicts changed', () => {
+    const shown = planImport([tag(0, 100)], file);
+    const step = resolveImport([tag(0, 100), tag(7, 75)], file, shown, new Set(['tag36h11:0']));
+    expect(step).toMatchObject({ kind: 'review', changed: true });
+    if (step.kind !== 'review') return;
+    expect(step.plan.conflicts.map(c => c.key)).toEqual(['tag36h11:0', 'tag36h11:7']);
+    expect([...step.replace]).toEqual(['tag36h11:0']);
+  });
+
+  it('plans against what another tab saved, once the store has reloaded it', () => {
+    const { storage } = memory();
+    const tab = createInventoryStore(storage);
+    tab.add([add(0, 100)]);
+    const first = resolveImport(tab.get().markers, file, null, new Set(['tag36h11:0']));
+    if (first.kind !== 'review') throw new Error('expected a conflict');
+    // The other tab adds ID 7 at another size and deletes ID 0; this tab hears of it through its storage event.
+    const other = createInventoryStore(storage);
+    other.add([add(7, 75)]);
+    other.remove(new Set(['tag36h11:0']));
+    tab.reload();
+    const step = resolveImport(tab.get().markers, file, first.plan, new Set(['tag36h11:0']));
+    expect(step).toMatchObject({ kind: 'review', changed: true, plan: { conflicts: [{ key: 'tag36h11:7' }], added: [{ id: 0 }] } });
   });
 });
 

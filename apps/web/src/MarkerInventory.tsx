@@ -2,8 +2,8 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type
 import { AlertTriangle, ArrowDown, ArrowUp, Download, Plus, Printer, Trash2, Upload } from 'lucide-react';
 import { CALIBRATION_LIMITS, markerKey, type CalibrationIssue, type CalibrationMarker } from '@canfactory/contracts';
 import {
-  applyImport, INVENTORY_FILE_MAX_BYTES, sameConflicts, INVENTORY_STORAGE_KEY, inventoryFileName, inventoryFileText, inventoryStore, measuredDeviationPercent, planImport,
-  readInventoryFile, sameSize, sortMarkers, type AddResult, type ImportPlan, type InventorySort, type InventoryState, type MarkerPatch,
+  INVENTORY_FILE_MAX_BYTES, INVENTORY_STORAGE_KEY, inventoryFileName, inventoryFileText, inventoryStore, measuredDeviationPercent,
+  readInventoryFile, resolveImport, sameSize, sortMarkers, type AddResult, type ImportPlan, type InventorySort, type InventoryState, type MarkerPatch,
 } from './calibrationInventory.ts';
 import { formatTagIds, parseTagIds } from './markerIds.ts';
 
@@ -105,8 +105,7 @@ export function MarkerInventory({ onPrint }: { onPrint: (ids: number[], sizeMm: 
   const fileInput = useRef<HTMLInputElement>(null);
 
   const rows = useMemo(() => sortMarkers(markers, sort.by, sort.descending), [markers, sort]);
-  const keys = useMemo(() => new Set(markers.map(markerKey)), [markers]);
-  const chosen = markers.filter(marker => selected.has(markerKey(marker)) && keys.has(markerKey(marker)));
+  const chosen = useMemo(() => markers.filter(marker => selected.has(markerKey(marker))), [markers, selected]);
   /** The selection by size: the generator prints one size at a time. */
   const bySize = useMemo(() => {
     const groups: { sizeMm: number; ids: number[] }[] = [];
@@ -151,22 +150,15 @@ export function MarkerInventory({ onPrint }: { onPrint: (ids: number[], sizeMm: 
    * keeping the choices for the ids still in it.
    */
   const finishImport = (file: string, incoming: CalibrationMarker[], shown: ImportPlan | null, choices: ReadonlySet<string>) => {
-    const plan = planImport(store.get().markers, incoming);
-    const replace = new Set(plan.conflicts.map(c => c.key).filter(key => choices.has(key)));
-    if (plan.conflicts.length > 0 && (shown === null || !sameConflicts(shown, plan))) {
-      setPending({ file, incoming, plan, replace, changed: shown !== null });
-      return;
-    }
-    try { store.set(applyImport(store.get().markers, plan, replace)); }
+    const step = resolveImport(store.get().markers, incoming, shown, choices);
+    if (step.kind === 'review') { setPending({ file, incoming, plan: step.plan, replace: step.replace, changed: step.changed }); return; }
+    setPending(null);
+    try { store.set(step.markers); }
     catch (error) {
       setImportIssues({ file, issues: [{ path: '', message: `The import could not be applied: ${error instanceof Error ? error.message : String(error)}` }] });
-      setPending(null);
       return;
     }
-    const replaced = replace.size;
-    const skipped = plan.conflicts.length - replaced;
-    setImported(`Imported ${file}: ${plural(incoming.length, 'marker')}; ${plan.added.length} added, ${replaced} replaced, ${skipped} skipped, ${plan.unchanged} already the same.`);
-    setPending(null);
+    setImported(`Imported ${file}: ${plural(incoming.length, 'marker')}; ${step.added} added, ${step.replaced} replaced, ${step.skipped} skipped, ${step.unchanged} already the same.`);
   };
   const importFile = async (file: File) => {
     clearMessages(); setPending(null);
