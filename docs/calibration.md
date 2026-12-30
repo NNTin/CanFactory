@@ -156,7 +156,8 @@ With `s` the edge used (`measuredSizeMm`, else `sizeMm`), the corners are:
 - A marker can only be detected from its printed side, so c0..c3 always run **clockwise in the image** (u right, v down). This
   is OpenCV ArUco's order.
 - Detectors differ: AprilTag's C library and `pupil-apriltags` start at another corner and wrap the other way. The detect tool
-  (#187) maps their output to c0..c3, and an asymmetric synthetic test (#186) pins the mapping. Never assume a detector's order.
+  (#187) maps their output to c0..c3, and an asymmetric synthetic test (#186) pins the mapping: pupil-apriltags gives
+  `[c1, c0, c3, c2]`, OpenCV ArUco c0..c3 as they are. Never assume a detector's order.
 
 ### Transforms
 
@@ -218,8 +219,8 @@ An external consumer needs only the JSON Schema file. For example:
 npx ajv-cli@5 validate --spec=draft7 -s docs/schemas/calibration-session.schema.json -d docs/schemas/examples/calibration-session.json
 ```
 
-The JSON Schema checks the shape and bounds. The referential checks below are `validateCalibrationSession`'s, which the Python
-tools will mirror.
+The JSON Schema checks the shape and bounds. The referential checks below are `validateCalibrationSession`'s. The Python
+tools mirror them in `cfcal.session.validate` ([tools/calibration](../tools/calibration/README.md#the-validator)).
 
 ## The document, field by field
 

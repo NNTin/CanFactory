@@ -251,6 +251,9 @@ cleanup` to expire renders). To use Compose's, publish their ports to
 and use `localhost` in place of the service names. Both native servers bind to
 localhost; Vite proxies `/api` to port 3001.
 
+The Python calibration tools (`tools/calibration`, `cfcal`) have their own venv and pytest suite: see
+[their README](tools/calibration/README.md).
+
 After changing public schemas or API routes:
 
 ```sh

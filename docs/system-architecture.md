@@ -338,8 +338,10 @@ processes the photos.
   the Python tools.
 - **Web:** the `#/calibration` page (#183–#185) explains the method, prints markers and keeps the marker inventory in
   `localStorage`. It exports the inventory as a `canfactory.marker-inventory` document.
-- **Tools:** `tools/calibration` (#186–#192, Python) and the agent skills run locally. They read the inventory and the photos,
-  and write the session document, the report and the STL. Reconstructions then enter the parts and models workflow (#193).
+- **Tools:** `tools/calibration` (#186–#192, Python, the `cfcal` CLI in a local `uv` venv) and the agent skills run locally.
+  They read the inventory and the photos, and write the session document, the report and the STL. Reconstructions then enter
+  the parts and models workflow (#193). `cfcal synth` generates synthetic scenes with known ground truth to test them against,
+  and the **Calibration tools** workflow runs their pytest suite on synthetic data only.
 
 ## Where data lives
 
