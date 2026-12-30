@@ -232,7 +232,9 @@ def test_an_estimate_is_never_saved_as_a_profile(store, tmp_path):
 
 def _exif(focal=6.9, focal35=26, orientation=1, make='Synthetic', model='Phone 1', zoom=None, plane=None):
     ifd0 = {exif.MAKE: make, exif.MODEL: model, exif.ORIENTATION: orientation}
-    sub = {exif.FOCAL_LENGTH: float(focal), exif.FOCAL_LENGTH_35MM: focal35}
+    sub = {exif.FOCAL_LENGTH: float(focal)}
+    if focal35 is not None:
+        sub[exif.FOCAL_LENGTH_35MM] = focal35
     if zoom is not None:
         sub[exif.DIGITAL_ZOOM_RATIO] = float(zoom)
     if plane is not None:  # (PixelXDimension, FocalPlaneXResolution per cm)
@@ -371,3 +373,27 @@ def test_estimate_command(tmp_path, capsys):
     session = _photo_session(calibrated, [('a.png', (320, 240), None)], camera_source='board')
     assert main(['intrinsics', 'estimate', str(session), '-o', str(calibrated / 'e.json')]) == 2
     assert main(['intrinsics', 'estimate', str(session), '-o', str(calibrated / 'e.json'), '--replace-calibrated']) == 0
+
+
+def test_photos_at_different_focal_lengths_get_their_own_estimates(tmp_path):
+    """A zoom lens on one body: EXIF has FocalLength and the focal plane resolution but no 35 mm equivalent (as Canon DSLRs
+    write it). Each focal length is its own camera, in `detect` and in `estimate` alike (review of #203)."""
+    photos = [('wide.png', (320, 240), _exif(focal=18, focal35=None, plane=(320, 500.0))),
+              ('tele.png', (320, 240), _exif(focal=55, focal35=None, plane=(320, 500.0))),
+              ('wide2.png', (320, 240), _exif(focal=18, focal35=None, plane=(320, 500.0)))]
+    session = _photo_session(tmp_path, photos)
+    expected = {'wide': 18 / 6.4 * 320, 'tele': 55 / 6.4 * 320, 'wide2': 18 / 6.4 * 320}  # 320 px / 500 px per cm = 6.4 mm
+
+    def check(doc):
+        cameras = {c['id']: c for c in doc['cameras']}
+        assert len(cameras) == 2
+        for image in doc['images']:
+            assert cameras[image['cameraId']]['fx'] == pytest.approx(expected[image['id']], abs=1e-3)
+
+    assert main(['intrinsics', 'estimate', str(session), '-o', str(tmp_path / 'e.json')]) == 0
+    check(read_session(tmp_path / 'e.json'))
+    inventory = tmp_path / 'inventory.json'
+    write_session(inventory, {'schemaVersion': 1, 'kind': 'canfactory.marker-inventory', 'conventions': 'canfactory-calibration-v1',
+                              'units': {'length': 'mm', 'angle': 'rad', 'image': 'px'}, 'markers': [{'family': 'tag36h11', 'id': 0, 'sizeMm': 36}]})
+    assert main(['detect', *(str(tmp_path / name) for name, _, _ in photos), '--inventory', str(inventory), '-o', str(tmp_path / 'd.json')]) == 0
+    check(read_session(tmp_path / 'd.json'))

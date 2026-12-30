@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import math
 import sys
 from collections import defaultdict
@@ -21,7 +20,7 @@ from cfcal import exif as exif_module
 from cfcal.intrinsics import profiles
 from cfcal.intrinsics.board import LayoutError, load_board
 from cfcal.intrinsics.calibrate import PARAMETERS, View, calibrate
-from cfcal.intrinsics.estimate import NOTE as ESTIMATE_NOTE, estimate_camera
+from cfcal.intrinsics.estimate import NOTE as ESTIMATE_NOTE, camera_id, camera_key, estimate_camera
 from cfcal.session import append_provenance, provenance_entry, read_session, write_session
 
 NAME = 'intrinsics'
@@ -347,14 +346,12 @@ def run_estimate(args: argparse.Namespace, argv: list[str]) -> int:
     cameras, notes, key_to_id = [], [], {}
     for image in doc.get('images', []):
         info = exif_module.read(_image_path(args.session, image))
-        key = (image['width'], image['height'], info.orientation in (5, 6, 7, 8), info.focal_mm, info.focal_35mm, info.sensor_width_mm)
+        key = camera_key(image['width'], image['height'], info, args.sensor_width_mm)
         if key not in key_to_id:
-            digest = hashlib.sha256(repr(key).encode()).hexdigest()[:8]
-            camera_id = f'exif-{image["width"]}x{image["height"]}-{digest}'
-            camera, how = estimate_camera(image['width'], image['height'], info, camera_id, args.sensor_width_mm)
+            camera, how = estimate_camera(image['width'], image['height'], info, camera_id(key), args.sensor_width_mm)
             cameras.append(camera)
             notes.append(how)
-            key_to_id[key] = camera_id
+            key_to_id[key] = camera['id']
         image['cameraId'] = key_to_id[key]
     if len(cameras) > 16:
         raise ValueError('The images need more than 16 cameras (sizes × focal lengths).')

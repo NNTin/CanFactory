@@ -14,6 +14,7 @@ The principal point is at the image centre and there is no distortion. The resul
 """
 from __future__ import annotations
 
+import hashlib
 import math
 
 from cfcal.exif import FULL_FRAME_DIAGONAL_MM, Exif
@@ -25,6 +26,23 @@ NOTE = ('A fallback, not a calibration: fx = fy from EXIF, the principal point a
 
 def _round(x: float, digits: int = 3) -> float:
     return float(round(float(x), digits))
+
+
+def camera_key(width: int, height: int, exif: Exif, sensor_width_mm: float | None = None) -> tuple:
+    """Everything `estimate_camera` reads: photos with equal keys get the same estimate, so they share one camera."""
+    sensor = sensor_width_mm if sensor_width_mm else exif.sensor_width_mm
+    swapped = exif.orientation in (5, 6, 7, 8) if sensor and exif.focal_mm else False  # only the sensor-width path reads it
+    return (width, height, exif.focal_35mm, exif.focal_mm, sensor, swapped)
+
+
+def camera_id(key: tuple) -> str:
+    """A readable, unique id for a `camera_key`: `exif-WxH[-F35mm]`, plus a short hash of the key when the focal length (mm)
+    or the sensor width also decide the estimate."""
+    width, height, focal_35mm, focal_mm, sensor, _ = key
+    name = f'exif-{width}x{height}' + (f'-{focal_35mm:g}mm' if focal_35mm else '')
+    if focal_mm or sensor:
+        name += '-' + hashlib.sha256(repr(key).encode()).hexdigest()[:8]
+    return name
 
 
 def estimate_camera(width: int, height: int, exif: Exif, camera_id: str, sensor_width_mm: float | None = None) -> tuple[dict, dict]:

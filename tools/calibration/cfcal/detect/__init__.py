@@ -22,7 +22,7 @@ from cfcal.detect.quality import SIGMA_MODEL, THRESHOLDS, corner_sigma, measure,
 from cfcal.detect.refine import METHODS as REFINEMENTS, refine_corners
 from cfcal.images import load_gray
 from cfcal.intrinsics import profiles
-from cfcal.intrinsics.estimate import DEFAULT_FOCAL_35MM, estimate_camera  # noqa: F401 (re-exported)
+from cfcal.intrinsics.estimate import DEFAULT_FOCAL_35MM, camera_id as camera_id_for, camera_key, estimate_camera  # noqa: F401 (re-exported)
 from cfcal.markers import signed_area
 from cfcal.session import append_provenance, provenance_entry
 
@@ -132,12 +132,11 @@ def detect_session(image_paths: list[Path], inventory: dict, out_path: Path, opt
                     cameras.append(camera)
                 camera_id = camera['id']
             else:
-                key = (width, height, loaded.exif.focal_35mm)
+                key = camera_key(width, height, loaded.exif)
                 if key not in camera_by_key:
                     if len(cameras) >= MAX_CAMERAS:
                         raise ValueError(f'The photos need more than {MAX_CAMERAS} cameras (image size × focal length).')
-                    f = f'-{loaded.exif.focal_35mm:g}mm' if loaded.exif.focal_35mm else ''
-                    camera, note = estimate_camera(width, height, loaded.exif, f'exif-{width}x{height}{f}')
+                    camera, note = estimate_camera(width, height, loaded.exif, camera_id_for(key))
                     cameras.append(camera)
                     camera_notes.append(note)
                     camera_by_key[key] = camera['id']
