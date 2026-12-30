@@ -51,7 +51,7 @@ test('opens from the header, links its sections, and follows back and forward', 
   await expect(agents.getByRole('table')).toContainText('In development');
 
   // Every diagram is an image with a title.
-  const svgs = await page.locator('.calibration-page svg[role="img"]').evaluateAll(nodes => nodes.map(node => node.querySelector(':scope > title')?.textContent?.trim() ?? ''));
+  const svgs = await page.locator('.calibration-page svg[role="img"]').evaluateAll(nodes => nodes.map(node => node.querySelector(':scope > title')?.textContent.trim() ?? ''));
   expect(svgs.length).toBeGreaterThanOrEqual(13);
   expect(svgs.filter(title => !title)).toEqual([]);
   // ...and SVG ids are unique on the page.
