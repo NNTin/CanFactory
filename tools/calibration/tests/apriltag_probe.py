@@ -1,22 +1,28 @@
-"""Run pupil-apriltags on PNG files and print the detections as JSON: {file: [{id, hamming, corners}]}.
+"""Run pupil-apriltags on PNG files and print the detections as JSON: {file: [{id, hamming, corners}]}, raw (the library's
+corner order and pixel origin).
 
-The tests run it in its own process: pupil-apriltags 1.0.4.post11 corrupts memory in some cases (a segfault on GitHub's
-runners on one large sheet of tags; heap corruption at exit when it shares a process with OpenCV's ArUco detector). See
-tools/calibration/README.md, "Notes for the detect tool (#187)".
+The tests run it in its own process, with the detect tool's SafeDetector (cfcal/detect/apriltag_worker.py): pupil-apriltags
+1.0.4.post11's own teardown is a use-after-free that corrupts the heap (tools/calibration/README.md, "cfcal detect").
 """
 import json
 import sys
+from pathlib import Path
 
 import cv2
-import pupil_apriltags
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'cfcal' / 'detect'))
+from apriltag_worker import SafeDetector  # noqa: E402
 
 
 def main(files: list[str]) -> None:
-    detector = pupil_apriltags.Detector(families='tag36h11', nthreads=1)
+    detector = SafeDetector({'nthreads': 1, 'quadDecimate': 2.0, 'decodeSharpening': 0.0})  # pupil-apriltags' effective defaults
     out = {}
-    for file in files:
-        image = cv2.imread(file, cv2.IMREAD_GRAYSCALE)
-        out[file] = [{'id': int(d.tag_id), 'hamming': int(d.hamming), 'corners': d.corners.tolist()} for d in detector.detect(image)]
+    try:
+        for file in files:
+            image = cv2.imread(file, cv2.IMREAD_GRAYSCALE)
+            out[file] = [{'id': d['id'], 'hamming': d['hamming'], 'corners': d['corners']} for d in detector.detect(image)]
+    finally:
+        detector.close()
     print(json.dumps(out))
 
 

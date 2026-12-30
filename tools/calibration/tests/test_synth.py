@@ -189,7 +189,7 @@ def test_opencv_codebook_matches_the_apriltag_library(tmp_path):
     """All 587 tag36h11 bitmaps OpenCV draws decode to the same id, without corrections, in the AprilTag 3 library.
 
     One tag per image: on GitHub's runners, pupil-apriltags 1.0.4.post11 segfaults on a single 1800 × 1728 sheet of all 587
-    tags (every run; never on the NUC). See tools/calibration/README.md, "Notes for the detect tool"."""
+    tags (every run; never on the NUC): the teardown's use-after-free. See tools/calibration/README.md, "cfcal detect"."""
     cell, quiet = 8, 2
     side = (8 + 2 * quiet) * cell
     paths = []
