@@ -1,0 +1,65 @@
+---
+name: marker-reconstruction
+description: Spatial reconstruction from tag36h11 marker observations with `cfcal solve` — every camera pose and marker pose at metric scale, with 1σ, outlier rejection and diagnostics (components, duplicate ids, mis-sized markers, unconstrained images) — and reading the result honestly. Use when a calibration session has observations (cfcal detect) and cameras (cfcal intrinsics) and needs poses (Calibration epic #181, issue #189), when asked where the markers or cameras are, how accurate a solve is, or why a solve reports issues.
+---
+
+# Spatial reconstruction (`cfcal solve`)
+
+The solve turns 2D marker corners into 3D: where each photo was taken and where each marker lies, in millimetres. It needs
+only the observations and the cameras. **Marker positions are never an input**: place the markers anywhere they stay still.
+
+Full reference: `tools/calibration/README.md`, section "cfcal solve". Conventions: `docs/calibration.md` ("World frame, gauge
+and ground", "Components"). Before it: the `apriltag-detection` skill (observations) and the `camera-calibration` skill
+(intrinsics).
+
+## Run it
+
+```sh
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal solve session.json -o session.json
+```
+
+| Flag | Use when |
+| --- | --- |
+| `--anchor ID` | You want a particular marker as the origin (for example, one fixed to the bench). Default: each component's most-observed marker. |
+| `--ground-anchor` | The user **says** the anchor lies flat on the table. World +z is then up. Never assume it. |
+| `--refine-intrinsics` | The camera is only an `exif-estimate`, or the residuals look like distortion. It is kept only where the views constrain it. |
+
+Use `ao-heavy` on the NUC. A 60-image, 20-marker scene takes about 12 s and 150 MB on two threads. Running it again on its
+own output is safe: the previous outliers are tried again.
+
+## Read the output
+
+1. **The world frame is the anchor marker's frame.** The scale is real; the origin and orientation are arbitrary. Report
+   distances, sizes and angles, not raw coordinates, unless the user anchored on a marker that means something to them.
+2. **Components.** Each `solution.components[]` entry has its own frame. Poses in different components **cannot be
+   compared**, and the solve never merges them. If there are several, say so and ask for photos that bridge them.
+3. **Residuals.** Read `solution.residuals.rmsPx` and `extensions["cfcal.solve"].sigmaScale` (the residuals ÷ the stated
+   corner σ). A value near 1 is consistent; over 2 is the `residuals-above-sigma` issue (the intrinsics or the σ are wrong).
+   The per-image and per-marker statistics in `extensions["cfcal.solve"].residuals` show where it goes wrong.
+4. **Uncertainty.** Each pose has `sigma.translationMm` and `sigma.rotationRad` (1σ). The σ covers corner noise only. It does
+   **not** cover held intrinsics that are wrong, or a detector's corner bias. On detected (not synthetic) corners, treat it as
+   a lower bound: the true error was up to ~7–10σ on the rendered fixture, while still under 0.25 mm. Say this when you quote
+   accuracy. `extensions["cfcal.solve"].errorBudget` lists the terms; the PIXY pilot's target is ±0.3 mm on features under
+   50 mm and ±0.5 % overall.
+5. **Outliers.** These are observations with `used: false` and the `outlier` flag, listed with a reason in
+   `extensions["cfcal.solve"].outliers`. A few percent is normal; many in one image means the image itself is bad (blur, a
+   moved marker).
+6. **Issues.** Read `solution.issues`, as in the next section.
+
+## Failure modes and fixes
+
+| Symptom (issue) | Cause | Fix |
+| --- | --- | --- |
+| `disconnected-components` | No image sees markers of both groups | **More overlap**: shoot images that see markers from both groups at once. |
+| `marker-single-view`, `image-single-marker`, large σ on a marker | Too few views, or views from one direction | More images of that marker, from varied angles (30–60° apart). |
+| `image-unconstrained`, `image-not-connected` | The image's markers were not detected or were rejected | **Re-detect** (the `apriltag-detection` skill), or drop the image. |
+| Poses wrong by tens of degrees, high RMS on small tags | Tags too small and frontal (the flipped-IPPE ambiguity), with too few links to resolve it | **Larger tags**, closer shots, oblique views, more markers per image. |
+| `marker-scale` (`scaleFactor` ≠ 1) | The printed size is not the inventory's `sizeMm` (printer scaling) | Measure the black square with calipers, set `measuredSizeMm` in the inventory, and solve again. Never "fix" it by editing the scale factor. |
+| `duplicate-marker-id` (error) | Two printed markers share an id | Remove or replace one, then re-shoot or re-detect. The rejected twin's observations are listed. |
+| `residuals-above-sigma`, errors growing towards the edges of the image | Wrong intrinsics or distortion | Use a board calibration or a profile (the `camera-calibration` skill), or `--refine-intrinsics`. |
+| `intrinsics-estimated` | The camera is only an EXIF guess | `--refine-intrinsics` with at least 5 varied images, or calibrate a board. |
+| `intrinsics-unconstrained`, `intrinsics-weakly-constrained` | The views cannot determine K and the distortion | Do a board calibration. Do not quote self-calibrated accuracy as calibrated. |
+| Many outliers in one image | Motion blur, or a marker that moved during the shoot | Re-shoot. Markers must not move between photos. |
+| `not-converged`, `covariance-singular` | Degenerate geometry (all views from one direction, collinear markers) | More varied viewpoints, and markers off one line. |
+
+Do not tune thresholds or drop observations by hand to make a solve look better. Report the residuals and σ as written.

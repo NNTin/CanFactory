@@ -1,0 +1,782 @@
+"""`cfcal solve` (#189): camera and marker poses jointly from marker observations alone, at metric scale (README.md, "cfcal solve").
+
+The world frame of each component is its anchor marker's frame: the scale is real (from the markers' sizes), the origin and
+orientation are arbitrary. Nothing about marker positions is assumed; disconnected components are never merged.
+
+Stages:
+1. Observations: every `used` one (and those an earlier solve rejected as outliers, which are tried again), of images that are
+   not `used: false`, whitened by their `cornerSigmaPx`. IPPE_SQUARE gives both planar poses of each (cfcal.solve.init).
+2. Rounds, until the inlier set stops changing: the image–marker graph's components, an anchor each, the spanning-tree
+   initialisation, then one joint robust bundle adjustment (Huber, scale HUBER_K × the robust residual scale). Each
+   observation's χ² (8 whitened coordinates, over the variance factor) is tested against χ²₈(1 − OUTLIER_ALPHA); those over
+   are outliers for the next round, those under (again) inliers. A round that splits a component re-solves the parts apart.
+3. A final linear least-squares polish on the inliers (and the intrinsics, with --refine-intrinsics, kept only where the
+   views constrain them), then the covariance (JᵀJ)⁻¹·s², s² = Σr² / (m − n), and the diagnostics.
+"""
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.stats import chi2
+
+from cfcal import __version__
+from cfcal.camera import Camera
+from cfcal.markers import edge_mm, marker_key, signed_area
+from cfcal.solve.ba import INTRINSICS, Observation, Problem, diagonal_blocks
+from cfcal.solve.init import Component, Initialiser, components, default_anchor, ippe
+from cfcal.transforms import Pose, _clean
+
+EXTENSION = 'cfcal.solve'
+FAMILY = 'tag36h11'
+
+#: Corner σ (px) for observations without `cornerSigmaPx`. The variance factor rescales it; it sets only relative weights.
+DEFAULT_SIGMA_PX = 0.5
+#: Huber's threshold, in robust residual scales (whitened): residuals beyond it count linearly.
+HUBER_K = 2.0
+#: An observation is an outlier when its χ² (8 coordinates) exceeds χ²₈(1 − α) times the variance factor.
+OUTLIER_ALPHA = 1e-3
+OUTLIER_CHI2 = float(chi2.ppf(1 - OUTLIER_ALPHA, 8))
+MAX_ROUNDS = 8
+#: Before each round's adjustment, an observation whose RMS corner error at the initial poses exceeds this many robust
+#: residual scales is left out of it (a gross error); the χ² test afterwards may bring it back.
+GROSS_GATE = 20.0
+#: Cold restarts of the rounds after a duplicate id or a contradicted size is found (they do not count as rounds).
+MAX_RESTARTS = 3
+#: The scale diagnostic flags a marker whose free scale is off by more than this and by more than 3σ: the epic's overall
+#: accuracy target (±0.5 %, #181 question 9), which a size error eats directly.
+SCALE_TOLERANCE = 0.005
+SCALE_SIGMAS = 3.0
+#: Self-calibration (--refine-intrinsics), for a camera in at least MIN_INTRINSICS_IMAGES images: undone (the camera held,
+#: the solve repeated) when the views leave the intrinsics undetermined, σ(f) over INTRINSICS_REVERT_F_REL of f or σ(cx, cy)
+#: over INTRINSICS_REVERT_C_REL of the image's size; kept with a warning when they miss `cfcal intrinsics board`'s limits,
+#: σ(f) ≤ INTRINSICS_F_REL of f and σ(c) ≤ INTRINSICS_C_PX. Kept, their uncertainty is in every pose's sigma.
+INTRINSICS_F_REL = 0.005
+INTRINSICS_C_PX = 2.0
+INTRINSICS_REVERT_F_REL = 0.02
+INTRINSICS_REVERT_C_REL = 0.01
+MIN_INTRINSICS_IMAGES = 5
+#: A duplicate id's second pose must be this far from the first (in marker sizes) or turned this much from it.
+DUPLICATE_APART = 1.0
+DUPLICATE_TURN_DEG = 15.0
+
+
+@dataclass
+class Options:
+    anchor: int | None = None
+    ground: bool = False
+    refine_intrinsics: bool = False
+
+
+class SolveError(ValueError):
+    pass
+
+
+def _stats(values) -> dict:
+    v = np.asarray(values, dtype=float).ravel()
+    if v.size == 0:
+        return {'count': 0}
+    return {'rmsPx': _clean(math.sqrt(float(np.mean(v ** 2))), 6), 'medianPx': _clean(float(np.median(v)), 6),
+            'p95Px': _clean(float(np.percentile(v, 95)), 6), 'maxPx': _clean(float(v.max()), 6), 'count': int(v.size)}
+
+
+def _ref(key: str) -> dict:
+    family, id_ = key.split(':')
+    return {'family': family, 'markerId': int(id_)}
+
+
+def _rotation_angle(R) -> float:
+    return float(np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1)))
+
+
+def solve(doc: dict, options: Options | None = None) -> dict:
+    """Solve the session in place: `solution`, `extensions["cfcal.solve"]`, the observations' outlier flags and, with
+    --refine-intrinsics, self-calibrated cameras. Returns a short summary for the command to print."""
+    options = options or Options()
+    sizes = {marker_key(m): edge_mm(m) for m in doc.get('markers', [])}
+    if not sizes:
+        raise SolveError('The session has no markers: the solve needs their sizes.')
+    cameras_json = {c['id']: c for c in doc.get('cameras', [])}
+    cameras = {k: Camera.from_json(c) for k, c in cameras_json.items()}
+    images = {i['id']: i for i in doc.get('images', [])}
+    previous = (doc.get('extensions') or {}).get(EXTENSION) or {}
+    retry = {(o['imageId'], o['markerId']) for o in previous.get('outliers', [])}
+
+    # --- 1. observations --------------------------------------------------------------------------------------------
+    candidates: list[Observation] = []
+    excluded = defaultdict(int)
+    for index, o in enumerate(doc.get('observations', [])):
+        image = images.get(o['imageId'])
+        if image is None or image.get('used') is False:
+            excluded['image-not-used'] += 1
+            continue
+        earlier_outlier = not o['used'] and 'outlier' in o.get('flags', []) and (o['imageId'], o['markerId']) in retry
+        if not o['used'] and not earlier_outlier:
+            excluded['not-used'] += 1
+            continue
+        corners = np.asarray(o['corners'], dtype=float)
+        if signed_area(corners) <= 0:
+            excluded['mirrored'] += 1
+            continue
+        sigma = o.get('cornerSigmaPx') or DEFAULT_SIGMA_PX
+        candidates.append(Observation(index, o['imageId'], marker_key(o), corners, float(sigma), image['cameraId']))
+    if not candidates:
+        raise SolveError('No usable observations: run cfcal detect first, or check that observations are `used`.')
+    ippes = [ippe(o, cameras[o.camera], sizes[o.marker]) for o in candidates]
+    keep = [n for n, s in enumerate(ippes) if s.poses]
+    if len(keep) < len(candidates):
+        excluded['no-planar-pose'] += len(candidates) - len(keep)
+        candidates = [candidates[n] for n in keep]
+        ippes = [ippes[n] for n in keep]
+    anchor_key = None
+    if options.anchor is not None:
+        anchor_key = f'{FAMILY}:{options.anchor}'
+        if anchor_key not in sizes:
+            raise SolveError(f'--anchor {options.anchor}: marker {anchor_key} is not in the session’s markers.')
+        if not any(o.marker == anchor_key for o in candidates):
+            raise SolveError(f'--anchor {options.anchor}: no usable observation sees marker {anchor_key}.')
+
+    issues: list[dict] = []
+    refine: list[str] = []
+    if options.refine_intrinsics:
+        camera_candidates = defaultdict(set)
+        for o in candidates:
+            camera_candidates[o.camera].add(o.image)
+        refine = [k for k in sorted(camera_candidates) if len(camera_candidates[k]) >= MIN_INTRINSICS_IMAGES]
+        for k in sorted(camera_candidates):
+            if k not in refine:
+                issues.append({'code': 'intrinsics-not-refined', 'severity': 'warning',
+                               'message': f'Camera {k} is in only {len(camera_candidates[k])} images (fewer than {MIN_INTRINSICS_IMAGES}): '
+                                          'its intrinsics were not refined.'})
+    intrinsics_report: dict = {}
+    while True:
+        run = _run(candidates, ippes, cameras, sizes, anchor_key, refine)
+        failed = []
+        if refine:
+            if run.lu is None:
+                failed = list(refine)
+            else:
+                spans = run.problem.blocks('camera')
+                for (key, _, _), block in zip(spans, diagonal_blocks(run.lu, run.problem.n_params, [(c, w) for _, c, w in spans])):
+                    sd = np.sqrt(np.maximum(np.diag(block) * run.cov_factor, 0))
+                    cam = run.problem.cameras[key]
+                    good = bool(sd[0] <= INTRINSICS_F_REL * cam.fx and sd[1] <= INTRINSICS_F_REL * cam.fy
+                                and sd[2] <= INTRINSICS_C_PX and sd[3] <= INTRINSICS_C_PX)
+                    determined = bool(np.all(np.isfinite(sd)) and sd[0] <= INTRINSICS_REVERT_F_REL * cam.fx
+                                      and sd[1] <= INTRINSICS_REVERT_F_REL * cam.fy and sd[2] <= INTRINSICS_REVERT_C_REL * cam.width
+                                      and sd[3] <= INTRINSICS_REVERT_C_REL * cam.height)
+                    intrinsics_report[key] = {'sigma': dict(zip(INTRINSICS, (_clean(v, 9) for v in sd))),
+                                              'constrained': 'well' if good else ('weakly' if determined else 'no')}
+                    if not determined:
+                        failed.append(key)
+        if not failed:
+            break
+        for key in failed:
+            issues.append({'code': 'intrinsics-unconstrained', 'severity': 'warning',
+                           'message': f'The views do not determine camera {key}’s intrinsics (σ(f) over {INTRINSICS_REVERT_F_REL:.0%} of f or '
+                                      f'σ(cx, cy) over {INTRINSICS_REVERT_C_REL:.0%} of the image): they were kept as they were and the solve '
+                                      'was repeated with them held. More views from different angles and distances, filling the frame, '
+                                      'or a board calibration (cfcal intrinsics board) fix it.'})
+        refine = [k for k in refine if k not in failed]
+    problem, lu, J = run.problem, run.lu, run.J
+    inlier, comps, comp_anchor, anchors = run.inlier, run.comps, run.comp_anchor, set(run.comp_anchor.values())
+    active_index = np.flatnonzero(inlier)
+    active = [candidates[n] for n in active_index]
+    free_scale, variance_factor, rounds = run.free_scale, run.variance_factor, run.rounds
+    iterations, converged = run.iterations, run.converged
+    s2, cov_factor, dof, n = run.s2, run.cov_factor, run.dof, problem.n_params
+    camera_images = defaultdict(set)
+    for o in active:
+        camera_images[o.camera].add(o.image)
+    refined = list(refine)
+    for key in refined:
+        if intrinsics_report[key]['constrained'] == 'weakly':
+            sd = intrinsics_report[key]['sigma']
+            issues.append({'code': 'intrinsics-weakly-constrained', 'severity': 'warning',
+                           'message': f"Camera {key}'s self-calibration is weakly determined (σ fx {sd['fx']:.3g}, fy {sd['fy']:.3g}, cx "
+                                      f"{sd['cx']:.3g}, cy {sd['cy']:.3g} px; a board calibration reaches σ(f) ≤ {INTRINSICS_F_REL:.1%} of f "
+                                      f'and σ(c) ≤ {INTRINSICS_C_PX:g} px). It is kept and its uncertainty is in every pose’s sigma; a board '
+                                      'calibration would do better.'})
+    final_cameras = problem.cameras
+    wfc, wfm = problem.world_from_camera, problem.world_from_marker
+    scales = dict(problem.scales)
+    sigma = math.sqrt(s2)
+    scale_sigma = {}
+    if lu is not None:
+        spans = problem.blocks('scale')
+        for (key, _, _), block in zip(spans, diagonal_blocks(lu, n, [(c, w) for _, c, w in spans])):
+            scale_sigma[key] = math.sqrt(max(float(block[0, 0]) * cov_factor, 0.0))
+
+    pose_sigma: dict[tuple[str, str], tuple[np.ndarray, np.ndarray]] = {}
+    unconstrained_cov = lu is None
+    if lu is not None:
+        spans = problem.blocks('image') + problem.blocks('marker')
+        for (key, _, _), block, kind in zip(spans, diagonal_blocks(lu, n, [(c, w) for _, c, w in spans]),
+                                            ['image'] * len(problem.blocks('image')) + ['marker'] * len(problem.blocks('marker'))):
+            d = np.diag(block) * cov_factor
+            if np.any(~np.isfinite(d)) or np.any(d < 0):
+                unconstrained_cov = True
+                continue
+            pose_sigma[(kind, key)] = (np.sqrt(d[:3]), np.sqrt(d[3:]), block[3:, 3:] * cov_factor)
+    if unconstrained_cov:
+        issues.append({'code': 'covariance-singular', 'severity': 'warning',
+                       'message': 'Some poses are not determined by the views (the normal equations are singular): their σ is not reported.'})
+
+    # --- diagnostics -------------------------------------------------------------------------------------------------
+    errors = problem.pixel_errors()  # (n, 4) px
+    whitened = problem.whitened()
+    q_all = _chi2_all(candidates, final_cameras, sizes, wfc, wfm, comps, scales)
+    scale = _scale_factors(problem, J, lu, whitened, cov_factor, active, cameras=final_cameras, sizes=sizes, anchors=anchors, refine=refined,
+                           free_scale=free_scale, scale_sigma=scale_sigma)
+    duplicates = [{'marker': t['marker'], 'twins': t['twins']} for _, t in sorted(run.twins.items())]
+
+    comp_of_image = {i: c for c, comp in enumerate(comps) for i in comp.images}
+    comp_of_marker = {mk: c for c, comp in enumerate(comps) for mk in comp.markers}
+
+    # Residual statistics per observation, image, marker, component.
+    by_image, by_marker, by_comp = defaultdict(list), defaultdict(list), defaultdict(list)
+    obs_records = []
+    for k, (o, e) in enumerate(zip(active, errors)):
+        by_image[o.image].append(e)
+        by_marker[o.marker].append(e)
+        by_comp[comp_of_image[o.image]].append(e)
+    row_of = {int(n): k for k, n in enumerate(active_index)}
+    for n, o in enumerate(candidates):
+        record = {'imageId': o.image, 'markerId': int(o.marker.split(':')[1]), 'sigmaPx': _clean(o.sigma, 6),
+                  'chi2': _clean(float(q_all[n]), 4) if np.isfinite(q_all[n]) else None,
+                  'outlier': not bool(inlier[n]), 'ippeRatio': _clean(min(ippes[n].ratio, 1e9), 4)}
+        if n in row_of:
+            e = errors[row_of[n]]
+            record.update({'rmsPx': _clean(math.sqrt(float(np.mean(e ** 2))), 6), 'maxPx': _clean(float(e.max()), 6)})
+        obs_records.append({k: v for k, v in record.items() if v is not None})
+
+    # --- issues -------------------------------------------------------------------------------------------------------
+    if len(comps) > 1:
+        issues.append({'code': 'disconnected-components', 'severity': 'warning',
+                       'message': f'The images and markers form {len(comps)} groups that share no marker: each is solved in its own '
+                                  'world frame (its anchor marker’s), and nothing relates them. They are never merged. Photograph '
+                                  'markers that both groups see to connect them.'})
+    for c, comp in enumerate(comps):
+        if len(comp.images) == 1:
+            issues.append({'code': 'component-single-image', 'severity': 'warning', 'imageId': comp.images[0],
+                           'message': f'Component {c} has a single image: its markers’ poses come from one view, so each tag’s planar '
+                                      'flip is unchecked and the relative poses are weak.'})
+    solved_images = set(comp_of_image)
+    for image_id in images:
+        if image_id in solved_images:
+            continue
+        if images[image_id].get('used') is False:
+            continue
+        seen = [o for o in candidates if o.image == image_id]
+        if seen:
+            issues.append({'code': 'image-unconstrained', 'severity': 'warning', 'imageId': image_id,
+                           'message': f'Every observation of image {image_id} was rejected as an outlier: it has no pose.'})
+        else:
+            issues.append({'code': 'image-not-connected', 'severity': 'warning', 'imageId': image_id,
+                           'message': f'Image {image_id} has no usable marker observation: it has no pose.'})
+    for key in sorted(sizes, key=lambda k: (k.split(':')[0], int(k.split(':')[1]))):
+        if key in comp_of_marker:
+            continue
+        if any(o.marker == key for o in candidates):
+            issues.append({'code': 'marker-unconstrained', 'severity': 'warning', 'marker': _ref(key),
+                           'message': f'Every observation of marker {key} was rejected as an outlier: it has no pose.'})
+        else:
+            issues.append({'code': 'marker-not-observed', 'severity': 'info', 'marker': _ref(key),
+                           'message': f'No usable observation sees marker {key}.'})
+    marker_images = defaultdict(set)
+    image_markers = defaultdict(set)
+    for o in active:
+        marker_images[o.marker].add(o.image)
+        image_markers[o.image].add(o.marker)
+    for key, imgs in sorted(marker_images.items()):
+        if len(imgs) == 1 and len(comps[comp_of_marker[key]].images) > 1:
+            issues.append({'code': 'marker-single-view', 'severity': 'warning', 'marker': _ref(key),
+                           'message': f'Marker {key} is seen in one image only: its pose rests on that view, its planar flip is '
+                                      'unchecked and its scale factor is undetermined. Photograph it from another angle.'})
+    for key, mks in sorted(image_markers.items()):
+        if len(mks) == 1:
+            issues.append({'code': 'image-single-marker', 'severity': 'info', 'imageId': key,
+                           'message': f'Image {key} sees one usable marker: its pose rests on that one tag (and its planar flip).'})
+    for key, info in sorted(scale.items()):
+        if info.get('flagged'):
+            issues.append({'code': 'marker-scale', 'severity': 'warning', 'marker': _ref(key),
+                           'message': f"Marker {key}'s views suggest a size {info['scaleFactor']:.4f} × the one used "
+                                      f"({info['scaleFactor'] * sizes[key]:.2f} mm, not {sizes[key]:g} mm; σ {info['sigma']:.4f}): "
+                                      'mis-printed (printer scaling) or mis-registered. Measure its black square and set measuredSizeMm, '
+                                      'or correct the inventory, and solve again.'
+                                      + (' Its observations do not fit its size, so it was solved with this scale free: it does not set the '
+                                         'metric scale.' if info.get('method') == 'free-scale' else '')})
+    for dup in duplicates:
+        for twin in dup['twins']:
+            issues.append({'code': 'duplicate-marker-id', 'severity': 'error', 'marker': _ref(dup['marker']),
+                           'message': f"Marker {dup['marker']} cannot be explained by one pose: images {', '.join(twin['images'])} see it "
+                                      f"at a second, consistent pose {twin['apartMm']:.0f} mm and {twin['turnedDeg']:.0f}° from the first. Two "
+                                      'physical markers share this id. Those observations were left out (flagged outlier); remove or '
+                                      'renumber one marker and photograph again, or keep only one in the inventory.'})
+    outliers = [candidates[n] for n in np.flatnonzero(~inlier)]
+    if outliers:
+        issues.append({'code': 'outliers-rejected', 'severity': 'info',
+                       'message': f'{len(outliers)} of {len(candidates)} observations were rejected as outliers (χ² over '
+                                  f'{OUTLIER_CHI2:.1f} × the variance factor); they are flagged `outlier` and not used.'})
+    for cam_id in sorted(camera_images):
+        if cameras_json[cam_id]['source'] == 'exif-estimate' and cam_id not in refined:
+            issues.append({'code': 'intrinsics-estimated', 'severity': 'warning',
+                           'message': f'Camera {cam_id} has exif-estimate intrinsics (a guess, no calibration): the poses and the '
+                                      'metric scale inherit their error. Calibrate it (cfcal intrinsics board)'
+                                      + ('.' if options.refine_intrinsics else ', or solve with --refine-intrinsics if the views '
+                                         'can determine them.')})
+    if not converged:
+        issues.append({'code': 'not-converged', 'severity': 'warning',
+                       'message': 'The optimiser or the outlier rounds stopped at their limit before converging.'})
+    if s2 > 4:
+        issues.append({'code': 'residuals-above-sigma', 'severity': 'warning',
+                       'message': f'The residuals are {sigma:.2f} × the corners’ stated σ (variance factor {s2:.2f}): the σ are '
+                                  'optimistic or the model misfits (intrinsics, a bent print). The poses’ σ are scaled by it.'})
+    if options.ground and len(comps) > 1:
+        issues.append({'code': 'ground-assumed-for-every-anchor', 'severity': 'info',
+                       'message': '--ground-anchor declares every component’s anchor flat on the support surface.'})
+
+    # --- write ----------------------------------------------------------------------------------------------------------
+    def pose_entry(kind, key, pose):
+        out = {}
+        sig = pose_sigma.get((kind, key))
+        if sig is not None:
+            out['sigma'] = {'rotationRad': [_clean(min(v, math.pi), 12) for v in sig[0]],
+                            'translationMm': [_clean(min(v, 10_000), 9) for v in sig[1]]}
+        return pose.to_json(), out
+
+    solution_components, camera_poses, marker_poses = [], [], []
+    for c, comp in enumerate(comps):
+        solution_components.append({'id': c, 'anchor': _ref(comp_anchor[c]), 'imageIds': list(comp.images),
+                                    'markers': [_ref(k) for k in comp.markers]})
+        for image_id in comp.images:
+            pj, extra = pose_entry('image', image_id, wfc[image_id])
+            camera_poses.append({'imageId': image_id, 'componentId': c, 'worldFromCamera': pj, **extra})
+        for key in comp.markers:
+            if key == comp_anchor[c]:
+                entry = {**_ref(key), 'componentId': c, 'worldFromMarker': {'q': [1, 0, 0, 0], 'tMm': [0, 0, 0]}}
+            else:
+                pj, extra = pose_entry('marker', key, wfm[key])
+                entry = {**_ref(key), 'componentId': c, 'worldFromMarker': pj, **extra}
+            if scale.get(key, {}).get('scaleFactor') is not None:
+                entry['scaleFactor'] = _clean(min(max(scale[key]['scaleFactor'], 0.1), 10), 9)
+            marker_poses.append(entry)
+    camera_poses.sort(key=lambda p: p['imageId'])
+    marker_poses.sort(key=lambda p: (p['family'], p['markerId']))
+
+    overall = _stats(errors)
+    doc['solution'] = {
+        'solver': {'tool': 'cfcal solve', 'version': __version__, 'loss': 'huber',
+                   'lossScalePx': _clean(min(max(HUBER_K * math.sqrt(variance_factor) * float(np.median([o.sigma for o in active])), 1e-9), 100), 6),
+                   'refinedIntrinsics': bool(refined), 'iterations': min(iterations, 1_000_000), 'converged': bool(converged)},
+        'gauge': {'kind': 'anchor-marker', 'ground': 'anchor-on-support' if options.ground else 'none'},
+        'components': solution_components,
+        'cameraPoses': camera_poses,
+        'markerPoses': marker_poses,
+        'residuals': {k: overall[k] for k in ('rmsPx', 'p95Px', 'maxPx', 'count') if k in overall},
+        'issues': issues[:500],
+    }
+
+    # Observations: outliers flagged and unused; inliers (including re-admitted ones) used, unflagged.
+    for n, o in enumerate(candidates):
+        obs = doc['observations'][o.index]
+        flags = [f for f in obs.get('flags', []) if f != 'outlier']
+        if not inlier[n]:
+            flags.append('outlier')
+        if flags:
+            obs['flags'] = flags
+        else:
+            obs.pop('flags', None)
+        obs['used'] = bool(inlier[n])
+
+    # Refined cameras.
+    for key in refined:
+        cam = final_cameras[key]
+        sd = intrinsics_report[key]['sigma']
+        cam_errors = [e for o, e in zip(active, errors) if o.camera == key]
+        entry = cam.to_json(key, 'self', rmsPx=_stats(cam_errors)['rmsPx'],
+                            stddev={'fx': sd['fx'], 'fy': sd['fy'], 'cx': sd['cx'], 'cy': sd['cy'],
+                                    'distortion': [sd['k1'], sd['k2'], sd['p1'], sd['p2'], 0]})
+        for extra in ('device', 'lensId', 'notes'):
+            if extra in cameras_json[key]:
+                entry[extra] = cameras_json[key][extra]
+        doc['cameras'] = [entry if c['id'] == key else c for c in doc['cameras']]
+
+    distances = {}
+    for c, comp in enumerate(comps):
+        for key in comp.markers:
+            if key == comp_anchor[c]:
+                continue
+            t = wfm[key].t
+            d = float(np.linalg.norm(t))
+            sig = pose_sigma.get(('marker', key))
+            sd = float(math.sqrt(max(t @ sig[2] @ t / max(d * d, 1e-12), 0))) if sig is not None and d > 0 else None
+            distances[key] = {'componentId': c, 'distanceMm': _clean(d, 6), **({'sigmaMm': _clean(sd, 6)} if sd is not None else {})}
+    weights = [(v['scaleFactor'], v['sigma']) for k, v in scale.items() if v.get('scaleFactor') is not None and not v.get('flagged') and v['sigma'] > 0]
+    consistency = None
+    if weights:
+        lam = np.array([w[0] for w in weights])
+        w = 1 / np.array([w[1] for w in weights]) ** 2
+        mean = float((lam * w).sum() / w.sum())
+        consistency = {'weightedMean': _clean(mean, 9), 'sigma': _clean(float(1 / math.sqrt(w.sum())), 9),
+                       'chi2': _clean(float(((lam - mean) ** 2 * w).sum()), 4), 'markers': len(weights)}
+
+    extension = {
+        'settings': {'defaultSigmaPx': DEFAULT_SIGMA_PX, 'huberK': HUBER_K, 'grossGate': GROSS_GATE, 'outlierAlpha': OUTLIER_ALPHA, 'outlierChi2': _clean(OUTLIER_CHI2, 4),
+                     'scaleTolerance': SCALE_TOLERANCE, 'scaleSigmas': SCALE_SIGMAS, 'maxRounds': MAX_ROUNDS,
+                     'intrinsicsLimits': {'fRel': INTRINSICS_F_REL, 'cPx': INTRINSICS_C_PX, 'revertFRel': INTRINSICS_REVERT_F_REL,
+                                          'revertCRel': INTRINSICS_REVERT_C_REL, 'minImages': MIN_INTRINSICS_IMAGES}},
+        'worldFrame': 'Each component’s world frame is its anchor marker’s frame: the scale is metric (from the marker sizes), '
+                      'the origin and orientation are arbitrary.',
+        'observations': {'candidates': len(candidates), 'inliers': int(inlier.sum()), 'outliers': int((~inlier).sum()),
+                         'excluded': dict(excluded)},
+        'rounds': rounds,
+        'varianceFactor': _clean(s2, 6), 'covarianceFactor': _clean(cov_factor, 6), 'sigmaScale': _clean(sigma, 6), 'dof': int(dof),
+        'residuals': {'overall': overall,
+                      'images': {k: _stats(v) for k, v in sorted(by_image.items())},
+                      'markers': {k: _stats(v) for k, v in sorted(by_marker.items(), key=lambda kv: int(kv[0].split(':')[1]))},
+                      'components': {str(k): _stats(v) for k, v in sorted(by_comp.items())},
+                      'observations': obs_records},
+        'outliers': [{'imageId': o.image, 'markerId': int(o.marker.split(':')[1]),
+                      'chi2': _clean(float(q_all[n]), 4) if np.isfinite(q_all[n]) else None,
+                      'reason': 'duplicate-id' if int(n) in run.excluded else 'chi2'}
+                     for n, o in zip(np.flatnonzero(~inlier), outliers)],
+        'scale': {k: {kk: (_clean(vv, 9) if isinstance(vv, float) else vv) for kk, vv in v.items()} for k, v in sorted(scale.items())},
+        'anchorDistances': distances,
+        'duplicates': duplicates,
+        'errorBudget': {
+            'poses': 'sigma = √(diag((JᵀJ)⁻¹)·max(s², 1)), s² the variance factor Σr²/(m − n): the corner noise as the residuals '
+                     'show it (never below the stated cornerSigmaPx), propagated, with the corners’ errors taken as independent. '
+                     'A detector’s error that is shared by a tag’s corners (its edges all shifted in or out) is absorbed by the '
+                     'pose and is not in sigma. '
+                     + ('The intrinsics were refined, so their uncertainty is included.' if refined else
+                        'The intrinsics are held fixed: their own uncertainty (cameras[].stddev) is NOT in sigma.'),
+            'markerSizes': 'The scale is the marker sizes’ (measuredSizeMm, else sizeMm): a print error of x % is a scale error of x %, '
+                           'not in sigma. The scale factors check the sizes against each other, not against a ruler.',
+            'sizeConsistency': consistency,
+            'intrinsics': {k: {'source': 'self' if k in refined else cameras_json[k]['source'],
+                               'refined': k in refined, **({'sigma': intrinsics_report[k]['sigma']} if k in intrinsics_report else {})}
+                           for k in sorted(camera_images)},
+        },
+    }
+    doc.setdefault('extensions', {})[EXTENSION] = _drop_none(extension)
+    return {'components': len(comps), 'images': len(solved_images), 'markers': len(comp_of_marker), 'inliers': int(inlier.sum()),
+            'outliers': int((~inlier).sum()), 'rmsPx': overall.get('rmsPx'), 'p95Px': overall.get('p95Px'), 'sigmaScale': sigma,
+            'issues': issues, 'refined': refined}
+
+
+@dataclass
+class _Run:
+    problem: Problem
+    J: object
+    lu: object
+    inlier: np.ndarray
+    comps: list
+    comp_anchor: dict
+    free_scale: list
+    variance_factor: float
+    s2: float
+    cov_factor: float
+    dof: int
+    rounds: list
+    iterations: int
+    converged: bool
+    twins: dict
+    excluded: set
+
+
+def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
+    """The rounds (stage 2) and the final polish (stage 3), with the intrinsics of `refine` free throughout."""
+    cams = dict(cameras)
+    initialiser = Initialiser(candidates, ippes, cams, sizes)
+    inlier = np.ones(len(candidates), dtype=bool)
+    wfc: dict[str, Pose] = {}
+    wfm: dict[str, Pose] = {}
+    anchors_prev: set[str] = set()
+    variance_factor = 1.0
+    free_scale: list[str] = []  # markers whose size the views contradict: solved with a free scale, flagged
+    scales: dict[str, float] = {}
+    twins: dict[str, dict] = {}  # markers whose id two physical markers share
+    excluded: set[int] = set()  # the twins' observations, kept out
+    restarts = 0
+    rounds = []
+    iterations = 0
+    converged = True
+    round_ = 0
+    while round_ < MAX_ROUNDS + restarts:
+        round_ += 1
+        active = [candidates[n] for n in np.flatnonzero(inlier)]
+        active_index = np.flatnonzero(inlier)
+        comps = components(active)
+        anchors, init_records = [], []
+        new_wfc, new_wfm = {}, {}
+        initialiser.cameras = cams
+        initialiser.scales = dict(scales)
+        for comp in comps:
+            if anchor_key in comp.markers:
+                anchor = anchor_key
+            else:
+                kept = [m for m in comp.markers if m in anchors_prev]
+                anchor = kept[0] if len(kept) == 1 else default_anchor(comp, active, avoid=set(twins))
+            anchors.append(anchor)
+            start = (wfc, wfm) if wfc and anchor in anchors_prev else None
+            ci, cm, record = initialiser.run(Component(comp.images, comp.markers, [int(active_index[n]) for n in comp.observations]),
+                                             anchor, start)
+            new_wfc.update(ci)
+            new_wfm.update(cm)
+            init_records.append(record)
+        # Gross errors (an observation of another physical marker, a wrong id) at the initial poses sit this adjustment out:
+        # Huber bounds their pull but does not remove it, and against a marker's few good views a few gross ones can drag
+        # it. The χ² test after the adjustment decides, as for every observation, whether they come back.
+        gate = Problem(active, cams, sizes, new_wfc, new_wfm, [], [], scales=scales).whitened()
+        scale0 = max(1.4826 * float(np.median(np.abs(gate))), 1e-12)
+        rms0 = np.sqrt((gate ** 2).mean(axis=(1, 2)))
+        gross = rms0 > GROSS_GATE * scale0
+        if gross.all():
+            gross[:] = False
+        fit = [o for o, g in zip(active, gross) if not g]
+        problem = Problem(fit, cams, sizes, new_wfc, new_wfm, list(new_wfc), [m for m in new_wfm if m not in anchors], refine,
+                          scale_markers=[m for m in free_scale if m in new_wfm], scales=scales)
+        result = problem.optimize(loss='huber', f_scale=HUBER_K * math.sqrt(variance_factor), max_nfev=200)
+        # Nodes that only gross observations saw keep their initial poses (the χ² test then rejects those observations).
+        problem.world_from_camera = {**new_wfc, **problem.world_from_camera}
+        problem.world_from_marker = {**new_wfm, **problem.world_from_marker}
+        scales.update(problem.scales)
+        cams = dict(problem.cameras)
+        if result is not None:
+            iterations += result.nfev
+            converged &= result.converged
+        wfc, wfm = problem.world_from_camera, problem.world_from_marker
+        r = problem.whitened()
+        variance_factor = max((1.4826 * float(np.median(np.abs(r)))) ** 2, 1e-12)
+        q = _chi2_all(candidates, cams, sizes, wfc, wfm, comps, scales)
+        new_inlier = q <= OUTLIER_CHI2 * variance_factor
+        new_inlier[list(excluded)] = False
+        # A marker with rejected observations in two or more images may be two physical markers with one id.
+        comp_of = {}
+        for c, comp in enumerate(comps):
+            comp_of.update({('i', i): c for i in comp.images})
+            comp_of.update({('m', m): c for m in comp.markers})
+        found_twins = []
+        for key in sorted({o.marker for o in candidates}):
+            by_comp = defaultdict(list)  # a marker that lost every observation is in no component: group by its images'
+            for n, o in enumerate(candidates):
+                if o.marker == key and o.image in wfc and n not in excluded:
+                    by_comp[comp_of.get(('i', o.image))].append(n)
+            for c, mine in by_comp.items():
+                if c is None or len({candidates[n].image for n in mine if not new_inlier[n]}) < 2:
+                    continue
+                in_comp = comp_of.get(('m', key)) == c
+                twin = _twin_test(key, mine, candidates, ippes, wfc, wfm[key] if in_comp else None, sizes[key],
+                                  in_comp and key in anchors)
+                if twin is not None and not twin['observations'] <= excluded:
+                    if key in twins:
+                        twins[key]['observations'] |= twin['observations']
+                        twins[key]['twins'] += twin['twins']
+                    else:
+                        twins[key] = twin
+                    excluded |= twin['observations']
+                    found_twins.append(key)
+                    break
+        # A marker that loses most of its observations may be mis-sized rather than wrongly seen: if a free scale explains
+        # them, it stays in the solve with that scale (so its size no longer sets the metric scale) and is flagged.
+        sized = []
+        for key in sorted({o.marker for o in candidates}):
+            if key in free_scale or key in twins or key not in wfm:
+                continue
+            mine = [n for n, o in enumerate(candidates) if o.marker == key and o.image in wfc]
+            if len({candidates[n].image for n in mine}) < 2 or np.mean(~new_inlier[mine]) < 0.5:
+                continue
+            test = _size_test(key, [candidates[n] for n in mine], cams, sizes, wfc, wfm, key in anchors, variance_factor)
+            if test is not None:
+                sized.append(key)
+                free_scale.append(key)
+                scales[key] = test['scale']
+                if key not in anchors:
+                    wfm[key] = test['pose']
+        restart = bool((found_twins or sized) and restarts < MAX_RESTARTS)
+        rounds.append({'round': round_, 'components': len(comps), 'inliers': int(inlier.sum()),
+                       'grossGated': int(gross.sum()), 'robustScale': _clean(math.sqrt(variance_factor), 6), 'nfev': result.nfev if result is not None else 0,
+                       'irlsSteps': result.steps if result is not None else 0, 'freeScale': sized, 'refined': list(refine),
+                       'duplicateIds': found_twins, 'restart': restart,
+                       'init': init_records})
+        anchors_prev = set(anchors)
+        if restart:
+            # Poses built through a twin or a wrong size may have dragged other observations out: start again from every
+            # observation not excluded, initialised afresh, with what was learnt (the twins left out, the free scales).
+            restarts += 1
+            inlier = np.ones(len(candidates), dtype=bool)
+            inlier[list(excluded)] = False
+            wfc, wfm, anchors_prev = {}, {}, set()
+            continue
+        if np.array_equal(new_inlier, inlier):
+            break
+        if not new_inlier.any():
+            raise SolveError('Every observation was rejected as an outlier: the observations do not fit one scene.')
+        inlier = new_inlier
+    else:
+        converged = False
+
+    active = [candidates[n] for n in np.flatnonzero(inlier)]
+    comps = components(active)
+    comp_anchor = {}
+    for c, comp in enumerate(comps):
+        found = [m for m in comp.markers if m in anchors_prev]
+        comp_anchor[c] = found[0] if found else default_anchor(comp, active, avoid=set(twins))
+    anchors = set(comp_anchor.values())
+    problem = Problem(active, cams, sizes, wfc, wfm, list(wfc), [m for m in wfm if m not in anchors], refine,
+                      scale_markers=[m for m in free_scale if m in wfm], scales=scales)
+    result = problem.optimize(loss='linear', max_nfev=200)
+    if result is not None:
+        iterations += result.nfev
+        converged &= result.converged
+    r = problem.whitened()
+    dof = r.size - problem.n_params
+    s2 = float((r ** 2).sum() / dof) if dof > 0 else 1.0
+    # The covariance's scale. Residuals show only the part of the corner error the model cannot absorb: a uniform bias of
+    # a tag's edges is absorbed by its depth. So a variance factor under 1 is not taken as evidence that the corners are
+    # better than their stated σ; one over 1 (σ optimistic, or a misfit) inflates every σ.
+    cov_factor = max(s2, 1.0)
+    J, lu = problem.normal_factor()
+    return _Run(problem, J, lu, inlier, comps, comp_anchor, free_scale, variance_factor, s2, cov_factor, int(dof), rounds,
+                iterations, converged, twins, excluded)
+
+
+def _drop_none(value):
+    if isinstance(value, dict):
+        return {k: _drop_none(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_drop_none(v) for v in value]
+    return value
+
+
+def _chi2_all(candidates, cameras, sizes, wfc, wfm, comps, scales=None) -> np.ndarray:
+    """Each candidate's χ² (Σ of its 8 squared whitened residuals) at the poses; ∞ when its image or marker has no pose, or
+    they are in different components (nothing relates their frames)."""
+    comp_of = {}
+    for c, comp in enumerate(comps):
+        for i in comp.images:
+            comp_of[('i', i)] = c
+        for m in comp.markers:
+            comp_of[('m', m)] = c
+    q = np.full(len(candidates), np.inf)
+    ok = [n for n, o in enumerate(candidates) if o.image in wfc and o.marker in wfm
+          and comp_of.get(('i', o.image)) is not None and comp_of.get(('i', o.image)) == comp_of.get(('m', o.marker))]
+    if ok:
+        sub = [candidates[n] for n in ok]
+        problem = Problem(sub, cameras, sizes, wfc, wfm, [], [], scales=scales)
+        r = problem.whitened()
+        q[ok] = (r ** 2).sum(axis=(1, 2))
+    return q
+
+
+def _size_test(key, mine, cameras, sizes, wfc, wfm, is_anchor, variance_factor) -> dict | None:
+    """Whether a free scale explains a marker's rejected observations: its pose (unless it is the anchor) and λ fitted to all
+    of them with the cameras held. Yes when most then pass the χ² test and λ is off by more than the scale tolerance and 3σ."""
+    problem = Problem(mine, cameras, sizes, wfc, wfm, [], [] if is_anchor else [key], scale_markers=[key])
+    problem.optimize(loss='huber', f_scale=HUBER_K * math.sqrt(variance_factor), max_nfev=60)
+    q = (problem.whitened() ** 2).sum(axis=(1, 2))
+    lam = problem.scales[key]
+    J, lu = problem.normal_factor()
+    if lu is None:
+        return None
+    (_, col, _), = problem.blocks('scale')
+    sigma = math.sqrt(max(float(lu.solve(np.eye(problem.n_params)[:, col])[col]) * variance_factor, 0.0))
+    if np.mean(q <= OUTLIER_CHI2 * variance_factor) < 0.5:
+        return None
+    if abs(lam - 1) <= SCALE_TOLERANCE or abs(lam - 1) <= SCALE_SIGMAS * sigma:
+        return None
+    return {'scale': float(lam), 'sigma': sigma, 'pose': problem.world_from_marker[key]}
+
+
+def _scale_factors(problem: Problem, J, lu, r, s2, active, cameras, sizes, anchors, refine, free_scale=(), scale_sigma=None) -> dict:
+    """Per marker, the free scale λ the views suggest (the size they imply over the size used), with every pose (and the
+    refined intrinsics) free with it: one Gauss–Newton step from the solution (where Jᵀr = 0),
+        δλ = −jᵀr / (jᵀj − (Jᵀj)ᵀ(JᵀJ)⁻¹(Jᵀj)),  σ_λ² = s² / (the same denominator),
+    then, when |δλ| > 0.2 %, a full re-solve with λ free for that marker."""
+    out = {}
+    if lu is None:
+        return out
+    dl = problem.scale_derivatives()  # (n, 4, 2)
+    markers = sorted({o.marker for o in active}, key=lambda k: int(k.split(':')[1]))
+    rows = np.arange(len(active))
+    for key in markers:
+        mask = np.array([o.marker == key for o in active])
+        if key in free_scale:
+            out[key] = {'scaleFactor': float(problem.scales[key]), 'sigma': float((scale_sigma or {}).get(key, 0.0)), 'method': 'free-scale',
+                        'flagged': True, 'images': int(len({active[n].image for n in rows[mask]}))}
+            continue
+        j = np.zeros_like(r)
+        j[mask] = dl[mask]
+        j = j.ravel()
+        b = J.T @ j
+        denominator = float(j @ j - b @ lu.solve(b))
+        if not np.isfinite(denominator) or denominator <= 1e-9 * max(float(j @ j), 1e-300):
+            out[key] = {'scaleFactor': None, 'note': 'undetermined: the views do not separate this marker’s size from its distance'}
+            continue
+        delta = -float(j @ r.ravel()) / denominator
+        sigma = math.sqrt(s2 / denominator)
+        lam, method = 1 + delta, 'gauss-newton'
+        if abs(delta) > 0.002:
+            sub = Problem(active, cameras, sizes, problem.world_from_camera, problem.world_from_marker, list(problem.world_from_camera),
+                          [m for m in problem.world_from_marker if m not in anchors], refine, scale_markers=[*free_scale, key],
+                          scales={**problem.scales, key: lam})
+            sub.optimize(loss='linear', max_nfev=100)
+            lam, method = sub.scales[key], 'refit'
+        flagged = abs(lam - 1) > SCALE_TOLERANCE and abs(lam - 1) > SCALE_SIGMAS * sigma
+        out[key] = {'scaleFactor': float(lam), 'sigma': float(sigma), 'method': method, 'flagged': bool(flagged),
+                    'images': int(len({active[n].image for n in rows[mask]}))}
+    return out
+
+
+#: Two single-view poses of a marker are one cluster when within this fraction of its size and this angle of each other.
+CLUSTER_SIZE_REL = 0.2
+CLUSTER_DEG = 10.0
+
+
+def _twin_test(key, mine, candidates, ippes, wfc, current: Pose, size: float, is_anchor: bool) -> dict | None:
+    """Whether a marker's observations show two physical markers with one id. Every observation, mapped through its image's
+    solved pose, proposes the marker's pose (both IPPE branches); proposals are clustered greedily (each cluster the largest
+    set of observations with a proposal within CLUSTER_SIZE_REL × size and CLUSTER_DEG of one proposal), clusters seen from
+    fewer than two images are dropped. Two clusters further apart than DUPLICATE_APART × size or DUPLICATE_TURN_DEG are two
+    markers: the main one (the largest; for the anchor, the one at the identity) keeps the id."""
+    props = [(n, wfc[candidates[n].image] @ p) for n in mine for p in ippes[n].poses]
+    remaining = set(mine)
+    clusters = []
+    while remaining:
+        best = None
+        for n, P in props:
+            if n not in remaining:
+                continue
+            support = {m for m, Q in props if m in remaining and np.linalg.norm(Q.t - P.t) <= CLUSTER_SIZE_REL * size
+                       and math.degrees(_rotation_angle(Q.R @ P.R.T)) <= CLUSTER_DEG}
+            if best is None or len(support) > len(best[0]):
+                best = (support, P)
+        if best is None or len({candidates[n].image for n in best[0]}) < 2:
+            break
+        clusters.append(best)
+        remaining -= best[0]
+    if len(clusters) < 2:
+        return None
+    if is_anchor:
+        main = min(range(len(clusters)), key=lambda c: np.linalg.norm(clusters[c][1].t - current.t))
+    else:
+        main = 0
+    main_pose = clusters[main][1]
+    twins = []
+    for c, (members, P) in enumerate(clusters):
+        if c == main:
+            continue
+        apart = float(np.linalg.norm(P.t - main_pose.t))
+        turned = math.degrees(_rotation_angle(P.R @ main_pose.R.T))
+        if apart > DUPLICATE_APART * size or turned > DUPLICATE_TURN_DEG:
+            twins.append((members, P, apart, turned))
+    if not twins:
+        return None
+    excluded = set().union(*(t[0] for t in twins))
+    return {'marker': key, 'mainPose': main_pose, 'observations': excluded,
+            'twins': [{'images': sorted({candidates[n].image for n in members}), 'observations': len(members),
+                       'apartMm': _clean(apart, 3), 'turnedDeg': _clean(turned, 3), 'pose': P.to_json(9)}
+                      for members, P, apart, turned in twins]}

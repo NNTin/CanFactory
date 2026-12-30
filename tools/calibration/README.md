@@ -4,7 +4,8 @@ The calibration tools of #181: small Python CLI commands that agents run locally
 **calibration session** document of [docs/calibration.md](../../docs/calibration.md), and CanFactory itself never sees the
 photos. The scaffold (#186) is the CLI, the shared library of conventions, the session validator and `cfcal synth`, a
 generator of synthetic scenes with known ground truth that every later tool is tested against. `cfcal detect` (#187) turns
-photos into observations; `cfcal intrinsics` (#188) calibrates the camera; #189 solve, … follow.
+photos into observations; `cfcal intrinsics` (#188) calibrates the camera; `cfcal solve` (#189) finds the camera and marker
+poses at metric scale; … follow.
 
 Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, outside the web, api and worker dependencies.
 
@@ -17,6 +18,7 @@ Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, out
 - [Tests and CI](#tests-and-ci)
 - [cfcal detect](#cfcal-detect)
 - [cfcal intrinsics](#cfcal-intrinsics)
+- [cfcal solve](#cfcal-solve)
 - [Notes](#notes)
 
 ## Setup
@@ -50,6 +52,7 @@ job (AGENTS.md). `CFCAL_THREADS=1` lowers it; nothing raises it. On the NUC, sta
 | `cfcal detect IMAGE… --inventory FILE -o FILE` | Detect tag36h11 markers in photos and write a session of observations ([below](#cfcal-detect)). |
 | `cfcal intrinsics board IMAGE… --layout FILE -o FILE` | Calibrate the camera from photos of a printed marker sheet ([below](#cfcal-intrinsics)). |
 | `cfcal intrinsics save\|list\|apply`, `estimate` | Camera profiles, and the EXIF fallback without one ([below](#profiles)). |
+| `cfcal solve FILE -o FILE` | Camera and marker poses, metric, with σ, outliers and diagnostics ([below](#cfcal-solve)). |
 | `cfcal synth-board --layout FILE --seed N --out DIR` | Synthetic photos of a marker sheet with known K and distortion ([below](#synthetic-board-views)). |
 
 Later issues add their commands as modules in `cfcal/commands/`, each with `NAME`, `HELP`, `configure(parser)` and
@@ -181,6 +184,24 @@ list, are replaced; unknown keys are errors), and the flags override both. The k
 | `ring` (default) | 8 plane markers of 40–60 mm round a textured box, 8 cameras, lens distortion, no degradation. |
 | `mixed` | Plane, box and scattered markers of 30–70 mm round a cylinder, 10 cameras, mild noise. |
 | `degraded` | Small (18 mm) and steeply tilted (≤ 75°) tags, noise σ 6, 7 px blur on half the images, 30 % of tags partly covered, and a disconnected group of 2 images. |
+| `metric` | For the solve (#189): 8 plane markers of 100 mm round a box, 24 cameras 0.4–1.0 m out and 0.3–0.75 m up, a 4032 × 3024 phone camera with distortion; observations only, σ 0.25 px. |
+| `metric-mixed` | The same camera, markers of 50/100/150 mm on the plane, on boxes and scattered, 30 cameras. |
+| `ippe-trap` | 20–25 mm tags seen near frontally from 0.65–0.85 m (1280 × 960): the flipped-IPPE ambiguity. |
+| `large` | 60 images and 20 markers (50–100 mm, plane, box, scattered): the solve's runtime scene. |
+
+**Optional keys**, absent from the first three presets (their output is unchanged):
+
+- `observations`:
+  - `render: false` writes no images, only the observations. Visibility is ray-cast through the same surfaces on a 6 × 6
+    grid per black square, so a phone-resolution scene of 60 images takes seconds.
+  - `cornerNoisePx` adds Gaussian corner noise and sets `cornerSigmaPx`.
+  - `outliers: {fraction, shiftPx: [min, max]}` shifts one corner of that fraction of observations.
+  - `maxDistanceMm` hides markers farther than that from the camera.
+
+  Each observation's extension records its `outlierShiftPx`.
+- `misprinted: [{marker, printedMm}]`: that marker is printed at another size than the inventory's `sizeMm`, for the
+  solve's scale test.
+- `cameras.radiusMm` and `heightMm` take a `[min, max]` range.
 
 Flags: `--images`, `--width`, `--height`, `--focal`, `--noise`, `--blur`, `--occlusion`, `--disconnected`, `--supersample`.
 The default 640 × 480 at supersample 6 takes a few CPU-seconds per image and about 1 GB of memory; a scene is refused above 24
@@ -210,13 +231,14 @@ PYTHONPATH=tools/calibration .data/calibration-tools/bin/python -m cfcal synth -
 .data/calibration-tools/bin/python -m pytest tools/calibration
 ```
 
-The suite (a couple of minutes on two threads) covers the quaternion and transform round-trips, the camera model against
+The suite (about four minutes on two threads) covers the quaternion and transform round-trips, the camera model against
 OpenCV, the COLMAP exchange against a hand-computed case, the validator against the TypeScript tests' cases, `synth`'s byte
 for byte reproducibility, the ground truth's validity and its corner accuracy, the corner order of both detectors, OpenCV's
 codebook against the AprilTag library, the degradations, the meshes and the fixtures; `cfcal detect` (`tests/test_detect.py`):
 corner order, detection rate, accuracy, false ids, flags, σ, duplicates, the cross-check, the detector's isolation, EXIF; and
 `cfcal intrinsics` (`tests/test_intrinsics.py`): the board, the recovery of K and distortion and the honesty of σ, coverage
-warnings, outliers, profiles and every kind of mismatch, the EXIF fallback. Test data that is not a synth scene (the board
+warnings, outliers, profiles and every kind of mismatch, the EXIF fallback; and `cfcal solve` (`tests/test_solve.py`):
+the done-when thresholds of #189 ([below](#measured-synthetic-186)). Test data that is not a synth scene (the board
 layout, a synthetic profile) is in `tests/data/`.
 
 The **Calibration tools** workflow (`.github/workflows/calibration-tools.yml`) runs it on every pull request that touches
@@ -431,6 +453,138 @@ the exact `opencv` model with a phone-like distortion (`cfcal/synth/board.py`). 
 `truth.json` (the true camera, exact corner projections and each view's `cameraFromSheet`). The test board is
 `tests/data/board/a4-36mm-layout.json`, tags 0–8 at 36 mm on A4, exactly as `markerSheets` writes it (a contracts test checks
 that).
+
+## cfcal solve
+
+```sh
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal solve session.json -o session.json \
+  [--anchor ID] [--ground-anchor] [--refine-intrinsics]
+```
+
+It reads a session with observations (`cfcal detect`) and cameras (`cfcal intrinsics`). It estimates every image's camera
+pose and every marker's pose, at metric scale, from those observations alone, and writes them to `solution` with a 1σ for
+each pose. It also writes the diagnostics that say how far to trust them. Marker positions are never assumed and never an
+input. The code is in `cfcal/solve/`; the agents' guide is the skill `.claude/skills/marker-reconstruction/SKILL.md`.
+
+**The world frame is the anchor marker's frame.** The scale is real: it comes from the markers' sizes (`measuredSizeMm` when
+the inventory has it, else `sizeMm`). The origin and the orientation are arbitrary. They are where the anchor marker happens
+to lie, and nothing else (docs/calibration.md, "World frame, gauge and ground"). By default the anchor of each component is
+its most-observed marker; `--anchor ID` names one. `--ground-anchor` records the user's statement that the anchor lies flat
+on the support, so world +z is up (`gauge.ground: anchor-on-support`). It is an assumption, never one the solve infers.
+Compare two solves of one scene only after aligning them on a common marker.
+
+### Stages
+
+1. **Components.** The images and markers form a bipartite graph, and each connected part is solved on its own, with its
+   own anchor and its own gauge. Components are reported (`disconnected-components`) and **never merged**: nothing relates
+   their frames.
+2. **Initialisation.** Each observation gets both planar poses from IPPE_SQUARE (on undistorted corners). Starting at the
+   anchor, a spanning tree places one node at a time, the most-constrained first. Every proposal from either IPPE branch of
+   every link to a placed node is scored by its truncated reprojection error on all the links to placed nodes. That
+   consensus resolves the **flipped-IPPE ambiguity** of small, near-frontal tags, where the lower-error branch on its own is
+   often the wrong one. Re-scoring passes (ICM) then re-place nodes whose other branch fits better.
+3. **Bundle adjustment.** `scipy.optimize.least_squares` (trf, an LSMR trust region, an analytic sparse Jacobian checked
+   against finite differences in the tests). The parameters are the camera rotations and centres and the marker rotations
+   and translations, as left perturbations on SO(3), plus optionally the intrinsics (`fx fy cx cy k1 k2 p1 p2`; k3 held).
+   The anchor is fixed. Residuals are whitened by each observation's `cornerSigmaPx` (0.5 px if absent). The loss is
+   **Huber** on each corner's whitened error, with scale `2 × √(variance factor)` (written as `solver.lossScalePx`). It is
+   solved by iteratively reweighted linear steps: scipy's own `loss='huber'` converged far more slowly on these problems
+   (over 3000 evaluations against about 70).
+4. **Outliers.** Each observation's χ² (8 whitened coordinates over the variance factor) is tested against χ²₈ at
+   α = 10⁻³. Those over it are outliers in the next round, and those back under it are admitted again. Rounds repeat until the
+   set stops changing (at most 8). Observations whose error at the initial poses is gross (over 20 × the robust scale) sit
+   out the first adjustment so that Huber is not dragged.
+5. **Duplicates and sizes.** Then two tests run on the inliers:
+   - **Duplicate physical ids.** One id on two printed markers shows up as two clusters of single-view poses, more than one
+     marker size or 15° apart. The larger cluster keeps the id; the other's observations are rejected
+     (`reason: duplicate-id`), and the issue is an **error**.
+   - **Contradicted sizes.** A marker whose observations disagree with its stated size gets a free scale λ.
+   Either finding makes the solve restart cold (at most 3 times).
+6. **Polish and covariance.** A final linear least-squares step on the inliers gives the covariance
+   `(JᵀJ)⁻¹ · max(s², 1)`, where `s² = Σr² / (m − n)` is the variance factor (its diagonal blocks, through a sparse LU). Each pose's 1σ
+   is `rotationRad` (δ about the world axes, R = exp([δ]×)·R̂) and `translationMm`.
+
+**Intrinsics.** Without `--refine-intrinsics`, the cameras are held as given. An `exif-estimate` camera then gets the issue
+`intrinsics-estimated`. With the flag, a camera seen in at least 5 images is refined, and the refinement is undone (the
+solve re-runs with the camera held, `intrinsics-unconstrained`) if the views do not determine it: σf over 2 % of f, σc over
+1 % of the image size, or a singular block. If it stays but misses #188's bar for a calibration (σf ≤ 0.5 %, σc ≤ 2 px), it
+is kept with `intrinsics-weakly-constrained`. A refined camera becomes `source: "self"` with its `stddev` and `rmsPx`.
+
+### What it writes
+
+- `solution`:
+  - `solver`: `loss: huber`, `lossScalePx`, `refinedIntrinsics`, `iterations`, `converged`;
+  - `gauge`, `components` (each with its `anchor`);
+  - `cameraPoses` and `markerPoses`, with `sigma`, `componentId` and, for a free-scale marker, `scaleFactor`. The anchor is
+    exactly the identity;
+  - `residuals` (RMS, p95, max, count of the inlier corners, in px);
+  - `issues`.
+- `observations`: an outlier gets `used: false` and the flag `outlier`. A later solve tries it again.
+- `extensions["cfcal.solve"]`:
+  - `settings` and `worldFrame` (the text above);
+  - the inlier counts, the rounds, `varianceFactor`, `covarianceFactor`, `sigmaScale` (= √s²: residuals ÷ stated σ) and `dof`;
+  - `residuals`: RMS, median, p95 and max per observation, image, marker and component, and overall;
+  - `outliers` (each with `reason`: `chi2` or `duplicate-id`);
+  - `scale`: every marker's scale factor and its σ, with `flagged`;
+  - `anchorDistances`: each marker's distance from its anchor, with σ;
+  - `duplicates`;
+  - `errorBudget` ([below](#the-error-budget)).
+
+### Issues
+
+| Code | Severity | Meaning, and what to do |
+| --- | --- | --- |
+| `disconnected-components` | warning | More than one component, each in its own frame. Shoot images that see markers of both. |
+| `component-single-image` | warning | A component of one image: its marker poses rest on one view. |
+| `image-unconstrained`, `image-not-connected` | warning | An image sees no usable marker, or is not linked to the rest. |
+| `marker-unconstrained`, `marker-single-view` | warning | A marker with no inlier, or seen in one image only (its σ shows how weak that is). |
+| `marker-not-observed`, `image-single-marker` | info | An inventory marker no image sees; an image that links only one marker. |
+| `marker-scale` | warning | The marker's printed size differs from the inventory: `scaleFactor` (e.g. 0.97 for 97 mm printed as 100). Measure it and set `measuredSizeMm`. |
+| `duplicate-marker-id` | error | Two printed markers share an id. Remove one and re-shoot or re-detect. |
+| `outliers-rejected` | info | The number of observations rejected by χ². |
+| `intrinsics-*` | warning | See [Intrinsics](#stages). |
+| `not-converged`, `residuals-above-sigma` | warning | The adjustment hit its limit; the residuals are over 2 × the stated σ (the model or σ is wrong). |
+| `covariance-singular` | warning | Some σ could not be computed: the geometry leaves a direction free. |
+| `ground-assumed-for-every-anchor` | info | `--ground-anchor` with several components: the assumption applies to each anchor. |
+
+A named `--anchor` that is not in the session, or a session with no usable observations, exits 2.
+
+### The error budget
+
+`errorBudget` keeps the metric error terms apart rather than folding them into one number:
+
+- **Poses:** the σ above. It covers the corner noise propagated through the geometry. It does **not** cover systematic
+  errors: wrong intrinsics held fixed, or a detector's corner bias.
+- **Marker sizes:** a relative size error of the inventory scales the reconstruction by the same amount. The
+  `measuredSizeMm` you enter is the limit.
+- **Size consistency:** each marker's free scale factor, flagged when it is more than 0.5 % from 1 and more than 3σ.
+- **Intrinsics:** whether they were held, self-calibrated or weakly constrained.
+
+The σ never shrinks below the stated corner σ (the covariance factor is max(s², 1)). That matters with a real detector. On
+the rendered `ring-seed-1` fixture through `cfcal detect`, the poses are within 0.23 mm and 0.03°, but the true errors run up
+to 7–10 σ. The corners carry a per-tag bias that is uniform along each edge, and depth absorbs it, so the residuals understate
+it. Until #190 measures it on real photos, take the σ of a detected session as a lower bound.
+
+### Measured (synthetic, #186)
+
+`tests/test_solve.py` checks these against the ground truth, after aligning on the solve's anchor (the thresholds are the
+issue's, not tuned):
+
+| Scene | Threshold | Measured |
+| --- | --- | --- |
+| `metric` (100 mm tags, cameras 0.4–1.0 m out and 0.3–0.75 m up, σ 0.25 px), seeds 1–3 | marker < 0.5 mm, < 0.1°; distances < 0.2 % | ≤ 0.155 mm, ≤ 0.035°; ≤ 0.013 % |
+| `metric-mixed` (50/100/150 mm), seeds 1–2 | the same, × max(1, (100 / size) · (z / 1 m)) | ≤ 0.35 × the allowance, ≤ 0.061°; ≤ 0.022 % |
+| 2 × noise and 20 % of observations shifted 1–7 px, seeds 1–3 | converges; errors within 3σ | converged; max \|z\| 2.18 / 2.99 / 2.25; every shift ≥ 3 px rejected |
+| one marker printed at 97 mm, inventory 100 | flagged at ≈ 0.97 | `marker-scale`, 0.96999 ± 0.00013 |
+| a group 6 m away | 2 components and an issue | 2 components, `disconnected-components` |
+| `ippe-trap` (20–25 mm tags, near frontal) | resolved | the naive lower-error branch is wrong for 30–41 % of observations; the solve's markers are within 1.6° and 1.6 mm, max \|z\| 2.1 |
+| `large` (60 images, 20 markers, 890 observations) | runtime and memory recorded | 11.8 s wall, 12.0 s CPU, 143 MiB peak RSS, 2 threads |
+
+Over 10 seeds, the normalised errors (true error ÷ σ) have a standard deviation of 1.04 at the default noise and 1.00 at
+2 × noise with outliers, and 99.1 % and 99.9 % of them are within 3σ. The σ is honest on these scenes. The remaining tests
+cover duplicate ids, unconstrained images and markers, a named anchor with `--ground-anchor`, the residual statistics,
+self-calibration from intrinsics 2 % off (recovered within 3σ), the EXIF fallback, and the CLI end to end (detect, then solve)
+on `ring-seed-1`.
 
 ## Notes
 

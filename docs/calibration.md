@@ -195,7 +195,11 @@ With `s` the edge used (`measuredSizeMm`, else `sizeMm`), the corners are:
   rotation and translation) stay free: the gauge.
 - The gauge is fixed by an **anchor marker** held at the identity. Each component's world frame is its anchor marker's frame
   (`solution.gauge.kind: "anchor-marker"`, `components[].anchor`). Any marker of the component can be the anchor; the solve
-  (#189) records which one it used.
+  (#189) records which one it used (by default the component's most-observed marker; `cfcal solve --anchor ID` names one).
+- So a solved world frame is **the anchor marker's frame: the scale is real, the origin and orientation are arbitrary**.
+  Distances, angles and sizes are metric and meaningful. Coordinates are only meaningful relative to that anchor, and two
+  solves of one scene agree only after aligning them on a common marker. `cfcal solve` writes the same statement to
+  `extensions["cfcal.solve"].worldFrame`.
 - **World +z is up only if the user says so.** If they declare the anchor flat on the support surface (a table, the bench),
   `solution.gauge.ground` is `anchor-on-support`, and world z = 0 is that surface with +z up. Otherwise it is `none`, and world
   +z means nothing physical. It is an assumption the user makes, recorded, never one the solver infers.
