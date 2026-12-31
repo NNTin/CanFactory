@@ -1,100 +1,46 @@
 ---
 name: photo-reconstruction
-description: 3D model reconstruction from a user's photos with `cfcal dense` — COLMAP structure-from-motion on the CPU, aligned to the marker world frame by a Sim3 (or fixed marker poses as the fallback), then an OpenMVS dense mesh in millimetres — and reading the result honestly. Use when a solved calibration session (cfcal solve) needs the object's surface or mesh (Calibration epic #181, issue #190), when asked to reconstruct, mesh or scan an object from photos, or why a dense reconstruction failed or looks wrong.
+description: The whole calibration workflow, from a user's photo folder and marker inventory to a validated, metric STL and a measured part — the index of the per-step skills (detect, intrinsics, solve, dense, mesh-clean and validate, bundle, stl-to-scad) and `cfcal run`, the chain that stops at the first failed gate. Use when handed photos of an object among printed tag36h11 markers (Calibration epic #181), when asked to measure, scan or reconstruct an object from photos, or to say which step comes next and when to stop.
 ---
 
-# 3D model reconstruction (`cfcal dense`)
+# Photo reconstruction: the whole workflow
 
-`cfcal dense` turns the photos of a solved session into the object's mesh, **in the marker world frame, in mm**. COLMAP finds
-the geometry from image features (it does not see the AprilTags); the marker solution supplies the metric frame.
+The procedure is **[docs/calibration-workflow.md](../../../docs/calibration-workflow.md)**. Read it first and follow it: the
+inputs to ask for, the setup (uv venv, `npm ci`, the COLMAP and OpenMVS CPU builds in `~/.local/opt/calibration-engines`; no
+Docker), the decision points and what to report. This skill is its index.
 
-Full reference: `tools/calibration/README.md`, sections "Engines" and "cfcal dense". Before it: the `marker-reconstruction`
-skill (`cfcal solve`). After it: `cfcal mesh-clean` and `cfcal validate` (the `reconstruction-validation` skill, #192)
-judge the result. This step only reports numbers.
-
-## What it needs
-
-- **A solved session**: `cameras`, `images` and `solution.cameraPoses` from `cfcal solve`, and the photo directory.
-- **The engines**: COLMAP 4.2.1 and OpenMVS 2.4.0, CPU builds from conda-forge, in the user-level prefix
-  `~/.local/opt/calibration-engines/env`. They are not Python dependencies and are not in CI. Check them with:
-  ```sh
-  ~/.local/opt/calibration-engines/env/bin/colmap help | head -1   # "COLMAP 4.2.1 … without GPU support"
-  ```
-  If they are missing, install them as README.md "Engines" describes (micromamba from a pinned lockfile; no sudo, no Docker).
-  Never vendor, copy or redistribute them. COLMAP is BSD, OpenMVS is AGPL-3.0, and both run only as external programs.
-  Pinned containers (`--runner docker --colmap-image repo@sha256:… --openmvs-image repo@sha256:…`) are the documented
-  alternative where a container runtime exists. The NUC has none.
-- **Texture**: SfM and MVS match image texture. Plain, shiny or transparent objects fail (see below).
-
-## Run it
+**One command for the chain:** `cfcal run` calls the steps below in order, prints each command, and stops at the first failed
+gate with what failed and what to do next (workflow doc, "One command"). It is not a second implementation: re-run any step
+by hand with the command it printed.
 
 ```sh
-PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal dense solved.json --images photos/ -o work/
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal run PHOTOS --inventory INV -o WORK \
+  (--camera FILE | --profile NAME | --exif-estimate) [--ground-anchor] [--expect x=…] [--name PART --bundle-out DIR]
 ```
 
-It writes `work/session.json` (the input plus `reconstruction`, `extensions["cfcal.dense"]` and a `dense` provenance entry),
-`work/mesh.stl`, and the COLMAP and OpenMVS files with one log per engine step in `work/logs/`.
+## Steps
 
-**It is heavy.** Always start it through `ao-heavy`, one heavy job at a time, in the foreground, never detached. Every engine
-runs on at most two threads. Runtime grows with the number of photos and their resolution. 24 photos at 960 × 720 took
-20 minutes on the NUC (15 of them in DensifyPointCloud) and about 1.5 GB of memory. For phone photos (4032 × 3024),
-downscale:
+Every step reads a schema-valid session and writes one (`cfcal validate FILE` checks any of them). `W` is `cfcal run`'s work
+directory.
 
-| Flag | Effect |
-| --- | --- |
-| `--max-image-size 2000` | COLMAP features on images at most 2000 px wide (the keypoints are scaled back). |
-| `--dense-max-image-size 2000` | The undistorted images that OpenMVS reads. |
-| `--resolution-level N` (default 1) | DensifyPointCloud halves the images N times. 2 is about 4 × faster than 1. |
-| `--no-refine`, `--refine-resolution-level N` | Skip or coarsen RefineMesh. |
-| `--matcher sequential` | Photos in shooting order, many of them (over about 150). |
-| `--fixed-poses` | **Fallback B**: no SfM; the solve's poses are held and the points are triangulated. |
+| # | Step | Command | Inputs | Outputs | Stop conditions | Skill |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | detect | `cfcal detect W/photos/* --inventory INV -o W/detect.json [--camera FILE]` | photos, inventory | observations, images, cameras | exit ≠ 0; no usable observation (run: exit 4) | [apriltag-detection](../apriltag-detection/SKILL.md) |
+| 2 | intrinsics | `cfcal intrinsics apply PROFILE W/detect.json -o W/intrinsics.json`; or `board`; or `--camera`; or the EXIF estimate | W/detect.json | cameras | the profile does not hold (exit 2); an EXIF camera not accepted (run: exit 4) | [camera-calibration](../camera-calibration/SKILL.md) |
+| 3 | solve | `cfcal solve W/detect.json -o W/solve.json [--anchor ID] [--ground-anchor] [--refine-intrinsics]` | observations, cameras | solution: poses, σ, issues | exit ≠ 0; an `error` issue; `disconnected-components` unless `--allow-disconnected` (run: exit 4) | [marker-reconstruction](../marker-reconstruction/SKILL.md) |
+| 4 | dense | `cfcal dense W/solve.json --images W/photos -o W/dense [--fixed-poses]` | solution, photos | reconstruction (alignment, mesh), W/dense/mesh.stl | exit ≠ 0: try fallback B (`--fixed-poses`) once | [dense-reconstruction](../dense-reconstruction/SKILL.md) |
+| 5 | mesh-clean | `cfcal mesh-clean W/dense/session.json -o W/dense/cleaned.json --stl W/dense/object.stl --remove-markers [--remove-support --cap-support]` | reconstruction.mesh | the cleaned STL in reconstruction.mesh | exit ≠ 0 | [reconstruction-validation](../reconstruction-validation/SKILL.md) |
+| 6 | validate | `cfcal validate W/dense/cleaned.json -o W/dense/validated.json --model W/dense/<validateModel> [--expect …]` | all of the above | validation.checks[], the report | exit 1 FAIL, 3 INCOMPLETE: not validated | [reconstruction-validation](../reconstruction-validation/SKILL.md) |
+| 7 | bundle | `cfcal bundle W/dense/validated.json --name PART --out parts/<dir>/references` | a PASS session | PART.stl, .calibration.json, .validation.md | exit ≠ 0 (only a PASS is bundled) | [reconstruction-validation](../reconstruction-validation/SKILL.md) |
+| 8 | SCAD | the `stl-to-scad` skill, "From a reconstruction bundle"; then docs/adding-parts.md, "Measured dimensions" | the bundle | the part's SCAD and measured dimensions | the report is not PASS; verify fails | [stl-to-scad](../stl-to-scad/SKILL.md) |
 
-## Read the output (before believing it)
+## Rules that hold at every step
 
-1. **Alignment (option A).** `reconstruction.alignment`: `method: sim3-camera-centres`, `worldFromModel.scale`, `rmsMm`
-   (inlier camera centres) and `count` (inliers). `extensions["cfcal.dense"].alignment` lists `sharedImages`,
-   `outlierImages`, `thresholdMm` and each image's residual. **Judge it by these measured residuals, not by the solve's σ.**
-   The solve's σ is a lower bound (marker-reconstruction skill). RMS below about 1 mm with nearly every image an inlier is
-   good. Outlier images or an RMS of several mm mean that SfM or the solve has a wrong camera: find it in `residualsMm`.
-2. **The independent scale check.** `extensions["cfcal.dense"].markerCheck` triangulates every marker's four corners in the
-   aligned model, from the observations and the model's own cameras. Its `edgeRelErrorMedian` and `edgeRelErrorMaxAbs`
-   compare the triangulated edges with the printed sizes. Over 0.5 % fails the epic's target, so do not report the mesh as
-   metric. `solutionRmsMm` compares the corners with the solve's markers. These are a preview: `cfcal validate` re-measures
-   them independently. **Until it has passed, say "unvalidated".**
-3. **Registration.** `extensions["cfcal.dense"].sparse`: `registeredImages` out of `images`, `unregistered`, `points` and
-   `meanReprojectionErrorPx` (below about 1 px is healthy). Unregistered photos contribute nothing.
-4. **The mesh.** `reconstruction.mesh` is `mesh.stl`, in the world frame, in mm, with its `bboxMm`. It still contains the
-   table and the markers around the object: cropping and cleanup are #192's job. If the user asked about the object's size,
-   do not quote the raw bbox. Even cropped, a raw bbox reads large by the surface noise: 0.4–0.8 mm on the synthetic test
-   (README.md, "Measured").
-5. **Runtime and provenance.** `reconstruction.pipeline` lists every engine command with the exact conda-forge build and its
-   SHA-256. `extensions["cfcal.dense"].runtime` gives the seconds per step.
+- **Heavy steps run through `ao-heavy`**, one at a time, in the foreground, on two threads. The dense step takes about 20
+  minutes per scene; downscale phone photos (`--max-image-size 2000 --dense-max-image-size 2000`).
+- **σ is a lower bound, never proof.** Pass and fail come from `cfcal validate`'s measured checks only.
+- **Never loosen a tolerance silently**, never edit a session or a hash by hand, never merge components, never assume the
+  anchor lies on the table: ask.
+- **Nothing is validated without a PASS.** Report FAIL and INCOMPLETE as they are (workflow doc, "What to report").
 
-## Failure modes and fixes
-
-| Symptom | Cause | Fix |
-| --- | --- | --- |
-| `COLMAP registered no images`, or few `registeredImages` | Too little texture or overlap | Add texture (matte spray, a patterned cloth under the object), more photos at 10–20° steps, then retry, or use `--fixed-poses`. |
-| `Only N images are both in the SfM model and the marker solution` | SfM and the solve share fewer than 3 images | Photos where markers are visible and the object is textured; or `--fixed-poses`. |
-| `Alignment failed`, outlier images, `rmsMm` of several mm | A camera that is wrong in SfM (repeated texture) or in the solve (a bad marker) | Check that image's solve residuals (`cfcal.solve` residuals). Drop it (`used: false`) and run again. |
-| Marker edges off by > 0.5 % while the alignment RMS is low | Wrong `sizeMm` (printer scaling) or intrinsics | Measure the black squares (`measuredSizeMm`), recalibrate the camera, solve again. |
-| Holes or blobs on shiny, dark or plain surfaces | MVS cannot match them | Matte spray or texture. `--fixed-poses` does not help the dense step. |
-| `not installed in …` | The engines are missing | Install them (README.md, "Engines"). Never fall back to a different engine silently. |
-| Very long runtime | Full-resolution phone photos | `--max-image-size`, `--dense-max-image-size`, `--resolution-level 2`. |
-| `point_triangulator moved a camera` | The engine did not hold the poses (a version change) | Report it. Do not use the output. |
-
-## Then validate (#192)
-
-```sh
-PYTHONPATH=tools/calibration .data/calibration-tools/bin/python -m cfcal mesh-clean work/session.json -o work/cleaned.json \
-  --stl work/object.stl --remove-support --remove-markers --cap-support
-PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal validate work/cleaned.json -o work/validated.json \
-  --model work/<extensions["cfcal.dense"].validateModel>
-```
-
-Always pass `--model`, the path in `extensions["cfcal.dense"].validateModel`. For option A that is the COLMAP model
-**before** the Sim3 (`colmap/sparse-txt/N`), because validate applies `worldFromModel` itself. Giving it the already aligned
-model would apply the Sim3 twice. Then follow the `reconstruction-validation` skill.
-
-Report the alignment RMS and inliers, the marker-edge errors, the registered images and the runtime. Until `cfcal validate`
-has passed, call the mesh unvalidated.
+Rehearse the whole chain on a synthetic scene with a known answer: workflow doc, "Rehearse on a synthetic scene".

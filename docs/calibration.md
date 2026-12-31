@@ -3,7 +3,7 @@
 Calibration (#181) measures real objects with printed AprilTag markers. You print tag36h11 markers of known size, place them
 anywhere around an object and photograph it. Small CLI tools and agent skills (`tools/calibration`, `.claude/skills/`) then
 recover metric camera and marker poses from the photos, reconstruct a mesh and validate its dimensions. CanFactory itself never
-receives or processes the photos.
+receives or processes the photos. The agents' procedure, step by step, is [calibration-workflow.md](calibration-workflow.md).
 
 Every step reads and writes one document, the **calibration session** (`CalibrationSession`,
 `packages/contracts/src/calibration/`). This page defines it and the coordinate conventions behind it,

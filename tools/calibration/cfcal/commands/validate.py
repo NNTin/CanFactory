@@ -120,6 +120,7 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
         limit = f" (tolerance {c['tolerance']:g})" if 'tolerance' in c else ''
         print(f"  {c['id']:<{width}}  {c['status']:<11}  {value}{limit}")
     print(f'{args.out}: verdict {result.verdict.upper()}; report {report}')
+    print(f'  {result.details["dimensions"]["message"]}')
     return {'pass': 0, 'fail': 1}.get(result.verdict, EXIT_INCOMPLETE)
 
 

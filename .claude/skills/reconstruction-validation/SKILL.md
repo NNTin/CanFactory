@@ -9,7 +9,7 @@ Before a reconstructed STL is used, it gets an explicit, machine-readable verdic
 not checked**: a check that could not run is `not_checked`, never `pass`.
 
 Full reference: `tools/calibration/README.md`, sections "cfcal mesh-clean" and "cfcal validate". Before it: the
-`marker-reconstruction` skill (`cfcal solve`) and `photo-reconstruction` (`cfcal dense`, #190, whose
+`marker-reconstruction` skill (`cfcal solve`) and `dense-reconstruction` (`cfcal dense`, #190, whose
 `extensions["cfcal.dense"].validateModel` is the `--model` to pass).
 
 ## Run it
@@ -24,6 +24,8 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 - `mesh-clean` logs every operation in `provenance` and `extensions["cfcal.mesh-clean"]`. It judges nothing; holes over
   `--max-hole-mm` (20 mm of perimeter) stay open and are listed. `--remove-support` and `--cap-support` need the support
   plane: z = 0 only if the solve declared the anchor flat on the support (`--ground-anchor`), else `--support-z`.
+  The support plane goes first, so marker cards flat on the table go with it: `removed 0 faces on 0 marker card(s);
+  N of the N markers lie on the support plane` is then expected (`onSupport` lists them).
 - `validate -o` needs `npm ci` done in the repository (the mesh gate is CanFactory's own, run through Node). Exit codes:
   0 pass, 1 fail, 2 bad arguments, 3 incomplete. Without `-o`, `cfcal validate FILE…` only checks the schema, as before.
 - Give `--model` (the dense model's COLMAP text model: `cameras.txt`, `images.txt`) whenever the reconstruction has an
@@ -39,7 +41,7 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | `marker-edge-length-max` | yes | The worst single edge of the same. Catches one mis-sized or mis-printed marker. | 0.3 mm under 50 mm, else 0.5 % |
 | `holdout-marker-distance` | yes | Each of `--holdout` markers (5) left out of a re-solve (with the original solve's options: anchor, ground, intrinsics refinement), its pose predicted from the other markers' cameras; how far its corners land from the solution. | the length rule on its distance to the anchor |
 | `reprojection` | yes | The solution's corner reprojection, recomputed. A consistency check of the solve, not of the mesh. | 1 px RMS |
-| `reprojection-dense` | no | The dense model's own reprojection (#190). | `not_checked` until #190 records it |
+| `reprojection-dense` | no | The dense model's mean feature-track reprojection, as `cfcal dense` recorded it (`extensions["cfcal.dense"].sparse.meanReprojectionErrorPx`). `not_checked` without a dense step. Optional, but a fail fails the verdict, as every check that runs. | 1 px |
 | `alignment` | yes | The Sim3's RMS against #189's camera centres (recomputed with `--model`, else as recorded), and ≥ 3 points. | 0.5 % of the cameras' spread |
 | `mesh-integrity` | yes | CanFactory's mesh gate, exactly as the worker runs it: `npm run stl-scad -- inspect` → `inspectStl`. One closed, consistently wound solid. | must pass |
 | `bbox`, `bbox-x/y/z` | no | The mesh's size against the user's `--expect` reference dimensions. `not_checked` without them. | as given, else the length rule |
@@ -55,8 +57,11 @@ when the user asks, and tell them.
 
 ## Read the verdict
 
-- **PASS**: no check failed and every required check passed. Only then may the mesh be used as measured, and only dimensions
-  backed by passing checks may be marked `measured` (#193).
+- **PASS**: no check failed and every required check passed. Only then may the mesh be used, and only dimensions along an axis
+  whose `bbox-*` check passed may be marked `measured` (#193; `measured.ts` enforces it). **A PASS is not dimensional accuracy
+  by itself**: the required checks cover the scale, the alignment and the mesh's integrity, not its size. Without `--expect`
+  (or with it failing) the report and the CLI say **DIMENSIONS UNVERIFIED** (`extensions["cfcal.validate"].dimensions`), and
+  `cfcal bundle` repeats it: say so to the user, and mark nothing measured.
 - **FAIL**: a check failed. Report which, with its value and tolerance, and do not use the mesh as measured.
 - **INCOMPLETE**: nothing failed but a required check is `not_checked` (no dense step yet, no `--model`, no Node). It is
   **not** validated. Say what is missing.
@@ -76,6 +81,6 @@ commit: the STL, the reduced session and the report. It refuses any other verdic
 
 ## The solver's σ is not evidence
 
-#189's pose covariance is optimistic on detected corners: the real errors are small (≤ 0.23 mm in its tests) but sit 7–10 σ
-from the reported σ, so σ is a **lower bound**. `validate` quotes σ only next to the held-out errors, labelled as such, and
+#189's pose covariance is optimistic on detected corners: the real errors are small (under 0.5 mm in `tests/test_solve.py`'s
+end-to-end test, 0.23 mm measured) but sit 7–10 σ from the reported σ, so σ is a **lower bound**. `validate` quotes σ only next to the held-out errors, labelled as such, and
 no pass or fail depends on it. Never present σ as the accuracy; the accuracy is what the checks above measured.

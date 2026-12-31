@@ -64,6 +64,28 @@ def test_an_exact_mesh_passes(tmp_path):
     assert all(f'`{c}`' in report for c in checks)
 
 
+@pytest.mark.parametrize('with_id', [True, False])
+def test_the_report_names_the_model_directory_and_the_session(tmp_path, with_id):
+    """COLMAP's models are directories called 0, 1, ...: the report names the model by its path in the session's directory,
+    and says plainly when the session has no id (a handover inventory has no `session` block) instead of `?` (#194)."""
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    colmap = tmp_path / 'colmap' / 'sparse-txt' / '0'
+    colmap.parent.mkdir(parents=True)
+    model.rename(colmap)
+    doc = json.loads(session.read_text())
+    if not with_id:
+        del doc['session']
+    session.write_text(json.dumps(doc))
+    run(session, tmp_path / 'out.json', '--model', str(colmap), '--no-mesh-gate')
+    report = (tmp_path / 'out.validation.md').read_text()
+    assert 'Measured in: the dense model colmap/sparse-txt/0 aligned by' in report
+    assert 'dense model of 0' not in report and '`?`' not in report
+    if with_id:
+        assert f"- Session: `{doc['session']['id']}`;" in report
+    else:
+        assert '- Session: no id (the marker inventory has no `session` block' in report
+
+
 @needs_gate
 def test_a_mesh_scaled_by_one_percent_fails_marker_edges_and_bbox(tmp_path):
     session, model = fake_dense(fixture('ring-seed-1', tmp_path), scale_error=0.01)
@@ -386,3 +408,74 @@ def test_a_solution_from_another_solver_is_noted():
     used = original_solve_options(doc)  # cfcal synth's ground truth
     assert used['groundAnchor'] is True and used['refineIntrinsics'] is False
     assert "not cfcal solve" in used['note']
+
+
+# --- reprojection-dense (#194: reads what #190 records) ------------------------------------------------------------
+
+
+def _with_dense_sparse(session, sparse: dict | None):
+    doc = json.loads(session.read_text())
+    if sparse is not None:
+        doc.setdefault('extensions', {})['cfcal.dense'] = {'mode': 'sfm-sim3', 'sparse': sparse}
+    session.write_text(json.dumps(doc))
+    return session
+
+
+@pytest.mark.parametrize('error_px, status', [(0.35, 'pass'), (1.8, 'fail')])
+def test_reprojection_dense_reads_the_dense_steps_mean_error(tmp_path, error_px, status):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    _with_dense_sparse(session, {'registeredImages': 6, 'images': 6, 'points': 7057, 'meanReprojectionErrorPx': error_px,
+                                 'unregistered': []})
+    code, checks, doc = run(session, tmp_path / 'out.json', '--model', str(model), '--no-mesh-gate', '--holdout', '1')
+    check = checks['reprojection-dense']
+    assert check['status'] == status
+    assert check['value'] == error_px and check['tolerance'] == 1 and check['unit'] == 'px'
+    assert '7057 triangulated feature points of 6 of 6 registered images' in check['message']
+    # Optional: a failed reprojection-dense still fails the verdict (any fail does), a missing one never blocks a pass.
+    if status == 'fail':
+        assert doc['extensions']['cfcal.validate']['verdict'] == 'fail' and code == 1
+
+
+@pytest.mark.parametrize('sparse', [None, {'points': 0, 'meanReprojectionErrorPx': 0.0}, {'points': 10}])
+def test_reprojection_dense_is_not_checked_without_a_recorded_error(tmp_path, sparse):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    _with_dense_sparse(session, sparse)
+    _, checks, _ = run(session, tmp_path / 'out.json', '--model', str(model), '--no-mesh-gate', '--holdout', '1')
+    assert checks['reprojection-dense']['status'] == 'not_checked'
+    assert 'value' not in checks['reprojection-dense']
+
+
+def test_a_looser_reprojection_dense_tolerance_is_flagged(tmp_path):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    _with_dense_sparse(session, {'points': 100, 'meanReprojectionErrorPx': 1.5})
+    _, checks, doc = run(session, tmp_path / 'out.json', '--model', str(model), '--no-mesh-gate', '--holdout', '1',
+                         '--tolerance', 'reprojection-dense=2')
+    check = checks['reprojection-dense']
+    assert check['status'] == 'pass' and check['tolerance'] == 2
+    assert 'LOOSER THAN THE DEFAULT' in check['message']
+    assert doc['extensions']['cfcal.validate']['tolerances']['overrides'] == {'reprojection-dense': 2}
+
+
+# --- dimensions without a reference (#194) ---------------------------------------------------------------------------
+
+
+@needs_gate
+def test_without_expect_a_pass_says_the_dimensions_are_unverified(tmp_path, capsys):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    code, checks, doc = run(session, tmp_path / 'out.json', '--model', str(model))
+    assert code == 0 and checks['bbox']['status'] == 'not_checked'
+    status = doc['extensions']['cfcal.validate']['dimensions']
+    assert status['verified'] is False and status['axes'] == [] and status['unverifiedAxes'] == ['x', 'y', 'z']
+    assert 'DIMENSIONS UNVERIFIED' in capsys.readouterr().out
+    report = (tmp_path / 'out.validation.md').read_text().splitlines()
+    assert report[2].startswith('**PASS') and report[4].startswith('**DIMENSIONS UNVERIFIED')
+    assert 'no dimension read from this mesh may be marked measured' in report[4]
+
+
+def test_the_dimension_status_follows_the_bbox_checks():
+    from cfcal.validation import dimensions
+    checks = lambda **s: [{'id': f'bbox-{a}', 'status': v} for a, v in s.items()]
+    assert dimensions(checks(x='pass', y='pass', z='pass'))['verified'] is True
+    partial = dimensions(checks(x='pass', y='fail', z='not_checked'))
+    assert partial['axes'] == ['x'] and partial['unverifiedAxes'] == ['y', 'z'] and 'UNVERIFIED' in partial['message']
+    assert dimensions([{'id': 'marker-edge-length', 'status': 'pass'}])['verified'] is False  # scale checks never verify a size

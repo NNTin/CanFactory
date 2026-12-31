@@ -276,9 +276,7 @@ def reprojection(doc: dict, component: int, tol: Tolerances) -> tuple[list[dict]
             continue
         residuals.extend(np.linalg.norm(uv - np.asarray(o['corners'], float), axis=1))
     t, unit, _, looser = tol.fixed('reprojection')
-    dense = _check('reprojection-dense', 'not_checked',
-                   'The dense step (cfcal dense, #190) recorded no reprojection error of its feature tracks: not built yet, or '
-                   'not run on this session. Optional, but without it the dense model’s own fit is unknown.')
+    dense = reprojection_dense(doc, tol)
     if not residuals:
         return [_check('reprojection', 'not_checked', 'No used observation in the reconstruction’s component.'), dense], {}
     r = np.asarray(residuals)
@@ -290,6 +288,27 @@ def reprojection(doc: dict, component: int, tol: Tolerances) -> tuple[list[dict]
                    f'(p95 {details["p95Px"]} px, max {details["maxPx"]} px) against {t:g} px. A consistency check of the '
                    'solve, not of the mesh.', rms, t, unit)
     return [check, dense], details
+
+
+def reprojection_dense(doc: dict, tol: Tolerances) -> dict:
+    """The dense model's own fit: the mean reprojection error of its feature tracks, as `cfcal dense` (#190) recorded it in
+    `extensions["cfcal.dense"].sparse.meanReprojectionErrorPx` (COLMAP's figure for the aligned model). `not_checked` when it
+    is not there (no dense step, or one that triangulated no point)."""
+    sparse = ((doc.get('extensions') or {}).get('cfcal.dense') or {}).get('sparse') or {}
+    value = sparse.get('meanReprojectionErrorPx')
+    points = sparse.get('points')
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not np.isfinite(value) or not points:
+        return _check('reprojection-dense', 'not_checked',
+                      'The dense step (cfcal dense, #190) recorded no reprojection error of its feature tracks '
+                      '(extensions["cfcal.dense"].sparse.meanReprojectionErrorPx over at least one point): not run on this '
+                      'session. Optional, but without it the dense model’s own fit is unknown.')
+    t, unit, _, looser = tol.fixed('reprojection-dense')
+    registered = sparse.get('registeredImages')
+    of = f' of {registered} of {sparse["images"]} registered images' if registered is not None and 'images' in sparse else ''
+    return _check('reprojection-dense', 'pass' if value <= t else 'fail',
+                  f'{tol.note("reprojection-dense", looser)}The dense model’s mean reprojection error over its {points} '
+                  f'triangulated feature points{of}, as cfcal dense recorded it (COLMAP’s own figure, not recomputed): '
+                  f'{value:.3f} px against {t:g} px. A consistency check of the dense model, not of its scale.', value, t, unit)
 
 
 # --- alignment ------------------------------------------------------------------------------------------------------
@@ -454,6 +473,34 @@ def verdict(checks: list[dict]) -> str:
     return 'incomplete'
 
 
+def dimensions(checks: list[dict]) -> dict:
+    """Which of the mesh's dimensions were checked directly: the axes whose `bbox-<axis>` passed against a reference the user
+    measured independently (`--expect`). The scale checks validate the frame, not the mesh's surface (#194's dense run passed
+    every one of them with the cleaned mesh 4–5 mm oversize), so a PASS without them says nothing about the mesh's size, and
+    no dimension read from the mesh may be marked `measured` (packages/contracts/src/parts/measured.ts refuses one)."""
+    status = {c['id']: c['status'] for c in checks}
+    verified = [a for a in AXES if status.get(f'bbox-{a}') == 'pass']
+    unverified = [a for a in AXES if a not in verified]
+    if not verified:
+        message = ('DIMENSIONS UNVERIFIED: no reference dimension passed (no --expect, so bbox is not_checked, or it failed). '
+                   'The checks cover the scale, the alignment and the mesh\'s integrity, not its size: no dimension read from '
+                   'this mesh may be marked measured.')
+    elif unverified:
+        message = (f'Dimensions verified along {", ".join(verified)} only (bbox-{", bbox-".join(verified)} passed); along '
+                   f'{", ".join(unverified)} they are UNVERIFIED and may not be marked measured.')
+    else:
+        message = 'Dimensions verified along x, y and z: bbox-x, bbox-y and bbox-z passed against the reference dimensions.'
+    return {'verified': bool(verified), 'axes': verified, 'unverifiedAxes': unverified, 'message': message}
+
+
+def _relative_label(path: Path, base: Path) -> str:
+    """`path` relative to the session's directory when it lies inside it (the report then reads the same anywhere)."""
+    try:
+        return path.resolve().relative_to(base.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def validate_reconstruction(doc: dict, session_dir: Path, options: Options) -> Result:
     if not doc.get('solution'):
         raise ValidateError('The session has no solution: run cfcal solve first.')
@@ -487,7 +534,7 @@ def validate_reconstruction(doc: dict, session_dir: Path, options: Options) -> R
     model, unmatched, frame_note = None, [], ''
     if options.model is not None:
         try:
-            model, unmatched = model_frame(doc, component, Path(options.model))
+            model, unmatched = model_frame(doc, component, Path(options.model), _relative_label(Path(options.model), session_dir))
         except FrameError as error:
             raise ValidateError(str(error)) from None
     has_alignment = bool(recon.get('alignment'))
@@ -534,4 +581,5 @@ def validate_reconstruction(doc: dict, session_dir: Path, options: Options) -> R
     details['required'] = list(REQUIRED)
     result = Result(checks, verdict(checks), details, stl.name)
     details['verdict'] = result.verdict
+    details['dimensions'] = dimensions(result.checks)
     return result

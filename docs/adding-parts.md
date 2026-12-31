@@ -403,10 +403,13 @@ on features under 50 mm and ±0.5 % overall.
 - `uncertainty`: its ± in mm. Never tighter than the target for its length (`lengthToleranceMm`: 0.3 mm under 50 mm, else
   0.5 %), which is what the scale checks validate, nor than the tolerance of a `bbox-*` check it cites;
 - `checks`: the ids of the session's `validation.checks` it rests on. Each must have **passed**. A check that failed or was
-  `not_checked` never backs a measured value. A dimension the reconstruction was checked on directly cites that check
-  (`bbox-x` for a width given to `cfcal validate --expect`), and its value must agree with what that check measured. A
-  dimension read off the validated mesh (a clip's thickness) cites the scale checks it rests on: `marker-edge-length-max`,
-  `holdout-marker-distance` and `mesh-integrity`;
+  `not_checked` never backs a measured value. **It must cite a passed direct dimension check**: `bbox-x`, `bbox-y` or
+  `bbox-z`, the mesh's size along that axis against a reference measured independently (`cfcal validate --expect`), and its
+  value must agree with what that check measured. Beside it, it cites the scale checks (`marker-edge-length-max`,
+  `holdout-marker-distance`, `mesh-integrity`). **The scale checks alone never back a dimension read from a mesh**: they
+  validate the frame's scale, not the mesh's surface. On #194's dense end-to-end run every scale check passed while the
+  cleaned mesh was 4–5 mm oversize. A dimension no direct check covers (a clip's thickness inside the outline) stays
+  `estimated`, with a source that says so. `measured.ts` refuses a measured dimension without a passed `bbox-*` check;
 - `min` and `max`: `null`, unless a published tolerance exists as well. The uncertainty is not a tolerance of the part.
 
 The parts page shows such a value as **Measured ±u**, with the session and the checks in its tooltip.
@@ -428,10 +431,12 @@ under 200 KB), and put it beside the bundle as `<name>.photo-<n>.jpg`.
 
 ### The handoff
 
-1. **Reconstruct and validate** with the calibration skills: `apriltag-detection`, `camera-calibration`,
-   `marker-reconstruction`, the dense step (#190), then `reconstruction-validation` (`cfcal mesh-clean`,
-   `cfcal validate -o`). Give `--expect` for every dimension measured independently (calipers, the maker's figure): those
-   become the `bbox-*` checks. Use the mesh only if the verdict is **PASS**, with no tolerance loosened.
+1. **Reconstruct and validate** by following [calibration-workflow.md](calibration-workflow.md) (the `photo-reconstruction`
+   skill is its index; `cfcal run` chains the steps): `apriltag-detection`, `camera-calibration`, `marker-reconstruction`,
+   `dense-reconstruction`, then `reconstruction-validation` (`cfcal mesh-clean`, `cfcal validate -o`).
+   Give `--expect` for every dimension measured independently (calipers, the maker's figure): those become the `bbox-*`
+   checks, and only an axis whose `bbox-*` passed can give a measured dimension. Without `--expect` the report says
+   **DIMENSIONS UNVERIFIED** and no dimension may be measured. Use the mesh only if the verdict is **PASS**, with no tolerance loosened.
 2. **Bundle it:** `cfcal bundle <session> --name <part-id> --out parts/<directory>/references`.
 3. **Add the source** to `sources.ts`: `kind: 'calibration'`, `url: null` (or the report's URL on GitHub), `accessed` the day
    it was validated, and `calibration: { sessionId, session, report, mesh }`.

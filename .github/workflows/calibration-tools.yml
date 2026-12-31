@@ -3,7 +3,8 @@ name: Calibration tools
 # The Python calibration tools (tools/calibration, #186): pytest on synthetic data only. No COLMAP or OpenMVS
 # (#181, question 3). Node and the repository's node_modules are installed too: cfcal validate's mesh-integrity check runs
 # CanFactory's own mesh gate through `npm run stl-scad -- inspect` (#192), and CFCAL_REQUIRE_MESH_GATE makes those tests
-# run here instead of skipping.
+# run here instead of skipping. tests/test_skills.py checks the skills' and docs/calibration-workflow.md's commands against
+# cfcal's parser (#194), so those paths trigger it too.
 on:
   push:
     branches: [develop]
@@ -16,6 +17,8 @@ on:
       - package-lock.json
       - docs/schemas/calibration-session.schema.json
       - docs/schemas/examples/**
+      - docs/calibration-workflow.md
+      - .claude/skills/**
       - .github/workflows/calibration-tools.yml
   pull_request:
     branches: [develop]
@@ -28,6 +31,8 @@ on:
       - package-lock.json
       - docs/schemas/calibration-session.schema.json
       - docs/schemas/examples/**
+      - docs/calibration-workflow.md
+      - .claude/skills/**
       - .github/workflows/calibration-tools.yml
   workflow_dispatch:
 

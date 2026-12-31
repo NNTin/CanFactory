@@ -72,14 +72,21 @@ describe('measured dimensions (#193)', () => {
       expect(issuesWith(withCheck('bbox-x', { status: 'fail' }))).toEqual(expect.arrayContaining([expect.stringContaining('check bbox-x failed')]));
     });
     it('a cited check that was not checked', () => {
-      const part = withDimension('width', { checks: ['reprojection-dense'] });
+      const part = withDimension('width', { checks: ['bbox-x', 'reprojection-dense'] });
       expect(issuesWith(files, part)).toEqual([expect.stringContaining('check reprojection-dense is not_checked; a measured dimension rests only on checks that passed')]);
     });
     it('a required check not checked: an incomplete validation', () => {
       expect(issuesWith(withCheck('alignment', { status: 'not_checked' }))).toEqual(expect.arrayContaining([expect.stringContaining('required check alignment is not_checked')]));
     });
     it('a check the bundle does not have', () => {
-      expect(issuesWith(files, withDimension('width', { checks: ['bbox-w'] }))).toEqual([expect.stringContaining('check bbox-w is not in')]);
+      expect(issuesWith(files, withDimension('width', { checks: ['bbox-x', 'bbox-w'] }))).toEqual([expect.stringContaining('check bbox-w is not in')]);
+    });
+    it('scale checks alone, without a passed direct dimension check (#194)', () => {
+      const scaleOnly = withDimension('width', { checks: ['marker-edge-length', 'marker-edge-length-max', 'holdout-marker-distance', 'alignment', 'mesh-integrity'] });
+      expect(issuesWith(files, scaleOnly)).toEqual([expect.stringContaining('cites no passed direct dimension check')]);
+      // A bbox check of another axis that was not checked (no --expect for it) does not count either.
+      expect(issuesWith(withCheck('bbox-y', { status: 'not_checked' }), withDimension('width', { checks: ['bbox-y', 'marker-edge-length-max'] })))
+        .toEqual(expect.arrayContaining([expect.stringContaining('cites no passed direct dimension check')]));
     });
     it('a required check passed at a looser tolerance', () => {
       expect(issuesWith(withCheck('holdout-marker-distance', { message: 'TOLERANCE 2 mm IS LOOSER THAN THE DEFAULT 0.3 mm.' }))).toEqual(expect.arrayContaining([expect.stringContaining('looser than the default')]));

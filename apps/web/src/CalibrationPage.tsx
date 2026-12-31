@@ -25,13 +25,14 @@ type SectionId = typeof CALIBRATION_SECTIONS[number]['id'];
 const sectionHash = (id: SectionId) => `#/calibration?section=${id}`;
 const sectionOf = (hash: string) => new URLSearchParams(hash.split('?')[1] ?? '').get('section');
 
-/** The repository's documents on `develop`. Some are written alongside this page (#182, #194) and answer “not found” until they land. */
+/** The repository's documents on `develop` (#194): the workflow an agent follows, its skills, the tools' reference and the format. */
 const REPO = 'https://github.com/NNTin/CanFactory/blob/develop';
 const AGENT_DOCS = [
+  { href: `${REPO}/docs/calibration-workflow.md`, title: 'Agent workflow', path: 'docs/calibration-workflow.md', detail: 'Start here: the whole procedure from a photo folder to a validated STL and a measured part, with its decision points and what to report.' },
+  { href: `${REPO}/.claude/skills/photo-reconstruction/SKILL.md`, title: 'Agent skills', path: '.claude/skills/photo-reconstruction/', detail: 'The index skill, with every step’s command, inputs, outputs and stop conditions, and a skill per step.' },
+  { href: `${REPO}/tools/calibration/README.md`, title: 'Calibration tools (cfcal)', path: 'tools/calibration/README.md', detail: 'Every command’s reference, including cfcal run, which chains them and stops at the first failed check.' },
   { href: `${REPO}/docs/calibration.md`, title: 'Calibration format and conventions', path: 'docs/calibration.md', detail: 'Units, coordinate frames, corner order and what every field means.' },
   { href: `${REPO}/docs/schemas/calibration-session.schema.json`, title: 'JSON Schema', path: 'docs/schemas/calibration-session.schema.json', detail: 'The calibration session and marker inventory format, to validate against.' },
-  { href: `${REPO}/docs/calibration-workflow.md`, title: 'Agent workflow', path: 'docs/calibration-workflow.md', detail: 'The steps from a photo folder to a measured STL, with the tool for each.' },
-  { href: 'https://github.com/NNTin/CanFactory/tree/develop/.claude/skills', title: 'Agent skills', path: '.claude/skills/', detail: 'Instructions an agent follows for each calibration tool.' },
 ];
 
 function scrollToSection(id: string, smooth: boolean) {
@@ -107,10 +108,11 @@ const AUTOMATION: { step: string; who: string; status: string }[] = [
   { step: 'Print exact-size markers with a check ruler', who: 'This page', status: 'Available' },
   { step: 'Keep the list of your markers and export it as JSON', who: 'This page, in your browser', status: 'Available' },
   { step: 'Print, measure, place the markers and take the photos', who: 'You', status: 'Always by hand' },
-  { step: 'Detect the tags and estimate the camera’s intrinsics', who: 'An AI agent with the calibration tools, on your computer', status: 'In development' },
-  { step: 'Solve camera and marker poses together, with uncertainty', who: 'An AI agent with the calibration tools', status: 'In development' },
-  { step: 'Reconstruct the surface (COLMAP and OpenMVS, installed separately; slow without a GPU)', who: 'An AI agent with the calibration tools', status: 'In development' },
-  { step: 'Clean the mesh, validate its dimensions, export an STL', who: 'An AI agent with the calibration tools', status: 'In development' },
+  { step: 'Detect the tags; calibrate the camera or use a saved profile', who: 'An AI agent with the calibration tools, on your computer', status: 'Available, tested on synthetic photos' },
+  { step: 'Solve camera and marker poses together, with uncertainty', who: 'An AI agent with the calibration tools', status: 'Available, tested on synthetic photos' },
+  { step: 'Reconstruct the surface (COLMAP and OpenMVS, installed separately; about 20 minutes a scene without a GPU)', who: 'An AI agent with the calibration tools', status: 'Available, tested on synthetic photos' },
+  { step: 'Clean the mesh, validate its dimensions, export an STL and a part with measured dimensions', who: 'An AI agent with the calibration tools', status: 'Available, tested on synthetic photos' },
+  { step: 'Accuracy on real photos', who: 'The first real measurement (the webcam base pilot)', status: 'Not yet measured' },
   { step: 'Decide whether the validation report is good enough', who: 'You', status: 'Always by hand' },
 ];
 
@@ -203,14 +205,14 @@ export function CalibrationPage() {
           <ol className="calibration-handover">
             <li><strong>The photo folder:</strong> the original files, unedited, at full resolution.</li>
             <li><strong>The marker inventory as JSON</strong> (<code>canfactory.marker-inventory</code>): the family, ID and black-square size in millimetres of every marker in the photos. Export it from <em>Marker inventory</em> above.</li>
-            <li><strong>Optionally,</strong> what you want measured and how accurately, and the camera’s intrinsics if you have calibrated it.</li>
+            <li><strong>Optionally,</strong> what you want measured and how accurately, a few sizes you measured yourself (calipers) to check against, whether the markers lie flat on the table, and the camera’s profile if you have calibrated it.</li>
           </ol>
+          <p>Ask the agent to follow <strong>docs/calibration-workflow.md</strong>. It says what to ask you, which tool runs each step, where to stop and what to report.</p>
           <h3 className="calibration-subheading">Documents for the agent</h3>
           <ul className="calibration-docs">{AGENT_DOCS.map(doc => <li key={doc.path}>
             <a href={doc.href} target="_blank" rel="noreferrer">{doc.title} <ExternalLink size={12} aria-hidden="true" /><span className="sr-only"> (opens in a new tab)</span></a>
             <code>{doc.path}</code><p>{doc.detail}</p>
           </li>)}</ul>
-          <p className="calibration-note">These documents are being written alongside this page; a link can show “not found” until it is published.</p>
           <h3 className="calibration-subheading">What is automated, and what is not</h3>
           <div className="calibration-table-wrap" tabIndex={0} role="region" aria-label="What is automated">
             <table className="calibration-table">
@@ -218,7 +220,7 @@ export function CalibrationPage() {
               <tbody>{AUTOMATION.map(row => <tr key={row.step}><td>{row.step}</td><td>{row.who}</td><td>{row.status}</td></tr>)}</tbody>
             </table>
           </div>
-          <p>The validation reports every check as <strong>passed</strong>, <strong>failed</strong> or <strong>not checked</strong>, with the uncertainty of every pose. It never claims an accuracy it has not tested.</p>
+          <p>The validation reports every check as <strong>passed</strong>, <strong>failed</strong> or <strong>not checked</strong>. Pass and fail rest on measurements: marker edges against their printed sizes, markers held out and predicted, your reference sizes. The uncertainty the solver reports for each pose is a lower bound, never the proof. Only a result that passes every required check becomes a part with measured dimensions. It never claims an accuracy it has not tested.</p>
         </Section>
       </div>
     </div>

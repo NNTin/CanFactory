@@ -1,0 +1,366 @@
+"""#194's end-to-end regression, marker-only part (in CI): synthetic scene → `cfcal run` → bundle, every validation check
+asserted against the ground truth, and every gate of `cfcal run` exercised.
+
+The four cases of #194: mixed marker sizes, varied viewpoints, noisy and partially occluded observations, one disconnected
+group. Each scene is rendered by `cfcal synth` and handed over as a user would: the photos, a marker inventory (markers only)
+and the known camera, nothing else of the truth. `cfcal run` detects and solves; the dense step needs COLMAP and OpenMVS, which
+CI does not have (#181, question 3), so it is replaced by `dense_helpers.fake_dense`: the true proxy put through an arbitrary
+Sim3, with the solve's cameras as the dense model. Then `cfcal run --from mesh-clean` cleans, validates and bundles. The dense
+part with the real engines is `test_run_integration.py` (opt-in).
+"""
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from cfcal import meshes
+from cfcal.cli import main
+from cfcal.session import read_session, validate
+from cfcal.transforms import Pose
+from cfcal.validation import REQUIRED
+from cfcal.validation.geometry import bbox_upright
+from dense_helpers import fake_dense
+from test_validate import needs_gate
+
+COMMON = ['--width', '480', '--height', '360', '--focal', '420', '--supersample', '3']
+#: Cameras on a wide band of distances and heights, rolled: the varied-viewpoints case.
+VIEWPOINTS = {'cameras': {'count': 10, 'radiusMm': [220, 480], 'heightMm': [60, 420], 'rollDeg': 25, 'arcDeg': 360}}
+CASES = {
+    # Plane, box and scattered markers of 30–70 mm round a cylinder.
+    'mixed-sizes': ['--preset', 'mixed', '--seed', '3', '--images', '8'],
+    'varied-viewpoints': ['--preset', 'ring', '--seed', '5', '--spec', 'VIEWPOINTS'],
+    # σ 6 grey levels of noise, 30 % of the tags partly covered, 3 px motion blur.
+    'noisy-occluded': ['--preset', 'ring', '--seed', '11', '--images', '10', '--noise', '6', '--occlusion', '0.3', '--blur', '3'],
+    # A group of 2 images and 3 markers 6 m away, sharing nothing with the rest.
+    'disconnected': ['--preset', 'ring', '--seed', '13', '--images', '8', '--disconnected', '2'],
+}
+#: The solve against the truth, in the object's component (frames coincide: the same anchor). Loose enough for 480 × 360
+#: renders of 30–70 mm tags; the metric thresholds of #189 are test_solve.py's.
+MARKER_MM = 1.0
+#: A marker the solve reports as `marker-single-view`.
+SINGLE_VIEW_MM = 5.0
+CAMERA_MM = 3.0
+
+
+class Scene:
+    def __init__(self, base: Path, name: str):
+        self.dir = base / name
+        args = [a if a != 'VIEWPOINTS' else str(_write(base / 'viewpoints.json', VIEWPOINTS)) for a in CASES[name]]
+        assert main(['synth', *args, *COMMON, '--out', str(self.dir / 'scene'), '--handover', str(self.dir / 'handover')]) == 0
+        self.truth = read_session(self.dir / 'scene' / 'session.json')
+        # The handover (cfcal synth --handover): photos, an inventory and the camera. Nothing else of the truth goes in.
+        self.photos = self.dir / 'handover' / 'photos'
+        self.inventory = self.dir / 'handover' / 'inventory.json'
+        self.camera = self.dir / 'handover' / 'camera.json'
+        component = self.truth['reconstruction']['componentId']
+        self.component = next(c for c in self.truth['solution']['components'] if c['id'] == component)
+        self.anchor = self.component['anchor']['markerId']
+        self.stl = self.dir / 'scene' / 'object.stl'
+        self.dimensions = bbox_upright(meshes.load(self.stl).vertices)[0]
+
+    def run(self, work: Path, *extra: str) -> int:
+        return main(['run', str(self.photos), '--inventory', str(self.inventory), '-o', str(work), '--camera', str(self.camera),
+                     '--anchor', str(self.anchor), '--ground-anchor', '--holdout', '2', *extra])
+
+    def expect(self) -> list[str]:
+        return [a for axis, size in zip('xyz', self.dimensions) for a in ('--expect', f'{axis}={size:.4f}')] + \
+               ['--bbox-frame', 'upright']
+
+
+def _write(path: Path, doc) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc, indent=2))
+    return path
+
+
+def stand_in_dense(scene: Scene, work: Path, scale_error: float = 0.0) -> Path:
+    """WORK/dense/ as `cfcal dense` leaves it, from the solved session, without the engines: the true proxy as the mesh, the
+    solve's cameras as the dense model, and an alignment (optionally with a scale error). README.md, "cfcal run", says so."""
+    dense = work / 'dense'
+    dense.mkdir()
+    (dense / 'photos').symlink_to(work / 'photos', target_is_directory=True)  # cfcal dense links the photos the same way
+    doc = read_session(work / 'solve.json')
+    component = next(c['id'] for c in doc['solution']['components'] if c['anchor']['markerId'] == scene.anchor)
+    doc['reconstruction'] = {'componentId': component, 'pipeline': []}
+    shutil.copy(scene.stl, dense / 'object.stl')
+    _write(dense / 'session.json', doc)
+    fake_dense(dense / 'session.json', scale_error=scale_error)
+    doc = json.loads((dense / 'session.json').read_text())
+    doc.setdefault('extensions', {})['cfcal.dense'] = {'mode': 'stand-in', 'validateModel': 'model'}
+    (dense / 'object.stl').unlink()  # mesh-clean writes the cleaned object here
+    _write(dense / 'session.json', doc)
+    return dense
+
+
+def solve_errors(scene: Scene, solved: dict) -> dict:
+    """The solve's marker positions and camera centres against the truth, in the object's component."""
+    truth = scene.truth['solution']
+    tid = scene.component['id']
+    sid = next(c['id'] for c in solved['solution']['components'] if c['anchor']['markerId'] == scene.anchor)
+    true_markers = {p['markerId']: Pose.from_json(p['worldFromMarker']).t for p in truth['markerPoses'] if p['componentId'] == tid}
+    true_cams = {p['imageId']: Pose.from_json(p['worldFromCamera']).t for p in truth['cameraPoses'] if p['componentId'] == tid}
+    markers = {p['markerId']: np.linalg.norm(Pose.from_json(p['worldFromMarker']).t - true_markers[p['markerId']])
+               for p in solved['solution']['markerPoses'] if p['componentId'] == sid and p['markerId'] in true_markers}
+    cams = {p['imageId']: np.linalg.norm(Pose.from_json(p['worldFromCamera']).t - true_cams[p['imageId']])
+            for p in solved['solution']['cameraPoses'] if p['componentId'] == sid and p['imageId'] in true_cams}
+    return {'markers': markers, 'cameras': cams, 'trueMarkers': set(true_markers), 'trueImages': set(true_cams)}
+
+
+@pytest.fixture(scope='module')
+def scenes(tmp_path_factory):
+    base = tmp_path_factory.mktemp('run')
+    return {name: Scene(base, name) for name in CASES}
+
+
+# --- the chain, case by case ------------------------------------------------------------------------------------------
+
+
+@needs_gate
+@pytest.mark.parametrize('case', list(CASES))
+def test_synthetic_scene_through_cfcal_run_to_a_bundle(scenes, tmp_path, capsys, case):
+    scene = scenes[case]
+    work = tmp_path / 'work'
+    extra = ['--allow-disconnected'] if case == 'disconnected' else []
+
+    # detect → solve, with every gate on.
+    assert scene.run(work, '--until', 'solve', *extra) == 0, capsys.readouterr().err
+    detected, solved = read_session(work / 'detect.json'), read_session(work / 'solve.json')
+    assert validate(detected) == [] and validate(solved) == []
+    errors = solve_errors(scene, solved)
+    # Every marker and image of the object's component is posed, and close to the truth.
+    assert set(errors['markers']) == errors['trueMarkers']
+    assert set(errors['cameras']) == errors['trueImages']
+    # A marker seen in one image only rests on that view: the solve must say so, and it is held to a looser bound.
+    single = {i['marker']['markerId'] for i in solved['solution']['issues'] if i['code'] == 'marker-single-view'}
+    assert max(e for m, e in errors['markers'].items() if m not in single) < MARKER_MM, errors['markers']
+    assert all(errors['markers'][m] < SINGLE_VIEW_MM for m in single), errors['markers']
+    assert max(errors['cameras'].values()) < CAMERA_MM, errors['cameras']
+    if case == 'mixed-sizes':
+        assert len({m['sizeMm'] for m in scene.truth['markers']}) >= 3
+    if case == 'noisy-occluded':
+        flags = [f for o in detected['extensions']['cfcal.detect']['observations'] for f in o['flags']]
+        assert 'occluded' in flags  # covered tags are found and set aside, not trusted
+    if case == 'disconnected':
+        assert len(solved['solution']['components']) == 2
+        assert any(i['code'] == 'disconnected-components' for i in solved['solution']['issues'])
+
+    # The dense step's stand-in, then mesh-clean → validate → bundle.
+    stand_in_dense(scene, work)
+    bundle = tmp_path / 'bundle'
+    code = scene.run(work, '--from', 'mesh-clean', *scene.expect(), '--name', f'synthetic-{case}', '--bundle-out', str(bundle))
+    out = capsys.readouterr()
+    assert code == 0, out.err
+    validated = read_session(work / 'dense' / 'validated.json')
+    checks = {c['id']: c for c in validated['validation']['checks']}
+    assert validated['extensions']['cfcal.validate']['verdict'] == 'pass'
+    for check in REQUIRED + ('bbox', 'bbox-x', 'bbox-y', 'bbox-z'):
+        assert checks[check]['status'] == 'pass', checks[check]
+    # Against the truth: the scale is the markers' (no Sim3 scale error), the size is the true proxy's, the alignment exact.
+    assert abs(checks['marker-edge-length']['value']) < 0.1  # %
+    assert checks['bbox']['value'] < 0.01  # mm
+    assert checks['alignment']['value'] < 1e-3
+    # The stand-in triangulated no feature tracks, so the dense model's own reprojection is honestly unknown.
+    assert checks['reprojection-dense']['status'] == 'not_checked'
+    # The bundle: the validated STL byte for byte, the reduced session (no observations), the report.
+    files = sorted(p.name for p in bundle.iterdir())
+    name = f'synthetic-{case}'
+    assert files == [f'{name}.calibration.json', f'{name}.stl', f'{name}.validation.md']
+    assert (bundle / f'{name}.stl').read_bytes() == (work / 'dense' / 'object.stl').read_bytes()
+    reduced = read_session(bundle / f'{name}.calibration.json')
+    assert 'observations' not in reduced and reduced['provenance'][-1]['step'] == 'bundle'
+    assert [p['step'] for p in reduced['provenance']][-5:] == ['detect', 'solve', 'mesh-clean', 'validate', 'bundle']
+    assert '**PASS' in (bundle / f'{name}.validation.md').read_text()
+    log = json.loads((work / 'run.json').read_text())
+    assert [s['step'] for s in log['steps']] == ['mesh-clean', 'validate', 'bundle'] and log['stopped'] is None
+
+
+# --- the gates --------------------------------------------------------------------------------------------------------
+
+
+def test_disconnected_components_stop_the_run(scenes, tmp_path, capsys):
+    scene = scenes['disconnected']
+    work = tmp_path / 'work'
+    assert scene.run(work) == 4
+    err = capsys.readouterr().err
+    assert 'STOPPED at solve: Disconnected components' in err and '--allow-disconnected' in err
+    log = json.loads((work / 'run.json').read_text())
+    assert [s['step'] for s in log['steps']] == ['detect', 'solve'] and log['stopped']['step'] == 'solve'
+    assert not (work / 'dense').exists()
+
+
+@needs_gate
+def test_a_scale_error_stops_at_validate_and_nothing_is_bundled(scenes, tmp_path, capsys):
+    scene = scenes['varied-viewpoints']
+    work = tmp_path / 'work'
+    assert scene.run(work, '--until', 'solve') == 0
+    stand_in_dense(scene, work, scale_error=0.01)
+    bundle = tmp_path / 'bundle'
+    code = scene.run(work, '--from', 'mesh-clean', *scene.expect(), '--name', 'synthetic-scaled', '--bundle-out', str(bundle))
+    err = capsys.readouterr().err
+    assert code == 1
+    assert 'STOPPED at validate: Validation FAILED' in err
+    for check in ('marker-edge-length', 'bbox', 'alignment'):
+        assert check in err.split('FAILED')[1].split('Report')[0]
+    assert not bundle.exists()
+    checks = {c['id']: c for c in read_session(work / 'dense' / 'validated.json')['validation']['checks']}
+    assert checks['marker-edge-length']['value'] == pytest.approx(1.0, abs=0.1)  # the +1 % put in
+
+
+@needs_gate
+def test_without_a_dense_step_the_run_stops_incomplete(scenes, tmp_path, capsys):
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    code = scene.run(work, '--mesh', str(scene.stl), *scene.expect(), '--name', 'never', '--bundle-out', str(tmp_path / 'b'))
+    err = capsys.readouterr().err
+    assert code == 3
+    assert 'STOPPED at validate: Validation INCOMPLETE: required checks not_checked: alignment' in err
+    assert not (tmp_path / 'b').exists()
+    checks = {c['id']: c['status'] for c in read_session(work / 'validated.json')['validation']['checks']}
+    # Everything that can be measured without a dense model passes against the truth; the alignment cannot be.
+    assert checks['alignment'] == 'not_checked'
+    assert all(checks[c] == 'pass' for c in REQUIRED if c != 'alignment'), checks
+
+
+def test_the_camera_must_be_chosen(scenes, tmp_path, capsys):
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    argv = ['run', str(scene.photos), '--inventory', str(scene.inventory), '-o', str(work)]
+    assert main(argv) == 2
+    assert 'choose the camera' in capsys.readouterr().err
+    assert main([*argv, '--camera', str(scene.camera), '--exif-estimate']) == 2
+    # Detected without a camera (an EXIF estimate), then the solve step refuses to go on without the explicit choice.
+    assert main([*argv, '--exif-estimate', '--until', 'detect']) == 0
+    capsys.readouterr()
+    assert main([*argv, '--from', 'intrinsics']) == 4
+    err = capsys.readouterr().err
+    assert 'STOPPED at intrinsics: The camera is only an EXIF estimate' in err and '--exif-estimate' in err
+
+
+def test_run_refuses_to_overwrite_without_force(scenes, tmp_path, capsys):
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    assert scene.run(work, '--until', 'detect') == 0
+    assert scene.run(work, '--until', 'detect') == 2
+    assert 'STOPPED at detect' in capsys.readouterr().err
+    assert scene.run(work, '--until', 'detect', '--force') == 0
+
+
+@pytest.mark.parametrize('bad', [['--expect', 'x=thirty'], ['--tolerance', 'reprojection=-1'], ['--crop', '0,0,0,1,1']])
+def test_bad_subcommand_values_are_refused_before_anything_runs(scenes, tmp_path, capsys, bad):
+    """--expect, --tolerance and --crop are checked by the subcommands' own parsers when `run` starts: a typo must not stop the
+    chain after the dense step (PR #208 review)."""
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    with pytest.raises(SystemExit) as error:
+        scene.run(work, *bad)
+    assert error.value.code == 2
+    assert bad[0] in capsys.readouterr().err
+    assert not (work / 'detect.json').exists() and not (work / 'run.json').exists()
+
+
+def test_valid_subcommand_values_are_passed_on_unchanged():
+    from cfcal.cli import parser
+    args = parser().parse_args(['run', 'p', '--inventory', 'i', '-o', 'w', '--expect', 'x=34±0.2', '--expect', 'z=50',
+                                '--tolerance', 'reprojection=2', '--crop=-50,-50,-1,50,50,80'])
+    assert args.expect == ['x=34±0.2', 'z=50'] and args.tolerance == ['reprojection=2'] and args.crop == '-50,-50,-1,50,50,80'
+
+
+@needs_gate
+def test_a_crop_box_starting_with_a_minus_reaches_mesh_clean_and_validate(scenes, tmp_path, capsys):
+    """World boxes usually start below zero: `run` hands them on as one --crop=... token, which the subcommands accept."""
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    assert scene.run(work, '--until', 'solve') == 0, capsys.readouterr().err
+    stand_in_dense(scene, work)
+    vertices = meshes.load(scene.stl).vertices
+    low, high = vertices.min(axis=0) - 5, vertices.max(axis=0) + 5
+    low[0] = min(low[0], -1.0)
+    crop = ','.join(f'{v:.3f}' for v in (*low, *high))
+    assert crop.startswith('-')
+    code = scene.run(work, '--from', 'mesh-clean', '--until', 'validate', f'--crop={crop}', *scene.expect())
+    assert code == 0, capsys.readouterr().err
+    log = json.loads((work / 'run.json').read_text())
+    assert [(s['step'], s['exit']) for s in log['steps']] == [('mesh-clean', 0), ('validate', 0)]
+    assert all(f'--crop={crop}' in s['argv'] for s in log['steps'])
+
+
+def test_a_subcommand_rejecting_its_arguments_stops_the_run_and_is_logged(scenes, tmp_path, capsys, monkeypatch):
+    """An argparse error inside a step (SystemExit) becomes a STOP recorded in run.json, not a crash with no log."""
+    import cfcal.cli
+    real = cfcal.cli.main
+
+    def main_rejecting_solve(argv=None):
+        if argv and argv[0] == 'solve':
+            raise SystemExit(2)
+        return real(argv)
+    monkeypatch.setattr(cfcal.cli, 'main', main_rejecting_solve)
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    assert scene.run(work, '--until', 'solve') == 2
+    assert 'STOPPED at solve: cfcal solve rejected its arguments' in capsys.readouterr().err
+    log = json.loads((work / 'run.json').read_text())
+    assert [(s['step'], s['exit']) for s in log['steps']] == [('detect', 0), ('solve', 2)]
+    assert log['stopped']['step'] == 'solve' and log['stopped']['exit'] == 2
+
+
+def test_run_only_calls_the_subcommands(scenes, tmp_path, monkeypatch):
+    """Every step is `cfcal.cli.main` with the subcommand's own arguments, which run.json records: the chain is reproducible
+    by hand, command by command."""
+    import cfcal.cli
+    calls = []
+    real = cfcal.cli.main
+    monkeypatch.setattr(cfcal.cli, 'main', lambda argv=None: calls.append(list(argv)) or real(argv))
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    assert scene.run(work, '--until', 'solve') == 0
+    assert [c[0] for c in calls] == ['detect', 'solve']
+    log = json.loads((work / 'run.json').read_text())
+    assert [s['argv'] for s in log['steps']] == calls
+    assert calls[1] == ['solve', str((work / 'detect.json').resolve()), '-o', str((work / 'solve.json').resolve()),
+                        '--anchor', str(scene.anchor), '--ground-anchor']
+
+
+def test_a_resumed_run_takes_the_support_plane_from_the_solved_session(scenes, tmp_path, capsys):
+    """--from mesh-clean without --ground-anchor repeated still removes the support plane: the solve recorded it
+    (solution.gauge.ground), and that is what mesh-clean measures it from (PR #208 review)."""
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    assert scene.run(work, '--until', 'solve') == 0, capsys.readouterr().err  # solved with --ground-anchor
+    stand_in_dense(scene, work)
+    base = ['run', str(scene.photos), '--inventory', str(scene.inventory), '-o', str(work), '--camera', str(scene.camera)]
+    assert main([*base, '--from', 'mesh-clean', '--until', 'mesh-clean']) == 0, capsys.readouterr().err
+    log = json.loads((work / 'run.json').read_text())
+    assert log['steps'][0]['step'] == 'mesh-clean'
+    assert '--remove-support' in log['steps'][0]['argv'] and '--cap-support' in log['steps'][0]['argv']
+
+
+def test_ground_anchor_on_resume_must_match_the_solve(scenes, tmp_path, capsys):
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    base = ['run', str(scene.photos), '--inventory', str(scene.inventory), '-o', str(work), '--camera', str(scene.camera),
+            '--anchor', str(scene.anchor)]
+    assert main([*base, '--until', 'solve']) == 0, capsys.readouterr().err  # without --ground-anchor
+    stand_in_dense(scene, work)
+    capsys.readouterr()
+    assert main([*base, '--from', 'mesh-clean', '--until', 'mesh-clean', '--ground-anchor']) == 4
+    err = capsys.readouterr().err
+    assert 'STOPPED at mesh-clean: --ground-anchor was given, but session.json was not solved with it' in err
+    assert '--from solve --force' in err
+    # Without it, the support is honestly left in place and said so.
+    assert main([*base, '--from', 'mesh-clean', '--until', 'mesh-clean']) == 0
+    assert 'the support plane is unknown' in capsys.readouterr().err
+    log = json.loads((work / 'run.json').read_text())
+    assert '--remove-support' not in log['steps'][0]['argv']
+
+
+def test_photos_are_linked_into_the_work_directory(scenes, tmp_path):
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    assert scene.run(work, '--until', 'detect') == 0
+    assert (work / 'photos').is_symlink() and (work / 'photos').resolve() == scene.photos.resolve()
+    doc = read_session(work / 'detect.json')
+    assert all(i['file'].startswith('photos/') for i in doc['images'])

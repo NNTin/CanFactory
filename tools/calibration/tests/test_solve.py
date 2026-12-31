@@ -180,6 +180,28 @@ def test_rounds_that_do_not_settle_keep_the_solved_inlier_set_and_the_anchor_fra
     assert max(c.marker_t.values()) < 3 * TRANSLATION_MM and max(c.marker_r.values()) < 3 * ROTATION_DEG
 
 
+def test_an_early_round_at_its_step_limit_does_not_make_a_settled_solve_not_converged(monkeypatch):
+    """Round 1 adjusts from the initial poses, and its IRLS may stop at its step limit; it only proposes the inliers the next
+    round re-tests and re-solves from. When the rounds settle and the last adjustments converge, the solve has converged:
+    the rehearsal scene of docs/calibration-workflow.md warned not-converged for this alone (#194's fresh-verifier run)."""
+    from cfcal.solve import ba
+    real = ba.Problem.optimize
+    calls = []
+
+    def first_round_at_its_limit(self, loss='linear', f_scale=1.0, max_nfev=100):
+        fit = real(self, loss=loss, f_scale=f_scale, max_nfev=max_nfev)
+        if loss == 'huber' and max_nfev == 200:  # a round's adjustment (the initialiser's use fewer evaluations)
+            calls.append(fit)
+        if len(calls) == 1 and calls[0] is fit and fit is not None:
+            return ba.Fit(fit.nfev, False, fit.steps)
+        return fit
+    monkeypatch.setattr(ba.Problem, 'optimize', first_round_at_its_limit)
+    c = solve_and_compare(scene('metric', 1, observations=NOISE_2X))
+    rounds = c.doc['extensions']['cfcal.solve']['rounds']
+    assert len(rounds) >= 2  # the round that settled is not the first
+    assert c.doc['solution']['solver']['converged'] and 'not-converged' not in codes(c.doc)
+
+
 def test_a_component_whose_poses_are_not_in_its_anchors_frame_is_re_expressed_in_it(monkeypatch):
     """The output's world frame is each component's anchor's frame, with the anchor written as the identity, so the poses
     must be in that frame whatever frame the rounds left them in. (The reviewed case: rounds that end unsettled with a

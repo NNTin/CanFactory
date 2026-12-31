@@ -20,7 +20,7 @@ from pathlib import Path
 
 from cfcal import meshes
 from cfcal.session import SessionError, append_provenance, dumps, provenance_entry, read_session, write_session
-from cfcal.validation import REQUIRED, verdict
+from cfcal.validation import REQUIRED, dimensions, verdict
 from cfcal.validation.report import markdown
 
 NAME = 'bundle'
@@ -47,6 +47,8 @@ def reduce(doc: dict, name: str) -> tuple[dict, dict]:
     reduced['reconstruction'] = dict(doc['reconstruction'])
     reduced['reconstruction']['mesh'] = {**doc['reconstruction']['mesh'], 'file': f'{name}.stl'}
     details['mesh'] = {**details.get('mesh', {}), 'file': f'{name}.stl'}
+    # Recomputed from the checks, not taken as recorded: what a measured dimension may cite (measured.ts enforces it).
+    details['dimensions'] = dimensions(doc['validation']['checks'])
     reduced['extensions'] = {VALIDATE: details}
     dropped = sorted(k for k in (doc.get('extensions') or {}) if k != VALIDATE)
     notes = (f'Reconstruction bundle {name}: dropped {len(doc.get("observations") or [])} observations'
@@ -102,6 +104,10 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
     files[2].write_text(markdown(reduced, checks, reduced_details), encoding='utf-8')
     for f in files:
         print(f'{f}: {f.stat().st_size} bytes')
+    status = reduced_details['dimensions']
+    if status['unverifiedAxes']:
+        print(f'cfcal bundle: {status["message"]} A part citing this bundle may mark measured only dimensions along '
+              f'{", ".join(status["axes"]) or "no axis"}; packages/contracts/src/parts/measured.ts refuses the rest.', file=sys.stderr)
     size = len(dumps(reduced).encode('utf-8'))
     if size > 1_000_000:
         print(f'cfcal bundle: the reduced session is {size / 1e6:.1f} MB; check what extensions["cfcal.validate"] holds before '

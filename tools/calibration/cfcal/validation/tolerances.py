@@ -27,6 +27,9 @@ FIXED = {
     'marker-edge-length': (OVERALL_PERCENT, '%', 'max'),
     # The RMS corner reprojection error of the solution, recomputed (px). 1 px: twice the solver's default corner σ (0.5 px).
     'reprojection': (1.0, 'px', 'max'),
+    # The dense model's mean feature-track reprojection error, as cfcal dense recorded it (COLMAP's own figure; px). 1 px, as the
+    # solution's: the dense skill's "below about 1 px is healthy".
+    'reprojection-dense': (1.0, 'px', 'max'),
     # The share of the crop box's visible surface seen from two or more cameras.
     'completeness': (0.9, 'ratio', 'min'),
 }
@@ -36,8 +39,8 @@ ALIGNMENT_SPREAD_PERCENT = OVERALL_PERCENT
 #: Fewest images the Sim3 must use (#190: at least 3 shared images).
 ALIGNMENT_MIN_COUNT = 3
 
-OVERRIDABLE = ('marker-edge-length', 'marker-edge-length-max', 'holdout-marker-distance', 'reprojection', 'alignment',
-               'completeness', 'bbox')
+OVERRIDABLE = ('marker-edge-length', 'marker-edge-length-max', 'holdout-marker-distance', 'reprojection', 'reprojection-dense',
+               'alignment', 'completeness', 'bbox')
 
 
 @dataclass

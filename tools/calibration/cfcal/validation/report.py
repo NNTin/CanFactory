@@ -1,7 +1,7 @@
 """The short Markdown report `cfcal validate` writes next to the session, for humans and PRs (`<name>.validation.md`)."""
 from __future__ import annotations
 
-from cfcal.validation import REQUIRED
+from cfcal.validation import REQUIRED, dimensions
 
 ICON = {'pass': 'pass', 'fail': '**FAIL**', 'not_checked': '*not checked*'}
 VERDICT = {
@@ -20,10 +20,12 @@ def markdown(doc: dict, checks: list[dict], details: dict) -> str:
     title = session.get('title') or session.get('id') or 'calibration session'
     verdict = details['verdict']
     mesh = details['mesh']
-    lines = [f'# Validation: {title}', '', f'**{VERDICT[verdict]}**', '',
+    lines = [f'# Validation: {title}', '', f'**{VERDICT[verdict]}**', '', f'**{dimensions(checks)["message"]}**', '',
              f'- Mesh: `{mesh["file"]}`, {mesh["triangles"]} triangles, sha256 `{mesh["sha256"][:16]}…`',
              f'- Measured in: {details["meshFrame"]}',
-             f'- Session: `{session.get("id", "?")}`; written by cfcal validate (see the session’s provenance)', '']
+             (f'- Session: `{session["id"]}`' if session.get('id') else
+              '- Session: no id (the marker inventory has no `session` block; add one to name the session)')
+             + '; written by cfcal validate (see the session’s provenance)', '']
     overrides = details['tolerances']['overrides']
     if overrides:
         lines += ['> **Tolerances overridden:** ' + ', '.join(f'`{k}` = {v:g}' for k, v in sorted(overrides.items()))
@@ -67,5 +69,6 @@ def markdown(doc: dict, checks: list[dict], details: dict) -> str:
               '- The solver’s σ is a lower bound (#189: real errors sat 7–10 σ out); no result here rests on it.',
               '- The default tolerances are the owner’s target (#181): ±0.3 mm under 50 mm, ±0.5 % overall. They are never '
               'loosened silently; an override is listed above.',
-              '- Dimensions from this mesh may be marked `measured` only from checks that passed (#193).', '']
+              '- Dimensions from this mesh may be marked `measured` only from checks that passed (#193), and only along an '
+              'axis whose `bbox-*` check passed against an independent reference: the scale checks alone never back one (#194).', '']
     return '\n'.join(lines)

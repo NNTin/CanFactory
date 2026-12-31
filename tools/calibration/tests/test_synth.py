@@ -82,6 +82,27 @@ def test_refuses_a_non_empty_directory_unless_forced(tmp_path):
     assert (tmp_path / 'keep.txt').read_text() == 'mine'
 
 
+def test_handover_is_the_users_inputs_and_nothing_of_the_truth(tmp_path):
+    args = ['synth', '--seed', '1', '--width', '160', '--height', '120', '--focal', '140', '--images', '2', '--supersample', '1']
+    assert main([*args, '--out', str(tmp_path / 'plain')]) == 0
+    assert main([*args, '--out', str(tmp_path / 'scene'), '--handover', str(tmp_path / 'handover')]) == 0
+    # The truth does not depend on the handover, and the handover holds only the photos, the inventory and the camera.
+    assert files(tmp_path / 'plain') == files(tmp_path / 'scene')
+    handover = tmp_path / 'handover'
+    assert sorted(p.name for p in handover.iterdir()) == ['camera.json', 'inventory.json', 'photos']
+    truth = read_session(tmp_path / 'scene' / 'session.json')
+    for image in truth['images']:
+        assert (handover / 'photos' / Path(image['file']).name).read_bytes() == (tmp_path / 'scene' / image['file']).read_bytes()
+    inventory = read_session(handover / 'inventory.json')
+    assert inventory['kind'] == 'canfactory.marker-inventory' and inventory['markers'] == truth['markers']
+    assert set(inventory) == {'schemaVersion', 'kind', 'conventions', 'units', 'markers'}
+    assert json.loads((handover / 'camera.json').read_text()) == truth['cameras'][0]
+    # Never inside the truth, nor the truth inside it; not over earlier files without --force.
+    assert main([*args, '--out', str(tmp_path / 'x'), '--handover', str(tmp_path / 'x' / 'h')]) == 2
+    assert main([*args, '--out', str(tmp_path / 'y'), '--handover', str(handover)]) == 2
+    assert main([*args, '--out', str(tmp_path / 'y'), '--handover', str(handover), '--force']) == 0
+
+
 def test_spec_errors():
     with pytest.raises(SpecError, match='Unknown spec key'):
         resolve_spec('ring', {'camera': {'focal': 3}})
