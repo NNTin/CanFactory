@@ -3,11 +3,16 @@
     CFCAL_DENSE_INTEGRATION=1 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m pytest -m integration \\
       tools/calibration/tests/test_run_integration.py -s
 
-The scene is #190's integration scene (`ring`, seed 7: a textured 60 × 45 × 50 mm box among 8 tags of 40–60 mm, 24 cameras
-at 960 × 720), handed over as a user would (photos, inventory, camera). One `cfcal run` goes from the photos to the bundle:
-detect → solve → dense (option A) → mesh-clean → validate → bundle, with the true box's size as `--expect`. Every check is
-asserted, and the numbers and runtimes are written to $CFCAL_RUN_REPORT (default: the test's tmp dir). About 25 minutes on the
-NUC's two threads, most of it DensifyPointCloud.
+Exactly docs/calibration-workflow.md's rehearsal: #190's integration scene (`ring`, seed 7: a textured 60 × 45 × 50 mm box
+among 8 tags of 40–60 mm, 24 cameras at 960 × 720) written with `cfcal synth --handover`, then one `cfcal run` from the
+handover (photos, inventory, camera) with the box's 60 × 45 × 50 mm as `--expect`.
+
+The recorded result, which this test pins (owner decision on #194): the scale is right and the size is not. Every scale,
+alignment, reprojection, integrity and completeness check passes, and the bounding-box checks fail: mesh-clean leaves a skirt
+where the dense surface meets the table (4–5 mm in x and y), and above it the surface noise of about 0.35 mm/px reads the box
+0.5–1.4 mm large, over the owner's ±0.3 mm. So `cfcal run` stops at validate (FAIL) and nothing is bundled. A change that makes
+the size pass must update this test and the doc's "Expected" together. The numbers and runtimes go to $CFCAL_RUN_REPORT
+(default: the test's tmp dir). About 22 minutes on the NUC's two threads, most of it DensifyPointCloud.
 """
 from __future__ import annotations
 
@@ -37,21 +42,19 @@ def test_photos_to_bundle_with_the_engines(tmp_path):
     base = tmp_path
     (base / 'spec.json').write_text(json.dumps(SPEC))
     started = time.monotonic()
-    assert main(['synth', '--preset', 'ring', '--seed', str(SEED), '--spec', str(base / 'spec.json'), '--out', str(base / 'scene')]) == 0
-    truth = read_session(base / 'scene' / 'session.json')
-    (base / 'inventory.json').write_text(json.dumps({
-        'schemaVersion': 1, 'kind': 'canfactory.marker-inventory', 'conventions': 'canfactory-calibration-v1',
-        'units': truth['units'], 'markers': truth['markers']}))
-    (base / 'camera.json').write_text(json.dumps(truth['cameras'][0]))
-    anchor = truth['solution']['components'][0]['anchor']['markerId']
-    size = bbox_upright(meshes.load(base / 'scene' / 'object.stl').vertices)[0]
-    expect = [a for axis, v in zip('xyz', size) for a in ('--expect', f'{axis}={v:.4f}')]
+    assert main(['synth', '--preset', 'ring', '--seed', str(SEED), '--spec', str(base / 'spec.json'), '--out', str(base / 'truth'),
+                 '--handover', str(base / 'handover')]) == 0
+    truth = read_session(base / 'truth' / 'session.json')
+    size = bbox_upright(meshes.load(base / 'truth' / 'object.stl').vertices)[0]
+    assert [round(float(v), 3) for v in size] == [60, 45, 50]  # the doc's reference dimensions
     rendered = time.monotonic() - started
 
-    work, bundle = base / 'work', base / 'bundle'
-    code = main(['run', str(base / 'scene' / 'images'), '--inventory', str(base / 'inventory.json'), '-o', str(work),
-                 '--camera', str(base / 'camera.json'), '--anchor', str(anchor), '--ground-anchor', *expect,
-                 '--bbox-frame', 'upright', '--name', 'synthetic-ring-box', '--bundle-out', str(bundle)])
+    work, bundle, h = base / 'work', base / 'bundle', base / 'handover'
+    # The doc's command, word for word apart from the paths.
+    code = main(['run', str(h / 'photos'), '--inventory', str(h / 'inventory.json'), '-o', str(work),
+                 '--camera', str(h / 'camera.json'), '--ground-anchor',
+                 '--expect', 'x=60', '--expect', 'y=45', '--expect', 'z=50', '--bbox-frame', 'upright',
+                 '--name', 'synthetic-ring-box', '--bundle-out', str(bundle)])
     seconds = time.monotonic() - started - rendered
 
     validated = read_session(work / 'dense' / 'validated.json')
@@ -59,6 +62,7 @@ def test_photos_to_bundle_with_the_engines(tmp_path):
     dense = read_session(work / 'dense' / 'session.json')['extensions']['cfcal.dense']
     report = {
         'scene': {'preset': 'ring', 'seed': SEED, 'spec': SPEC, 'images': len(truth['images']), 'trueSizeMm': [round(float(v), 4) for v in size]},
+        'measuredSizeMm': validated['extensions']['cfcal.validate']['bbox']['sizeMm'],
         'exit': code, 'verdict': validated['extensions']['cfcal.validate']['verdict'],
         'checks': {k: {f: c[f] for f in ('status', 'value', 'tolerance', 'unit') if f in c} for k, c in checks.items()},
         'dense': {'alignment': dense['alignment'] if 'alignment' in dense else None, 'sparse': dense['sparse'],
@@ -71,9 +75,15 @@ def test_photos_to_bundle_with_the_engines(tmp_path):
     path.write_text(json.dumps(report, indent=2))
     print(f'\nreport: {path}\n' + json.dumps({k: v for k, v in report.items() if k != 'log'}, indent=2))
 
-    assert code == 0, report['log']['stopped']
-    assert report['verdict'] == 'pass'
-    for check in REQUIRED + ('reprojection-dense', 'bbox', 'bbox-x', 'bbox-y', 'bbox-z'):
+    # Every check but the size passes: the frame is metric and the mesh is closed and covered.
+    for check in REQUIRED + ('reprojection-dense',):
         assert checks[check]['status'] == 'pass', checks[check]
-    assert sorted(p.name for p in bundle.iterdir()) == ['synthetic-ring-box.calibration.json', 'synthetic-ring-box.stl',
-                                                        'synthetic-ring-box.validation.md']
+    assert abs(checks['marker-edge-length']['value']) < 0.1  # %, against the true sizes
+    # The size fails, honestly, and the run stops there: no bundle.
+    for check in ('bbox', 'bbox-x', 'bbox-y', 'bbox-z'):
+        assert checks[check]['status'] == 'fail', checks[check]
+    x, y, z = report['measuredSizeMm']
+    assert 62 < x < 66 and 48 < y < 52 and 50 < z < 51.5, report['measuredSizeMm']  # the skirt and the surface bias
+    assert report['verdict'] == 'fail' and code == 1
+    assert report['log']['stopped']['step'] == 'validate' and 'Validation FAILED: bbox' in report['log']['stopped']['reason']
+    assert not bundle.exists()
