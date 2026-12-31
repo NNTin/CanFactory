@@ -1,6 +1,20 @@
 import { Type, type Static } from 'typebox';
 
 /**
+ * A reconstruction bundle (docs/adding-parts.md, “Measured dimensions”): what an agent commits for an object measured with the
+ * calibration tools (#181). Three files side by side in a `references/` directory next to the part (or a model’s `reference/`),
+ * all paths relative to the repository root: the validated mesh, the reduced session that recorded and validated it, and the
+ * validation report `cfcal validate` wrote. A `calibration` source carries one.
+ */
+export const ReconstructionBundleRefSchema = Type.Object({
+  sessionId: Type.String({ description: 'The calibration session’s `session.id`.' }),
+  session: Type.String({ pattern: '\\.calibration\\.json$', description: 'The reduced session, `<name>.calibration.json`: markers, cameras, images (metadata only), solution, reconstruction and validation, without the per-image observations.' }),
+  report: Type.String({ pattern: '\\.validation\\.md$', description: 'The Markdown report of `cfcal validate`, `<name>.validation.md`.' }),
+  mesh: Type.String({ pattern: '\\.stl$', description: 'The validated mesh, `<name>.stl`, in mm: the session’s `reconstruction.mesh`, byte for byte.' }),
+}, { additionalProperties: false });
+export type ReconstructionBundleRef = Static<typeof ReconstructionBundleRefSchema>;
+
+/**
  * Where a value comes from. Primary sources are preferred: the standard itself for standard parts, the manufacturer for a
  * product. A standard's text is paywalled, so its numbers are usually read from a published table of it; that table is cited as a
  * `reference` next to the standard, so that anyone can check where each number was read.
@@ -10,10 +24,11 @@ export const PartSourceSchema = Type.Object({
   title: Type.String(),
   publisher: Type.String({ description: 'Who publishes it, e.g. “ISO” or “supermagnete (Webcraft GmbH)”.' }),
   url: Type.Union([Type.String(), Type.Null()]),
-  kind: Type.Union([Type.Literal('standard'), Type.Literal('manufacturer'), Type.Literal('reference')], {
-    description: '`standard`: the standard that defines the part. `manufacturer`: the maker’s own data sheet or product page. `reference`: a published copy of a standard’s table, or other secondary data.',
+  kind: Type.Union([Type.Literal('standard'), Type.Literal('manufacturer'), Type.Literal('reference'), Type.Literal('calibration')], {
+    description: '`standard`: the standard that defines the part. `manufacturer`: the maker’s own data sheet or product page. `reference`: a published copy of a standard’s table, or other secondary data. `calibration`: a CanFactory calibration session (docs/calibration.md), committed as a reconstruction bundle; it backs `measured` dimensions and nothing else.',
   }),
-  accessed: Type.String({ description: 'The date the values were read from it (ISO 8601), for web pages that can change.' }),
+  accessed: Type.String({ description: 'The date the values were read from it (ISO 8601), for web pages that can change. For a calibration session, the day it was validated.' }),
+  calibration: Type.Optional(ReconstructionBundleRefSchema),
 }, { additionalProperties: false });
 export type PartSource = Static<typeof PartSourceSchema>;
 
@@ -22,10 +37,12 @@ export const DimensionSchema = Type.Object({
   value: Type.Number({ description: 'Nominal value in mm.' }),
   min: Type.Union([Type.Number(), Type.Null()], { description: 'Smallest allowed value in mm, when known.' }),
   max: Type.Union([Type.Number(), Type.Null()], { description: 'Largest allowed value in mm, when known.' }),
-  basis: Type.Union([Type.Literal('standard'), Type.Literal('manufacturer'), Type.Literal('estimated')], {
-    description: '`standard`: from the part’s standard. `manufacturer`: from the maker’s data. `estimated`: no published figure; estimated (e.g. from photographs), as `source` explains.',
+  basis: Type.Union([Type.Literal('standard'), Type.Literal('manufacturer'), Type.Literal('estimated'), Type.Literal('measured')], {
+    description: '`standard`: from the part’s standard. `manufacturer`: from the maker’s data. `estimated`: no published figure; estimated (e.g. from photographs), as `source` explains. `measured`: measured from a CanFactory calibration session: `source` is a `calibration` source, `uncertainty` its ± and `checks` the validation checks it rests on, all of which passed.',
   }),
   source: Type.String({ description: 'The id of the source it was read from.' }),
+  uncertainty: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: 'For a `measured` value: its ± in mm, never less than the owner’s target for its length (±0.3 mm under 50 mm, else ±0.5 %) nor than the tolerance of a bbox check it cites.' })),
+  checks: Type.Optional(Type.Array(Type.String(), { minItems: 1, description: 'For a `measured` value: the ids of the session’s `validation.checks` it rests on (e.g. "bbox-x", "marker-edge-length-max"). Each one passed; never one that failed or was not checked.' })),
 }, { additionalProperties: false });
 export type Dimension = Static<typeof DimensionSchema>;
 

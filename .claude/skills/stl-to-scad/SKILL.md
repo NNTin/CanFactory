@@ -1,6 +1,6 @@
 ---
 name: stl-to-scad
-description: Reconstruct an STL as a parametric, self-contained OpenSCAD file and prove it matches the source (bounding box, volume, IoU, one closed manifold body). Use when a Canfactory model arrives as STL-only assets (e.g. models/moss-planter/reference) or when an STL must become an editable generator.
+description: Reconstruct an STL as a parametric, self-contained OpenSCAD file and prove it matches the source (bounding box, volume, IoU, one closed manifold body). Use when a Canfactory model arrives as STL-only assets (e.g. models/moss-planter/reference), when an STL must become an editable generator, or when a calibration reconstruction bundle (<name>.stl, .calibration.json, .validation.md) must become a part with measured dimensions.
 ---
 
 # STL to SCAD
@@ -48,6 +48,31 @@ OpenSCAD runtime (`selectRunner` in `packages/server/src/openscad.ts`), first ma
 5. **Fix manifold problems by construction**, not by nudging numbers: see "Pitfalls" in reference.md.
 6. **Record**: put every pair in `manifest.json`, run `verify --manifest ... --report .../VERIFICATION.md`, update
    `ATTRIBUTION.md`, and mention any accepted deviation.
+
+## From a reconstruction bundle (calibration, #181)
+
+A mesh measured with the calibration tools arrives as a **reconstruction bundle** written by `cfcal bundle`:
+`references/<name>.stl`, the reduced `<name>.calibration.json` and `<name>.validation.md`
+([docs/adding-parts.md, "Measured dimensions"](../../../docs/adding-parts.md#measured-dimensions) has the full handoff). It is a
+**scanned reference**. Work as above, and also:
+
+1. **Read the report first.** Go on only if it says **PASS**. A FAIL or INCOMPLETE bundle is not a reference: stop and report
+   it (`reconstruction-validation` skill). Never edit the bundle: the STL's sha256 is the validated mesh's, and
+   `measured.test.ts` checks it.
+2. **The mesh is in the session's world frame**, turned and moved. Model the part in its own frame (centred, base on z = 0) and
+   add `RECONSTRUCTION_POSE = false;` with the placement the reconstruction found (`bbox` turn in
+   `extensions["cfcal.validate"].bbox.turnDeg`, then the translation). Then `verify <scad> <name>.stl -D RECONSTRUCTION_POSE=true`.
+   The default render stays upright for the library.
+3. **The acceptance gates above still apply.** A scan is noisier than CAD, so expect a lower IoU on small rounded features,
+   report the actual values and never loosen a gate silently.
+4. **Measured dimensions come from passed checks only.** A named value in the SCAD may become a `measured` dimension of the
+   part when the checks it rests on passed: its `bbox-*` check if one was run, else the scale checks
+   (`marker-edge-length-max`, `holdout-marker-distance`, `mesh-integrity`). Its `uncertainty` is never tighter than the target
+   (±0.3 mm under 50 mm, else ±0.5 %) nor than a cited `bbox-*` check's tolerance. A value checked by nothing, or by a check that failed
+   or was `not_checked`, stays `estimated`, with a source that says so.
+5. **Record** the verification next to the SCAD (`manifest.json`, `VERIFICATION.md`), as for any reconstruction.
+
+Worked example: `packages/contracts/src/parts/fixtures/` (the synthetic box of #186's `ring-seed-1`).
 
 ## Wall patterns (relief)
 

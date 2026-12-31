@@ -2126,6 +2126,10 @@ main {
   background: #f6e2c9;
   color: #8a5a1c;
 }
+.basis-measured {
+  background: #e6e0f1;
+  color: #5b4a86;
+}
 .part-attributes {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));

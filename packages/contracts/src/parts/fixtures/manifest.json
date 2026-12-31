@@ -1,0 +1,19 @@
+{
+  "title": "Synthetic calibration box: reconstruction bundle to SCAD verification",
+  "tolerance": { "size": 0.1, "volume": 0.02, "iou": 0.96 },
+  "cellSize": 0.2,
+  "notes": [
+    "The source is the reconstruction bundle `references/synthetic-box.*` (cfcal bundle; `cfcal validate` verdict PASS).",
+    "Its mesh is in the calibration session's world frame, so the SCAD is verified in the placement the reconstruction found",
+    "(`RECONSTRUCTION_POSE=true`); the library draws it upright."
+  ],
+  "parts": [
+    {
+      "name": "synthetic-box",
+      "scad": "synthetic-box.scad",
+      "stl": "references/synthetic-box.stl",
+      "defines": { "RECONSTRUCTION_POSE": "true" },
+      "sourceSha256": "e90ce28eb3daaacb2d9af3c3a41a6e907e841fe6715b28948f7d921a54bf55ba"
+    }
+  ]
+}
