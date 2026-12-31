@@ -7,6 +7,7 @@ generator of synthetic scenes with known ground truth that every later tool is t
 photos into observations; `cfcal intrinsics` (#188) calibrates the camera; `cfcal solve` (#189) finds the camera and marker
 poses at metric scale; `cfcal dense` (#190) reconstructs the object's mesh in that metric frame with COLMAP and OpenMVS;
 poses at metric scale; `cfcal mesh-clean` and `cfcal validate -o` (#192) clean a reconstructed mesh and validate it metrically;
+`cfcal bundle` (#193) writes the reconstruction bundle that brings a validated mesh into the parts library;
 … follow.
 
 Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, outside the web, api and worker dependencies.
@@ -25,6 +26,7 @@ Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, out
 - [cfcal dense](#cfcal-dense)
 - [cfcal mesh-clean](#cfcal-mesh-clean)
 - [cfcal validate](#cfcal-validate)
+- [cfcal bundle](#cfcal-bundle)
 - [Notes](#notes)
 
 ## Setup
@@ -62,6 +64,7 @@ job (AGENTS.md). `CFCAL_THREADS=1` lowers it; nothing raises it. On the NUC, sta
 | `cfcal intrinsics save\|list\|apply`, `estimate` | Camera profiles, and the EXIF fallback without one ([below](#profiles)). |
 | `cfcal solve FILE -o FILE` | Camera and marker poses, metric, with σ, outliers and diagnostics ([below](#cfcal-solve)). |
 | `cfcal dense FILE --images DIR -o WORKDIR` | COLMAP SfM aligned to the marker frame (or `--fixed-poses`), then an OpenMVS mesh in mm ([below](#cfcal-dense)). |
+| `cfcal bundle FILE --name NAME --out DIR` | The reconstruction bundle of a validated (PASS) session: STL, reduced session and report ([below](#cfcal-bundle)). |
 | `cfcal synth-board --layout FILE --seed N --out DIR` | Synthetic photos of a marker sheet with known K and distortion ([below](#synthetic-board-views)). |
 
 Later issues add their commands as modules in `cfcal/commands/`, each with `NAME`, `HELP`, `configure(parser)` and
@@ -923,6 +926,28 @@ length rule; occlusion in `completeness`. `tests/test_mesh_clean.py` cleans a de
 with a table, a marker card on a stand, a floating speck, two holes and a face wound backwards) back to the proxy's exact volume,
 and checks what each operation logged. On ring-seed-1, `cfcal validate` takes about 6 s, mostly the five re-solves; on a
 60-image scene each re-solve takes about 12 s.
+
+## cfcal bundle
+
+```sh
+PYTHONPATH=tools/calibration .data/calibration-tools/bin/python -m cfcal bundle session.json --name <part-id> \
+  --out parts/everyday-objects/references
+```
+
+writes the **reconstruction bundle** an agent commits for a validated reconstruction. Three files with one base name, side by
+side:
+
+| File | What |
+| --- | --- |
+| `<name>.stl` | The mesh of `reconstruction.mesh`, byte for byte. Its sha256 must match the recorded one, or `bundle` refuses (exit 2). |
+| `<name>.calibration.json` | The session, reduced: `schemaVersion`, `kind`, `conventions`, `units`, `session`, `markers`, `cameras`, `images` (metadata only: no photo is copied), `solution`, `reconstruction` (the mesh renamed to `<name>.stl`), `validation` and `provenance`, plus a `bundle` step. Of the extensions only `cfcal.validate` is kept. The per-image `observations` and every other extension (`cfcal.synth`, `cfcal.mesh-clean`…) are dropped, and the provenance note counts them. It is validated before it is written. |
+| `<name>.validation.md` | `cfcal validate`'s report, written again from the stored checks and details so that it names `<name>.stl`. |
+
+**Only a PASS is bundled.** The verdict is recomputed from `validation.checks` (no fail, every required check pass), and
+`extensions["cfcal.validate"].verdict` must say pass too. Otherwise `bundle` names the checks that did not pass and exits 1.
+An existing bundle of that name is replaced only with `--force`. The parts library's side of the contract is
+`packages/contracts/src/parts/measured.ts`, and docs/adding-parts.md ("Measured dimensions") covers the full handoff.
+`tests/test_bundle.py` bundles ring-seed-1 after the validation of `tests/test_validate.py` and refuses an incomplete one.
 
 ## Notes
 

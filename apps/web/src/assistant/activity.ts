@@ -75,10 +75,11 @@ export function describeSearch(result: z.output<typeof searchResult>, input: Inp
 
 export function describePart(result: z.output<typeof partResult>): Summary {
   const estimated = result.dimensions.filter(dimension => dimension.basis === 'estimated').length;
+  const measured = result.dimensions.filter(dimension => dimension.basis === 'measured').length;
   return {
     status: 'ok',
     title: `${result.title} (${result.id}), ${plural(result.dimensions.length, 'dimension')} from ${plural(result.sources.length, 'source')}`,
-    details: [`Family: ${result.family}${result.prototypeBoard ? ' (a prototype board: read its layout for the holes)' : ''}`, ...(estimated > 0 ? [`${estimated} of the dimensions are estimated`] : [])],
+    details: [`Family: ${result.family}${result.prototypeBoard ? ' (a prototype board: read its layout for the holes)' : ''}`, ...(estimated > 0 ? [`${estimated} of the dimensions are estimated`] : []), ...(measured > 0 ? [`${measured} of the dimensions are measured from a validated calibration session (each with its ± uncertainty)`] : [])],
   };
 }
 

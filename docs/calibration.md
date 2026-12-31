@@ -390,6 +390,10 @@ under 50 mm, ±0.5 % overall), and a Markdown report beside the session. What ea
 [tools/calibration/README.md, "cfcal validate"](../tools/calibration/README.md#cfcal-validate) and the
 `reconstruction-validation` skill.
 
+A validated reconstruction (verdict PASS) enters CanFactory as a part with `measured` dimensions. `cfcal bundle` writes its
+**reconstruction bundle**: the STL, this document reduced (without `observations`) as `<name>.calibration.json`, and the
+report. See [adding-parts.md, "Measured dimensions"](adding-parts.md#measured-dimensions).
+
 ### `provenance[]`
 
 `tool` (e.g. `canfactory-web`, `cfcal`), `version`, `step` (a slug: `inventory`, `detect`, `intrinsics`, `solve`, `dense`,

@@ -21,8 +21,8 @@ export const searchResult = z.object({ total: z.number(), parts: z.array(z.objec
 export const partResult = z.object({
   ...partSummary, aliases: z.array(z.string()), description: z.string(), notes: nullable(z.string()), standard: nullable(z.string()),
   product: nullable(z.object({ manufacturer: z.string(), sku: z.string(), url: z.string() })), attributes: z.record(z.string(), z.string()),
-  dimensions: z.array(z.object({ key: z.string(), label: z.string(), value: z.number(), min: nullable(z.number()), max: nullable(z.number()), basis: z.enum(['standard', 'manufacturer', 'estimated']), source: z.string() })),
-  sources: z.array(z.object({ id: z.string(), title: z.string(), publisher: z.string(), kind: z.enum(['standard', 'manufacturer', 'reference']), url: nullable(z.string()) })),
+  dimensions: z.array(z.object({ key: z.string(), label: z.string(), value: z.number(), min: nullable(z.number()), max: nullable(z.number()), basis: z.enum(['standard', 'manufacturer', 'estimated', 'measured']), source: z.string(), uncertainty: z.number().optional(), checks: z.array(z.string()).optional() })),
+  sources: z.array(z.object({ id: z.string(), title: z.string(), publisher: z.string(), kind: z.enum(['standard', 'manufacturer', 'reference', 'calibration']), url: nullable(z.string()) })),
   prototypeBoard: z.boolean(),
 });
 

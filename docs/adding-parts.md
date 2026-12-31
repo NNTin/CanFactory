@@ -21,9 +21,11 @@ description), and shows the selected part's dimensions, sources and the models t
   an ISO standard replaced), a `description` that tells it apart from its neighbours, the `standard` that defines it or the
   `product` (manufacturer, article number, page), `attributes`, `dimensions`, `sources`, `notes`, and its `preview`.
 - **`Dimension`**: the nominal `value` in mm, `min` and `max` when the source gives them, the `basis` (`standard`,
-  `manufacturer` or `estimated`) and the `source` it was read from. The nominal value may lie outside its limits: an m6 pin is
+  `manufacturer`, `estimated` or `measured`) and the `source` it was read from. A `measured` value also carries its
+  `uncertainty` (± mm) and the validation `checks` it rests on ([below](#measured-dimensions)). The nominal value may lie outside its limits: an m6 pin is
   always oversize, and a hex socket is wider than its key. Design against the limit that matters: a pocket takes the `max`.
-- **`PartSource`**: every source, by id, in `sources.ts`: its title, publisher, URL, `kind` and the date it was read.
+- **`PartSource`**: every source, by id, in `sources.ts`: its title, publisher, URL, `kind` and the date it was read. A
+  `calibration` source also carries `calibration`, the reconstruction bundle it stands for.
 
 ## Sources
 
@@ -37,6 +39,8 @@ Prefer primary sources, and say where every number was read:
 - A **product** cites its manufacturer (`kind: 'manufacturer'`): the article's own page or data sheet (supermagnete), or the
   maker's dimension drawing (CNC Kitchen's table, ruthex's packaging drawings).
 - A value no one publishes is `estimated`, with a source that explains how (the lighter's oval, from photographs).
+- A value **measured from a CanFactory calibration session** is `measured`, with a `calibration` source: the session's
+  reconstruction bundle, whose validation passed ([Measured dimensions](#measured-dimensions)).
 
 Only the published values are used; a standard's text is never reproduced.
 
@@ -384,6 +388,67 @@ cross-section and the temperature as numbers.
 The test checks that `D` is about `d` plus two walls with its value inside its limits, that the conductor and the
 cross-section match the gauge, and the channel width. The preview draws a 40 mm piece lying along X, its ends stripped for
 5 mm, at the insulation's largest diameter.
+
+## Measured dimensions
+
+An object measured with the calibration workflow (the Calibration epic, #181: printed tag36h11 markers, photos, `cfcal`) enters
+the library as an ordinary part, whose dimensions are `measured`. Nothing is uploaded and the web app runs no photogrammetry:
+an agent commits the result, and `measured.test.ts` checks it. The owner's accuracy target applies (#181, question 9): ±0.3 mm
+on features under 50 mm and ±0.5 % overall.
+
+**`basis: 'measured'`** means *measured from a CanFactory calibration session*. Such a dimension has
+
+- `source`: a source of `kind: 'calibration'` in `sources.ts`, whose `calibration` names the session (`sessionId`) and the
+  bundle's three files (`session`, `report`, `mesh`, paths from the repository root);
+- `uncertainty`: its ± in mm. Never tighter than the target for its length (`lengthToleranceMm`: 0.3 mm under 50 mm, else
+  0.5 %), which is what the scale checks validate, nor than the tolerance of a `bbox-*` check it cites;
+- `checks`: the ids of the session's `validation.checks` it rests on. Each must have **passed**. A check that failed or was
+  `not_checked` never backs a measured value. A dimension the reconstruction was checked on directly cites that check
+  (`bbox-x` for a width given to `cfcal validate --expect`), and its value must agree with what that check measured. A
+  dimension read off the validated mesh (a clip's thickness) cites the scale checks it rests on: `marker-edge-length-max`,
+  `holdout-marker-distance` and `mesh-integrity`;
+- `min` and `max`: `null`, unless a published tolerance exists as well. The uncertainty is not a tolerance of the part.
+
+The parts page shows such a value as **Measured ±u**, with the session and the checks in its tooltip.
+
+### The reconstruction bundle
+
+What an agent commits, side by side in a `references/` directory next to the part (`parts/<directory>/references/`; for a
+model, its existing `models/<id>/reference/`), all with one base name, usually the part id:
+
+| File | What |
+| --- | --- |
+| `<name>.stl` | The validated mesh, in mm, byte for byte: its sha256 is the session's `reconstruction.mesh.sha256`. |
+| `<name>.calibration.json` | The session, reduced: markers, cameras, images (their metadata; the photos are not committed), solution, reconstruction and validation, with the provenance and `extensions["cfcal.validate"]`. The per-image `observations` and every other extension (the bulky part) are dropped. It is still a valid `canfactory.calibration-session` ([calibration.md](calibration.md)). |
+| `<name>.validation.md` | The report of `cfcal validate`, saying **PASS**. |
+
+`cfcal bundle` writes it (tools/calibration/README.md, “cfcal bundle”), and only from a session whose verdict is PASS. Photos
+are excluded by default. Commit one only when it shows something the numbers cannot, keep it small (a downscaled JPEG well
+under 200 KB), and put it beside the bundle as `<name>.photo-<n>.jpg`.
+
+### The handoff
+
+1. **Reconstruct and validate** with the calibration skills: `apriltag-detection`, `camera-calibration`,
+   `marker-reconstruction`, the dense step (#190), then `reconstruction-validation` (`cfcal mesh-clean`,
+   `cfcal validate -o`). Give `--expect` for every dimension measured independently (calipers, the maker's figure): those
+   become the `bbox-*` checks. Use the mesh only if the verdict is **PASS**, with no tolerance loosened.
+2. **Bundle it:** `cfcal bundle <session> --name <part-id> --out parts/<directory>/references`.
+3. **Add the source** to `sources.ts`: `kind: 'calibration'`, `url: null` (or the report's URL on GitHub), `accessed` the day
+   it was validated, and `calibration: { sessionId, session, report, mesh }`.
+4. **Make the editable SCAD** with the [`stl-to-scad` skill](../.claude/skills/stl-to-scad/SKILL.md), with the bundle's STL as
+   the scanned reference. The SCAD is `parts/<directory>/<part-id>.scad`, its dimensions as named values. The STL beside it is
+   rendered from it, as for every STL preview ([Previews](#previews)). Verify it against the bundle's STL. The mesh is in the
+   session's world frame, so the SCAD places the part as the reconstruction did behind a switch
+   (`RECONSTRUCTION_POSE`, default `false`), and `verify -D RECONSTRUCTION_POSE=true` compares the two.
+5. **Add the part** with its measured dimensions: each one's `value` from the validated mesh or the check, its `uncertainty`,
+   its `checks`, and its `source` the new calibration source. Name the session in `notes`.
+6. `npm run check`. `measured.test.ts` reads the bundle and fails if a file is missing, the STL is not the one validated,
+   the session is not reduced, any check failed, a required check is not `pass` (verdict not PASS), a cited check did not
+   pass, or an uncertainty is tighter than the evidence.
+
+**Worked example:** `packages/contracts/src/parts/fixtures/` is #186's `ring-seed-1` box, taken through these steps by
+#192's tooling: `references/synthetic-box.*` (the bundle), `synthetic-box.scad` and its `VERIFICATION.md`, and
+`synthetic-box.ts` (the source and the part). It is a test fixture, not listed in the library.
 
 ## Previews
 

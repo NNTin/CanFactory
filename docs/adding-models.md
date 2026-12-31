@@ -34,6 +34,14 @@ and prove the result with `verify` (bounding box, volume, IoU and one closed man
 original in `reference/` together with a manifest and the generated `VERIFICATION.md`; `models/moss-planter/reference/`
 is the worked example.
 
+If the source is a **reconstruction** (an object measured with the calibration tools, #181), the STL comes in a
+reconstruction bundle: `<name>.stl`, the reduced `<name>.calibration.json` and the `<name>.validation.md` of
+`cfcal validate`, written by `cfcal bundle` into the model's `reference/` directory. Treat it as a scanned reference for the
+`stl-to-scad` skill, as above. Values the generator takes from it are measured only if the validation passed (verdict PASS),
+and only those backed by checks that passed. A real object that models are sized around belongs in the parts library
+instead, as an everyday object with `measured` dimensions. That is the usual destination (#181, question 7), and
+[adding-parts.md](adding-parts.md#measured-dimensions) walks through the full handoff.
+
 For STEP/STP sources, use the [`step-to-scad` skill](../.claude/skills/step-to-scad/SKILL.md)
 and `tools/step-to-scad/convert.py`. Inspect each BRep solid, preserve its source
 placement, and derive print and assembly transforms explicitly. A fixed technical

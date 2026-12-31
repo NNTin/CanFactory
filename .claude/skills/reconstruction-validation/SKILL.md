@@ -63,6 +63,10 @@ when the user asks, and tell them.
 
 Report the verdict and the table from `<name>.validation.md` (written beside the session) to the user; put it in the PR.
 
+On PASS, `cfcal bundle <session> --name <part-id> --out parts/<directory>/references` writes the reconstruction bundle to
+commit: the STL, the reduced session and the report. It refuses any other verdict. Then follow
+[docs/adding-parts.md, "Measured dimensions"](../../../docs/adding-parts.md#measured-dimensions) and the `stl-to-scad` skill.
+
 ## When a result must not be used
 
 - Any `fail`, or an `incomplete` verdict.

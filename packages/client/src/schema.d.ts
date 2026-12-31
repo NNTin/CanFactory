@@ -288,10 +288,14 @@ export interface operations {
                                     min: number | null;
                                     /** @description Largest allowed value in mm, when known. */
                                     max: number | null;
-                                    /** @description `standard`: from the part’s standard. `manufacturer`: from the maker’s data. `estimated`: no published figure; estimated (e.g. from photographs), as `source` explains. */
-                                    basis: "standard" | "manufacturer" | "estimated";
+                                    /** @description `standard`: from the part’s standard. `manufacturer`: from the maker’s data. `estimated`: no published figure; estimated (e.g. from photographs), as `source` explains. `measured`: measured from a CanFactory calibration session: `source` is a `calibration` source, `uncertainty` its ± and `checks` the validation checks it rests on, all of which passed. */
+                                    basis: "standard" | "manufacturer" | "estimated" | "measured";
                                     /** @description The id of the source it was read from. */
                                     source: string;
+                                    /** @description For a `measured` value: its ± in mm, never less than the owner’s target for its length (±0.3 mm under 50 mm, else ±0.5 %) nor than the tolerance of a bbox check it cites. */
+                                    uncertainty?: number;
+                                    /** @description For a `measured` value: the ids of the session’s `validation.checks` it rests on (e.g. "bbox-x", "marker-edge-length-max"). Each one passed; never one that failed or was not checked. */
+                                    checks?: string[];
                                 };
                             };
                             /** @description Ids of every source used for this part. */
@@ -334,10 +338,20 @@ export interface operations {
                             /** @description Who publishes it, e.g. “ISO” or “supermagnete (Webcraft GmbH)”. */
                             publisher: string;
                             url: string | null;
-                            /** @description `standard`: the standard that defines the part. `manufacturer`: the maker’s own data sheet or product page. `reference`: a published copy of a standard’s table, or other secondary data. */
-                            kind: "standard" | "manufacturer" | "reference";
-                            /** @description The date the values were read from it (ISO 8601), for web pages that can change. */
+                            /** @description `standard`: the standard that defines the part. `manufacturer`: the maker’s own data sheet or product page. `reference`: a published copy of a standard’s table, or other secondary data. `calibration`: a CanFactory calibration session (docs/calibration.md), committed as a reconstruction bundle; it backs `measured` dimensions and nothing else. */
+                            kind: "standard" | "manufacturer" | "reference" | "calibration";
+                            /** @description The date the values were read from it (ISO 8601), for web pages that can change. For a calibration session, the day it was validated. */
                             accessed: string;
+                            calibration?: {
+                                /** @description The calibration session’s `session.id`. */
+                                sessionId: string;
+                                /** @description The reduced session, `<name>.calibration.json`: markers, cameras, images (metadata only), solution, reconstruction and validation, without the per-image observations. */
+                                session: string;
+                                /** @description The Markdown report of `cfcal validate`, `<name>.validation.md`. */
+                                report: string;
+                                /** @description The validated mesh, `<name>.stl`, in mm: the session’s `reconstruction.mesh`, byte for byte. */
+                                mesh: string;
+                            };
                         }[];
                         layout: string | null;
                     };
