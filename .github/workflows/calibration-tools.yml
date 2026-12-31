@@ -1,12 +1,19 @@
 name: Calibration tools
 
 # The Python calibration tools (tools/calibration, #186): pytest on synthetic data only. No COLMAP or OpenMVS
-# (#181, question 3).
+# (#181, question 3). Node and the repository's node_modules are installed too: cfcal validate's mesh-integrity check runs
+# CanFactory's own mesh gate through `npm run stl-scad -- inspect` (#192), and CFCAL_REQUIRE_MESH_GATE makes those tests
+# run here instead of skipping.
 on:
   push:
     branches: [develop]
     paths:
       - tools/calibration/**
+      - tools/stl-to-scad/**
+      - packages/server/src/mesh.ts
+      - packages/contracts/src/calibration/**
+      - package.json
+      - package-lock.json
       - docs/schemas/calibration-session.schema.json
       - docs/schemas/examples/**
       - .github/workflows/calibration-tools.yml
@@ -14,6 +21,11 @@ on:
     branches: [develop]
     paths:
       - tools/calibration/**
+      - tools/stl-to-scad/**
+      - packages/server/src/mesh.ts
+      - packages/contracts/src/calibration/**
+      - package.json
+      - package-lock.json
       - docs/schemas/calibration-session.schema.json
       - docs/schemas/examples/**
       - .github/workflows/calibration-tools.yml
@@ -34,9 +46,22 @@ jobs:
     env:
       # The tools' own budget (tools/calibration/README.md): at most two threads.
       CFCAL_THREADS: '2'
+      CFCAL_REQUIRE_MESH_GATE: '1'
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.3
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install Node dependencies (CanFactory's mesh gate)
+        run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Python
         uses: actions/setup-python@v5

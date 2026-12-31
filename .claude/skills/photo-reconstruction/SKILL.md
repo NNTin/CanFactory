@@ -9,7 +9,8 @@ description: 3D model reconstruction from a user's photos with `cfcal dense` —
 the geometry from image features (it does not see the AprilTags); the marker solution supplies the metric frame.
 
 Full reference: `tools/calibration/README.md`, sections "Engines" and "cfcal dense". Before it: the `marker-reconstruction`
-skill (`cfcal solve`). After it: validation (#192) judges the result. This step only reports numbers.
+skill (`cfcal solve`). After it: `cfcal mesh-clean` and `cfcal validate` (the `reconstruction-validation` skill, #192)
+judge the result. This step only reports numbers.
 
 ## What it needs
 
@@ -58,8 +59,8 @@ downscale:
 2. **The independent scale check.** `extensions["cfcal.dense"].markerCheck` triangulates every marker's four corners in the
    aligned model, from the observations and the model's own cameras. Its `edgeRelErrorMedian` and `edgeRelErrorMaxAbs`
    compare the triangulated edges with the printed sizes. Over 0.5 % fails the epic's target, so do not report the mesh as
-   metric. `solutionRmsMm` compares the corners with the solve's markers. **#192 (validation) uses these numbers. Until it
-   has passed, say "unvalidated".**
+   metric. `solutionRmsMm` compares the corners with the solve's markers. These are a preview: `cfcal validate` re-measures
+   them independently. **Until it has passed, say "unvalidated".**
 3. **Registration.** `extensions["cfcal.dense"].sparse`: `registeredImages` out of `images`, `unregistered`, `points` and
    `meanReprojectionErrorPx` (below about 1 px is healthy). Unregistered photos contribute nothing.
 4. **The mesh.** `reconstruction.mesh` is `mesh.stl`, in the world frame, in mm, with its `bboxMm`. It still contains the
@@ -82,5 +83,18 @@ downscale:
 | Very long runtime | Full-resolution phone photos | `--max-image-size`, `--dense-max-image-size`, `--resolution-level 2`. |
 | `point_triangulator moved a camera` | The engine did not hold the poses (a version change) | Report it. Do not use the output. |
 
-Report the alignment RMS and inliers, the marker-edge errors, the registered images and the runtime, and say that #192's
-validation is still to come.
+## Then validate (#192)
+
+```sh
+PYTHONPATH=tools/calibration .data/calibration-tools/bin/python -m cfcal mesh-clean work/session.json -o work/cleaned.json \
+  --stl work/object.stl --remove-support --remove-markers --cap-support
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal validate work/cleaned.json -o work/validated.json \
+  --model work/<extensions["cfcal.dense"].validateModel>
+```
+
+Always pass `--model`, the path in `extensions["cfcal.dense"].validateModel`. For option A that is the COLMAP model
+**before** the Sim3 (`colmap/sparse-txt/N`), because validate applies `worldFromModel` itself. Giving it the already aligned
+model would apply the Sim3 twice. Then follow the `reconstruction-validation` skill.
+
+Report the alignment RMS and inliers, the marker-edge errors, the registered images and the runtime. Until `cfcal validate`
+has passed, call the mesh unvalidated.

@@ -293,9 +293,13 @@ def reconstruct(doc: dict, images_dir: Path, workdir: Path, options: Options, ru
         alignment_report = fixed_poses_option_b(runner, workdir, poses, names, cameras,
                                                 {i['name']: i['cameraId'] for i in selected}, options)
         sim3 = Sim3(1.0, np.eye(3), np.zeros(3))
+        # The model is the world: its text copy is what `cfcal validate --model` maps through the identity worldFromModel.
+        validate_model = 'colmap/aligned-txt'
     else:
         model_path, sparse_info = sparse_sfm(runner, workdir, options)
         sim3, alignment_report = align_option_a(runner, workdir, model_path, poses, names, options)
+        # `cfcal validate --model` takes the model before the Sim3 and applies worldFromModel itself (#192).
+        validate_model = model_path.replace('colmap/sparse/', 'colmap/sparse-txt/')
     aligned = read_model(workdir / 'colmap' / 'aligned-txt')
     registered = {image_id for image_id, name in names.items() if name in aligned.images}
     sparse_info.update({'registeredImages': len(registered), 'images': len(selected), 'points': aligned.points,
@@ -317,11 +321,11 @@ def reconstruct(doc: dict, images_dir: Path, workdir: Path, options: Options, ru
     else:
         rms_mm = alignment_report['rmsMm']
         count = alignment_report['inliers']
-    alignment = {'method': alignment_report['method'], 'rmsMm': _clean(max(0.0, rms_mm), 4), 'count': int(count)}
-    if not options.fixed_poses:
-        q = matrix_to_quat(sim3.R)
-        alignment['worldFromModel'] = {'q': [_clean(float(v), 12) for v in q / np.linalg.norm(q)],
-                                       'tMm': [_clean(float(v), 6) for v in sim3.t], 'scale': float(sim3.scale)}
+    # B records the identity: its model was built in the world frame, so #192 measures it like A's.
+    q = matrix_to_quat(sim3.R)
+    alignment = {'method': alignment_report['method'], 'rmsMm': _clean(max(0.0, rms_mm), 4), 'count': int(count),
+                 'worldFromModel': {'q': [_clean(float(v), 12) for v in q / np.linalg.norm(q)],
+                                    'tMm': [_clean(float(v), 6) for v in sim3.t], 'scale': float(sim3.scale)}}
 
     doc['reconstruction'] = {
         'componentId': component,
@@ -344,6 +348,7 @@ def reconstruct(doc: dict, images_dir: Path, workdir: Path, options: Options, ru
         'alignment': alignment_report,
         'sparse': sparse_info,
         'markerCheck': check,
+        'validateModel': validate_model,
         'mesh': {'source': str(mesh_ply.relative_to(workdir)), 'vertices': int(vertices), 'triangles': mesh['triangles']},
         'runtime': {'totalSeconds': seconds, 'steps': [{'tool': s.tool, 'seconds': s.seconds, 'log': s.log} for s in runner.steps]},
         'note': 'Images were registered by file name. Validation (#192) judges these numbers; cfcal dense only reports them.',
