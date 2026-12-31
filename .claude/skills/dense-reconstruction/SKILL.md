@@ -1,14 +1,15 @@
 ---
-name: photo-reconstruction
-description: 3D model reconstruction from a user's photos with `cfcal dense` — COLMAP structure-from-motion on the CPU, aligned to the marker world frame by a Sim3 (or fixed marker poses as the fallback), then an OpenMVS dense mesh in millimetres — and reading the result honestly. Use when a solved calibration session (cfcal solve) needs the object's surface or mesh (Calibration epic #181, issue #190), when asked to reconstruct, mesh or scan an object from photos, or why a dense reconstruction failed or looks wrong.
+name: dense-reconstruction
+description: Dense 3D reconstruction of a solved calibration session with `cfcal dense` — COLMAP structure-from-motion on the CPU, aligned to the marker world frame by a Sim3 (or fixed marker poses as the fallback), then an OpenMVS dense mesh in millimetres — and reading the result honestly. Use when a solved calibration session (cfcal solve) needs the object's surface or mesh (Calibration epic #181, issue #190), or when asked why a dense reconstruction failed or looks wrong. For the whole photos-to-part workflow start at the photo-reconstruction skill.
 ---
 
-# 3D model reconstruction (`cfcal dense`)
+# Dense reconstruction (`cfcal dense`)
 
 `cfcal dense` turns the photos of a solved session into the object's mesh, **in the marker world frame, in mm**. COLMAP finds
 the geometry from image features (it does not see the AprilTags); the marker solution supplies the metric frame.
 
-Full reference: `tools/calibration/README.md`, sections "Engines" and "cfcal dense". Before it: the `marker-reconstruction`
+One step of the workflow in `docs/calibration-workflow.md` (the `photo-reconstruction` skill is its index). Full reference:
+`tools/calibration/README.md`, sections "Engines" and "cfcal dense". Before it: the `marker-reconstruction`
 skill (`cfcal solve`). After it: `cfcal mesh-clean` and `cfcal validate` (the `reconstruction-validation` skill, #192)
 judge the result. This step only reports numbers.
 
@@ -37,7 +38,8 @@ It writes `work/session.json` (the input plus `reconstruction`, `extensions["cfc
 
 **It is heavy.** Always start it through `ao-heavy`, one heavy job at a time, in the foreground, never detached. Every engine
 runs on at most two threads. Runtime grows with the number of photos and their resolution. 24 photos at 960 × 720 took
-20 minutes on the NUC (15 of them in DensifyPointCloud) and about 1.5 GB of memory. For phone photos (4032 × 3024),
+20 minutes on the NUC (15 of them in DensifyPointCloud) and about 1.5 GB of memory (measured by the opt-in
+`tests/test_dense_integration.py` and `tests/test_run_integration.py`). For phone photos (4032 × 3024),
 downscale:
 
 | Flag | Effect |

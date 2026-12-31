@@ -1,0 +1,46 @@
+---
+name: photo-reconstruction
+description: The whole calibration workflow, from a user's photo folder and marker inventory to a validated, metric STL and a measured part — the index of the per-step skills (detect, intrinsics, solve, dense, mesh-clean and validate, bundle, stl-to-scad) and `cfcal run`, the chain that stops at the first failed gate. Use when handed photos of an object among printed tag36h11 markers (Calibration epic #181), when asked to measure, scan or reconstruct an object from photos, or to say which step comes next and when to stop.
+---
+
+# Photo reconstruction: the whole workflow
+
+The procedure is **[docs/calibration-workflow.md](../../../docs/calibration-workflow.md)**. Read it first and follow it: the
+inputs to ask for, the setup (uv venv, `npm ci`, the COLMAP and OpenMVS CPU builds in `~/.local/opt/calibration-engines`; no
+Docker), the decision points and what to report. This skill is its index.
+
+**One command for the chain:** `cfcal run` calls the steps below in order, prints each command, and stops at the first failed
+gate with what failed and what to do next (workflow doc, "One command"). It is not a second implementation: re-run any step
+by hand with the command it printed.
+
+```sh
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal run PHOTOS --inventory INV -o WORK \
+  (--camera FILE | --profile NAME | --exif-estimate) [--ground-anchor] [--expect x=…] [--name PART --bundle-out DIR]
+```
+
+## Steps
+
+Every step reads a schema-valid session and writes one (`cfcal validate FILE` checks any of them). `W` is `cfcal run`'s work
+directory.
+
+| # | Step | Command | Inputs | Outputs | Stop conditions | Skill |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | detect | `cfcal detect W/photos/* --inventory INV -o W/detect.json [--camera FILE]` | photos, inventory | observations, images, cameras | exit ≠ 0; no usable observation (run: exit 4) | [apriltag-detection](../apriltag-detection/SKILL.md) |
+| 2 | intrinsics | `cfcal intrinsics apply PROFILE W/detect.json -o W/intrinsics.json`; or `board`; or `--camera`; or the EXIF estimate | W/detect.json | cameras | the profile does not hold (exit 2); an EXIF camera not accepted (run: exit 4) | [camera-calibration](../camera-calibration/SKILL.md) |
+| 3 | solve | `cfcal solve W/detect.json -o W/solve.json [--anchor ID] [--ground-anchor] [--refine-intrinsics]` | observations, cameras | solution: poses, σ, issues | exit ≠ 0; an `error` issue; `disconnected-components` unless `--allow-disconnected` (run: exit 4) | [marker-reconstruction](../marker-reconstruction/SKILL.md) |
+| 4 | dense | `cfcal dense W/solve.json --images W/photos -o W/dense [--fixed-poses]` | solution, photos | reconstruction (alignment, mesh), W/dense/mesh.stl | exit ≠ 0: try fallback B (`--fixed-poses`) once | [dense-reconstruction](../dense-reconstruction/SKILL.md) |
+| 5 | mesh-clean | `cfcal mesh-clean W/dense/session.json -o W/dense/cleaned.json --stl W/dense/object.stl --remove-markers [--remove-support --cap-support]` | reconstruction.mesh | the cleaned STL in reconstruction.mesh | exit ≠ 0 | [reconstruction-validation](../reconstruction-validation/SKILL.md) |
+| 6 | validate | `cfcal validate W/dense/cleaned.json -o W/dense/validated.json --model W/dense/<validateModel> [--expect …]` | all of the above | validation.checks[], the report | exit 1 FAIL, 3 INCOMPLETE: not validated | [reconstruction-validation](../reconstruction-validation/SKILL.md) |
+| 7 | bundle | `cfcal bundle W/dense/validated.json --name PART --out parts/<dir>/references` | a PASS session | PART.stl, .calibration.json, .validation.md | exit ≠ 0 (only a PASS is bundled) | [reconstruction-validation](../reconstruction-validation/SKILL.md) |
+| 8 | SCAD | the `stl-to-scad` skill, "From a reconstruction bundle"; then docs/adding-parts.md, "Measured dimensions" | the bundle | the part's SCAD and measured dimensions | the report is not PASS; verify fails | [stl-to-scad](../stl-to-scad/SKILL.md) |
+
+## Rules that hold at every step
+
+- **Heavy steps run through `ao-heavy`**, one at a time, in the foreground, on two threads. The dense step takes about 20
+  minutes per scene; downscale phone photos (`--max-image-size 2000 --dense-max-image-size 2000`).
+- **σ is a lower bound, never proof.** Pass and fail come from `cfcal validate`'s measured checks only.
+- **Never loosen a tolerance silently**, never edit a session or a hash by hand, never merge components, never assume the
+  anchor lies on the table: ask.
+- **Nothing is validated without a PASS.** Report FAIL and INCOMPLETE as they are (workflow doc, "What to report").
+
+Rehearse the whole chain on a synthetic scene with a known answer: workflow doc, "Rehearse on a synthetic scene".

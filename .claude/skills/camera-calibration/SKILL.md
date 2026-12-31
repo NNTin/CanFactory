@@ -73,7 +73,8 @@ session has `rmsPx` and `stddev`; `extensions["cfcal.intrinsics"].board` has eve
 - **σ (`stddev`):** the 1σ of each parameter from OpenCV (`stdDeviationsIntrinsics`), scaled by the residuals. Rules of
   thumb: σ(fx)/fx under 0.2 % is good, over 0.5 % is warned about; σ(cx), σ(cy) under 2 px. Report a value as fx = 3210.4
   ± 1.2 px (1σ). It assumes the model fits and the errors are independent, so it is a **lower bound**: on synthetic renders
-  the true errors reach about 2σ for fx; on real photos expect worse. A fixed parameter (`fixed`) has σ 0 because it was
+  the true errors reached about 2σ for fx (measured, README.md "Board calibration"; `tests/test_intrinsics.py` holds fx, fy
+  within 0.5 %, cx, cy within 2 px and k1, k2 within 3σ); on real photos expect worse. A fixed parameter (`fixed`) has σ 0 because it was
   assumed, not measured.
 - **k1, k2:** a phone main lens usually has small values (|k1| ≲ 0.2). A coefficient whose |value| is under 2σ is not
   distinguishable from 0. k3 is strongly correlated with k1 and k2; a large k3 with a large σ means it is not determined:

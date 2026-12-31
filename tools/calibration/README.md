@@ -7,8 +7,9 @@ generator of synthetic scenes with known ground truth that every later tool is t
 photos into observations; `cfcal intrinsics` (#188) calibrates the camera; `cfcal solve` (#189) finds the camera and marker
 poses at metric scale; `cfcal dense` (#190) reconstructs the object's mesh in that metric frame with COLMAP and OpenMVS;
 poses at metric scale; `cfcal mesh-clean` and `cfcal validate -o` (#192) clean a reconstructed mesh and validate it metrically;
-`cfcal bundle` (#193) writes the reconstruction bundle that brings a validated mesh into the parts library;
-… follow.
+`cfcal bundle` (#193) writes the reconstruction bundle that brings a validated mesh into the parts library; and `cfcal run`
+(#194) chains them all, stopping at the first failed gate. The agents' procedure is
+[docs/calibration-workflow.md](../../docs/calibration-workflow.md).
 
 Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, outside the web, api and worker dependencies.
 
@@ -27,6 +28,7 @@ Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, out
 - [cfcal mesh-clean](#cfcal-mesh-clean)
 - [cfcal validate](#cfcal-validate)
 - [cfcal bundle](#cfcal-bundle)
+- [cfcal run](#cfcal-run)
 - [Notes](#notes)
 
 ## Setup
@@ -65,6 +67,7 @@ job (AGENTS.md). `CFCAL_THREADS=1` lowers it; nothing raises it. On the NUC, sta
 | `cfcal solve FILE -o FILE` | Camera and marker poses, metric, with σ, outliers and diagnostics ([below](#cfcal-solve)). |
 | `cfcal dense FILE --images DIR -o WORKDIR` | COLMAP SfM aligned to the marker frame (or `--fixed-poses`), then an OpenMVS mesh in mm ([below](#cfcal-dense)). |
 | `cfcal bundle FILE --name NAME --out DIR` | The reconstruction bundle of a validated (PASS) session: STL, reduced session and report ([below](#cfcal-bundle)). |
+| `cfcal run PHOTOS --inventory FILE -o WORK …` | The whole chain, detect → … → bundle, calling each subcommand and stopping at the first failed gate ([below](#cfcal-run)). |
 | `cfcal synth-board --layout FILE --seed N --out DIR` | Synthetic photos of a marker sheet with known K and distortion ([below](#synthetic-board-views)). |
 
 Later issues add their commands as modules in `cfcal/commands/`, each with `NAME`, `HELP`, `configure(parser)` and
@@ -139,6 +142,10 @@ writes
 /tmp/scene/object.stl     the object proxy's ground-truth mesh, in mm, in the session's world frame
 /tmp/scene/images/IMG_0000.png …
 ```
+
+and, with `--handover DIR` (apart from `--out`), what a user would hand an agent, without the truth: `DIR/photos/` (the same
+images), `DIR/inventory.json` (a `canfactory.marker-inventory` of the markers only) and `DIR/camera.json` (the known camera,
+as `cfcal detect --camera` takes it). The truth's bytes do not depend on it. docs/calibration-workflow.md's rehearsal uses it.
 
 **Reproducible byte for byte:** the same arguments, seed and pinned versions give the same bytes, wherever they are written.
 Randomness comes only from numpy generators seeded from `--seed`; nothing records a time; numbers are rounded before they are
@@ -258,7 +265,8 @@ The **Calibration tools** workflow (`.github/workflows/calibration-tools.yml`) r
 `tools/calibration`, the schema or CanFactory's mesh gate, on synthetic data only: Python 3.12, these requirements, no COLMAP or
 OpenMVS (#181, question 3). It also installs Node and runs `npm ci`, for `cfcal validate`'s mesh gate, and sets
 `CFCAL_REQUIRE_MESH_GATE=1`, so that the tests that need the gate run there rather than skip. `tests/test_dense.py` covers `cfcal dense` without the engines (the Sim3 fit, COLMAP's text models and database,
-the marker check, the runners, the refusals); `tests/test_dense_integration.py` runs the engines and is opt-in
+the marker check, the runners, the refusals); `tests/test_run.py` is #194's end-to-end regression without the engines ([below](#tests-1)), and
+`tests/test_dense_integration.py` and `tests/test_run_integration.py` run the engines and are opt-in
 ([below](#measured-synthetic-186-1)). The fixture comparison allows ±1 grey level on under 0.1 % of pixels and 1e-6 in numbers, so that another CPU's
 last-bit floating point differences don't fail it. Byte-for-byte reproducibility is tested within one machine.
 
@@ -673,7 +681,7 @@ work/dense/ work/mvs/   the undistorted images; OpenMVS's scene, dense cloud and
 work/logs/NN-*.log  one log per engine step, with its command line
 ```
 
-The agents' guide is the skill `.claude/skills/photo-reconstruction/SKILL.md`. The code is in `cfcal/dense/`.
+The agents' guide is the skill `.claude/skills/dense-reconstruction/SKILL.md`. The code is in `cfcal/dense/`.
 
 ### Stages
 
@@ -878,7 +886,7 @@ The checks that measure in the mesh's frame need its cameras:
 | `marker-edge-length-max` | yes | The single edge worst against its own tolerance. | the length rule |
 | `holdout-marker-distance` | yes | The `--holdout` (5) non-anchor markers seen most, each in turn: its observations dropped, `cfcal solve` re-run with the original solve's options (the same anchor and ground, and `--refine-intrinsics` if the last `cfcal solve` in the provenance asked for it or `solution.solver.refinedIntrinsics` says it was kept; the loss is always Huber; recorded in `extensions["cfcal.validate"].holdout.solveOptions`), its pose fitted to its corners with the re-solved cameras fixed (a rigid square of the known edge), and its corners compared with the solution's. | the length rule on its distance from the anchor |
 | `reprojection` | yes | The solution's corner reprojection, recomputed from its poses and cameras over the used observations: RMS (p95 and max in the message). | 1 px |
-| `reprojection-dense` | no | The dense model's own reprojection. `not_checked` until #190 records one. | |
+| `reprojection-dense` | no | The dense model's own fit: the mean reprojection error of its feature tracks, as `cfcal dense` recorded it (`extensions["cfcal.dense"].sparse.meanReprojectionErrorPx`, COLMAP's figure, not recomputed). `not_checked` without a dense step (or with no triangulated point). | 1 px |
 | `alignment` | yes | The Sim3's RMS against #189's camera centres: recomputed from `--model`, else as recorded; at least 3 points. `not_checked` without an alignment. | 0.5 % of the cameras' spread (RMS distance from their centroid) |
 | `mesh-integrity` | yes | CanFactory's mesh gate (below). | must pass |
 | `bbox` and `bbox-x`, `-y`, `-z` | no | The mesh's size, along the world axes or the smallest upright box (`--bbox-frame upright`: x the longer horizontal side), against `--expect AXIS=MM[±MM]`. `not_checked` without reference dimensions. | as given, else the length rule |
@@ -889,7 +897,7 @@ literally (0.25 mm at 50 mm). The **verdict**, in the report and `extensions["cf
 fails; `pass` only if every required check passed; else `incomplete`, which is not validated either.
 
 **Tolerances are never loosened silently.** `--tolerance ID=VALUE` (for `marker-edge-length` %, `marker-edge-length-max` mm,
-`holdout-marker-distance` mm, `reprojection` px, `alignment` mm, `completeness` ratio, `bbox` mm) and a tolerance given in
+`holdout-marker-distance` mm, `reprojection` and `reprojection-dense` px, `alignment` mm, `completeness` ratio, `bbox` mm) and a tolerance given in
 `--expect` are recorded in `extensions["cfcal.validate"].tolerances`, flagged `LOOSER THAN THE DEFAULT` in the check's message
 when they are, and listed at the top of the report. "Looser" is always judged against the default (the length rule or the
 fixed value), never against another override. For `bbox`, a tolerance in `--expect` wins over `--tolerance bbox`, and each
@@ -959,6 +967,84 @@ side:
 An existing bundle of that name is replaced only with `--force`. The parts library's side of the contract is
 `packages/contracts/src/parts/measured.ts`, and docs/adding-parts.md ("Measured dimensions") covers the full handoff.
 `tests/test_bundle.py` bundles ring-seed-1 after the validation of `tests/test_validate.py` and refuses an incomplete one.
+
+## cfcal run
+
+```sh
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal run shoot/photos --inventory shoot/inventory.json \
+  -o shoot/work (--camera FILE | --profile NAME | --exif-estimate) [--ground-anchor] [--expect x=34±0.3 …] \
+  [--name PART --bundle-out DIR] [--from STEP] [--until STEP]
+```
+
+The whole chain in one command: `detect` → `intrinsics apply` (with `--profile`) → `solve` → `dense` → `mesh-clean` → `validate`
+→ `bundle`. **It is not a second implementation.** Each step is the subcommand itself (`cfcal.cli.main` with its own
+arguments), printed before it runs and logged in `WORK/run.json` with its exit code (the last invocation's steps), so any step can be re-run by hand. It
+stops at the **first failed gate** with what failed and what to do next, and every judgement is the subcommand's: its exit
+code, the solve's `issues`, the validation's verdict. `run` adds only the decisions the workflow asks the agent to make
+explicitly. The procedure around it, with the decision points, is [docs/calibration-workflow.md](../../docs/calibration-workflow.md);
+the skill is `.claude/skills/photo-reconstruction/SKILL.md`. The code is `cfcal/commands/run.py`.
+
+| Gate | After | Exit |
+| --- | --- | --- |
+| No camera choice: exactly one of `--camera`, `--profile`, `--exif-estimate` | (before anything) | 2 |
+| The subcommand fails | any step | its own |
+| No used observation in any photo | detect | 4 |
+| The cameras are all `exif-estimate` and `--exif-estimate` was not given (when started at `--from intrinsics`) | intrinsics | 4 |
+| An `error` issue (`duplicate-marker-id`) | solve | 4 |
+| `disconnected-components`, unless `--allow-disconnected` | solve | 4 |
+| Verdict FAIL (the failed checks are named) or INCOMPLETE (the required `not_checked` are named) | validate | 1, 3 |
+| `cfcal bundle` refuses | bundle | its own |
+
+The work directory, and what each step is given:
+
+| Step | Command run | Writes |
+| --- | --- | --- |
+| | (a link `WORK/photos` → the photo folder, unless it is inside `WORK`) | |
+| detect | `detect WORK/photos/*.{jpg,jpeg,png} --inventory INV -o WORK/detect.json [--camera FILE]` | `WORK/detect.json` |
+| intrinsics | `intrinsics apply NAME WORK/detect.json -o WORK/intrinsics.json` (only with `--profile`) | `WORK/intrinsics.json` |
+| solve | `solve WORK/(intrinsics\|detect).json -o WORK/solve.json [--anchor] [--ground-anchor] [--refine-intrinsics]` | `WORK/solve.json` |
+| dense | `dense WORK/solve.json --images WORK/photos -o WORK/dense [the dense flags]` | `WORK/dense/` |
+| mesh-clean | `mesh-clean WORK/dense/session.json -o WORK/dense/cleaned.json --stl WORK/dense/object.stl --remove-markers`, plus `--remove-support --cap-support` with `--ground-anchor` or `--support-z`, and `--crop` | `WORK/dense/cleaned.json`, `object.stl` |
+| validate | `validate WORK/dense/cleaned.json -o WORK/dense/validated.json --model WORK/dense/<validateModel> [--expect …]` | `validated.json`, `validated.validation.md` |
+| bundle | `bundle WORK/dense/validated.json --name NAME --out DIR` (only with `--name`) | the bundle |
+
+`--mesh STL` skips the dense step: the mesh, already in the solve's world frame, is cleaned and validated in `WORK` itself
+(`--component` the largest component, unless given). It has no alignment, so the verdict is at best INCOMPLETE and nothing
+is bundled. `--from STEP` starts on the outputs already in `WORK`; `--until STEP` stops after one; `--force` replaces
+earlier outputs (detect, dense and bundle refuse without it). The support plane is removed only when it is known
+(`--ground-anchor` or `--support-z`); otherwise `run` says so and leaves it.
+
+### Tests
+
+`tests/test_run.py` is #194's end-to-end regression, in CI. Four scenes are rendered by `cfcal synth --handover` at 480 × 360,
+one per case of #194, and handed over as a user would (photos, inventory, camera):
+
+| Case | Scene |
+| --- | --- |
+| mixed marker sizes | `mixed`, seed 3, 8 images: plane, box and scattered markers of 30–70 mm round a cylinder |
+| varied viewpoints | `ring`, seed 5, 10 cameras 220–480 mm out, 60–420 mm up, rolled up to 25° |
+| noisy and partially occluded | `ring`, seed 11, 10 images, noise σ 6, 30 % of tags partly covered, 3 px motion blur |
+| one disconnected group | `ring`, seed 13, 8 images plus a group of 2 images and 3 markers 6 m away |
+
+Each goes through `cfcal run --until solve`: every marker and image of the object's component posed, within 1 mm and 3 mm of
+the truth (5 mm for a marker the solve reports as `marker-single-view`); covered tags set aside; the disconnected group
+reported (and the run stopped without `--allow-disconnected`). The dense step is then a **stand-in**
+(`tests/dense_helpers.fake_dense`: the true proxy put through an arbitrary Sim3, the solve's cameras as the model), and
+`cfcal run --from mesh-clean` cleans, validates against the true size and bundles: every required check and `bbox-*` pass,
+`marker-edge-length` within 0.1 % and `bbox` within 0.01 mm of the truth, `reprojection-dense` `not_checked` (the stand-in
+has no feature tracks). The gates are tested too: a 1 % scale error stops at validate (FAIL, no bundle), `--mesh` stops
+INCOMPLETE, the camera must be chosen, outputs are not overwritten without `--force`, and `run` calls only the subcommands.
+About two minutes on two threads.
+
+`tests/test_run_integration.py` is the same chain with the real engines, opt-in: #190's integration scene (`ring`, seed 7, 24
+cameras at 960 × 720), from the handover to the bundle in one `cfcal run`, with the box's true 60 × 45 × 50 mm as `--expect`:
+
+```sh
+CFCAL_DENSE_INTEGRATION=1 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m pytest -m integration \
+  tools/calibration/tests/test_run_integration.py -s
+```
+
+<!-- RUN-RESULT -->
 
 ## Notes
 

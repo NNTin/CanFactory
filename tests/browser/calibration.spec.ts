@@ -48,7 +48,11 @@ test('opens from the header, links its sections, and follows back and forward', 
   await expect(agents.getByRole('link', { name: /Calibration format and conventions/ })).toHaveAttribute('href', 'https://github.com/NNTin/CanFactory/blob/develop/docs/calibration.md');
   await expect(agents.getByRole('link', { name: /JSON Schema/ })).toHaveAttribute('href', 'https://github.com/NNTin/CanFactory/blob/develop/docs/schemas/calibration-session.schema.json');
   await expect(agents.getByRole('link', { name: /Agent workflow/ })).toHaveAttribute('href', /docs\/calibration-workflow\.md$/);
-  await expect(agents.getByRole('table')).toContainText('In development');
+  await expect(agents.getByRole('link', { name: /Agent skills/ })).toHaveAttribute('href', 'https://github.com/NNTin/CanFactory/blob/develop/.claude/skills/photo-reconstruction/SKILL.md');
+  await expect(agents.getByRole('link', { name: /Calibration tools/ })).toHaveAttribute('href', 'https://github.com/NNTin/CanFactory/blob/develop/tools/calibration/README.md');
+  await expect(agents.getByRole('table')).toContainText('Available, tested on synthetic photos');
+  await expect(agents.getByRole('table')).toContainText('Not yet measured');
+  await expect(agents).not.toContainText('not found');
 
   // Every diagram is an image with a title.
   const svgs = await page.locator('.calibration-page svg[role="img"]').evaluateAll(nodes => nodes.map(node => node.querySelector(':scope > title')?.textContent.trim() ?? ''));

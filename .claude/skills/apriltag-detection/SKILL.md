@@ -49,7 +49,7 @@ $PY -m cfcal validate shoot/session.json
 | `--small-px`, `--border-px`, `--blur-px` | Flag thresholds (defaults 20 px, 10 px, 1.2 px). |
 | `--force` | Replace an existing `-o`. |
 
-Exit codes: 0 written, 1 the inventory is not a valid document, 2 bad arguments or files. It prints markers per photo,
+Exit codes (tested): 0 written, 1 the inventory is not a valid document, 2 bad arguments or files. It prints markers per photo,
 photos per marker and flag counts, and warns about any photo with **no usable marker**, any marker seen in no photo, ids
 that are not in the inventory, and ids that appear twice in one photo.
 
@@ -81,12 +81,18 @@ else its 35 mm-equivalent focal length (else 26 mm, a phone's main lens), princi
 is rough, a guess. With a profile as `--camera`, every photo must match its fingerprint. For real intrinsics see the
 `camera-calibration` skill (`cfcal intrinsics`).
 
-## Thresholds and accuracy (tested on the #186 fixtures)
+## Thresholds and accuracy (on the #186 fixtures, `tests/test_detect.py`)
 
-- Detection: 79 of 79 unoccluded tags of 20 px or more in sharp photos. Under 7 px motion blur, half of the ~20–30 px
-  tags are lost, by ArUco as well; those that are found are flagged `blurry`.
-- Corner error: median 0.026 px, max 0.08 px on the clean renders; median 0.08 px, max 0.34 px on the blurred ones.
-- No false ids. The cross-check agrees within 0.06 px on the clean renders.
+What the tests assert, with what was measured when they were written (README.md, "cfcal detect"):
+
+- Detection: at least 99 % of the unoccluded tags of 20 px or more (measured: 79 of 79). Under 7 px motion blur small
+  tags are often not found at all; at least half of the blurred observations that are found are flagged `blurry`, and no
+  sharp one is.
+- Corner error on the fixtures' unoccluded tags: median under 0.1 px, max under 0.3 px (measured: median 0.026 px, max
+  0.08 px on the clean renders).
+- No false ids: every detection is a marker of the scene, where the scene puts it.
+- The cross-check's final corners agree within 0.5 px on the clean renders (measured: max 0.052 px).
+- An occluded tag is flagged and set `used: false`; a duplicate id in one photo and an unknown id are rejected.
 
 ## What it cannot do
 

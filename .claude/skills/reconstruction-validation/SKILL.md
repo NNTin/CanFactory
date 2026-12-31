@@ -9,7 +9,7 @@ Before a reconstructed STL is used, it gets an explicit, machine-readable verdic
 not checked**: a check that could not run is `not_checked`, never `pass`.
 
 Full reference: `tools/calibration/README.md`, sections "cfcal mesh-clean" and "cfcal validate". Before it: the
-`marker-reconstruction` skill (`cfcal solve`) and `photo-reconstruction` (`cfcal dense`, #190, whose
+`marker-reconstruction` skill (`cfcal solve`) and `dense-reconstruction` (`cfcal dense`, #190, whose
 `extensions["cfcal.dense"].validateModel` is the `--model` to pass).
 
 ## Run it
@@ -39,7 +39,7 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | `marker-edge-length-max` | yes | The worst single edge of the same. Catches one mis-sized or mis-printed marker. | 0.3 mm under 50 mm, else 0.5 % |
 | `holdout-marker-distance` | yes | Each of `--holdout` markers (5) left out of a re-solve (with the original solve's options: anchor, ground, intrinsics refinement), its pose predicted from the other markers' cameras; how far its corners land from the solution. | the length rule on its distance to the anchor |
 | `reprojection` | yes | The solution's corner reprojection, recomputed. A consistency check of the solve, not of the mesh. | 1 px RMS |
-| `reprojection-dense` | no | The dense model's own reprojection (#190). | `not_checked` until #190 records it |
+| `reprojection-dense` | no | The dense model's mean feature-track reprojection, as `cfcal dense` recorded it (`extensions["cfcal.dense"].sparse.meanReprojectionErrorPx`). `not_checked` without a dense step. | 1 px |
 | `alignment` | yes | The Sim3's RMS against #189's camera centres (recomputed with `--model`, else as recorded), and ≥ 3 points. | 0.5 % of the cameras' spread |
 | `mesh-integrity` | yes | CanFactory's mesh gate, exactly as the worker runs it: `npm run stl-scad -- inspect` → `inspectStl`. One closed, consistently wound solid. | must pass |
 | `bbox`, `bbox-x/y/z` | no | The mesh's size against the user's `--expect` reference dimensions. `not_checked` without them. | as given, else the length rule |
@@ -76,6 +76,6 @@ commit: the STL, the reduced session and the report. It refuses any other verdic
 
 ## The solver's σ is not evidence
 
-#189's pose covariance is optimistic on detected corners: the real errors are small (≤ 0.23 mm in its tests) but sit 7–10 σ
-from the reported σ, so σ is a **lower bound**. `validate` quotes σ only next to the held-out errors, labelled as such, and
+#189's pose covariance is optimistic on detected corners: the real errors are small (under 0.5 mm in `tests/test_solve.py`'s
+end-to-end test, 0.23 mm measured) but sit 7–10 σ from the reported σ, so σ is a **lower bound**. `validate` quotes σ only next to the held-out errors, labelled as such, and
 no pass or fail depends on it. Never present σ as the accuracy; the accuracy is what the checks above measured.

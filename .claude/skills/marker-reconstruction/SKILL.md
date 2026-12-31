@@ -24,7 +24,8 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | `--ground-anchor` | The user **says** the anchor lies flat on the table. World +z is then up. Never assume it. |
 | `--refine-intrinsics` | The camera is only an `exif-estimate`, or the residuals look like distortion. It is kept only where the views constrain it. |
 
-Use `ao-heavy` on the NUC. A 60-image, 20-marker scene takes about 12 s and 150 MB on two threads. Running it again on its
+Use `ao-heavy` on the NUC. A 60-image, 20-marker scene took 11.8 s and 143 MB on two threads (`tests/test_solve.py` records
+it and holds it under 3 minutes and 2 GB). Running it again on its
 own output is safe: the previous outliers are tried again.
 
 ## Read the output
@@ -38,7 +39,8 @@ own output is safe: the previous outliers are tried again.
    The per-image and per-marker statistics in `extensions["cfcal.solve"].residuals` show where it goes wrong.
 4. **Uncertainty.** Each pose has `sigma.translationMm` and `sigma.rotationRad` (1σ). The σ covers corner noise only. It does
    **not** cover held intrinsics that are wrong, or a detector's corner bias. On detected (not synthetic) corners, treat it as
-   a lower bound: the true error was up to ~7–10σ on the rendered fixture, while still under 0.25 mm. Say this when you quote
+   a lower bound: on the rendered fixture through `cfcal detect` the true errors were 7–10σ out (README.md, "The error
+   budget"), while the poses stayed within 0.5 mm and 0.1° (`tests/test_solve.py`; 0.23 mm measured). Say this when you quote
    accuracy. `extensions["cfcal.solve"].errorBudget` lists the terms; the PIXY pilot's target is ±0.3 mm on features under
    50 mm and ±0.5 % overall.
 5. **Outliers.** These are observations with `used: false` and the `outlier` flag, listed with a reason in

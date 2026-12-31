@@ -428,9 +428,9 @@ under 200 KB), and put it beside the bundle as `<name>.photo-<n>.jpg`.
 
 ### The handoff
 
-1. **Reconstruct and validate** with the calibration skills: `apriltag-detection`, `camera-calibration`,
-   `marker-reconstruction`, the dense step (#190), then `reconstruction-validation` (`cfcal mesh-clean`,
-   `cfcal validate -o`). Give `--expect` for every dimension measured independently (calipers, the maker's figure): those
+1. **Reconstruct and validate** by following [calibration-workflow.md](calibration-workflow.md) (the `photo-reconstruction`
+   skill is its index; `cfcal run` chains the steps): `apriltag-detection`, `camera-calibration`, `marker-reconstruction`,
+   `dense-reconstruction`, then `reconstruction-validation` (`cfcal mesh-clean`, `cfcal validate -o`). Give `--expect` for every dimension measured independently (calipers, the maker's figure): those
    become the `bbox-*` checks. Use the mesh only if the verdict is **PASS**, with no tolerance loosened.
 2. **Bundle it:** `cfcal bundle <session> --name <part-id> --out parts/<directory>/references`.
 3. **Add the source** to `sources.ts`: `kind: 'calibration'`, `url: null` (or the report's URL on GitHub), `accessed` the day
