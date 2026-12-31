@@ -324,6 +324,39 @@ def test_run_only_calls_the_subcommands(scenes, tmp_path, monkeypatch):
                         '--anchor', str(scene.anchor), '--ground-anchor']
 
 
+def test_a_resumed_run_takes_the_support_plane_from_the_solved_session(scenes, tmp_path, capsys):
+    """--from mesh-clean without --ground-anchor repeated still removes the support plane: the solve recorded it
+    (solution.gauge.ground), and that is what mesh-clean measures it from (PR #208 review)."""
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    assert scene.run(work, '--until', 'solve') == 0, capsys.readouterr().err  # solved with --ground-anchor
+    stand_in_dense(scene, work)
+    base = ['run', str(scene.photos), '--inventory', str(scene.inventory), '-o', str(work), '--camera', str(scene.camera)]
+    assert main([*base, '--from', 'mesh-clean', '--until', 'mesh-clean']) == 0, capsys.readouterr().err
+    log = json.loads((work / 'run.json').read_text())
+    assert log['steps'][0]['step'] == 'mesh-clean'
+    assert '--remove-support' in log['steps'][0]['argv'] and '--cap-support' in log['steps'][0]['argv']
+
+
+def test_ground_anchor_on_resume_must_match_the_solve(scenes, tmp_path, capsys):
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    base = ['run', str(scene.photos), '--inventory', str(scene.inventory), '-o', str(work), '--camera', str(scene.camera),
+            '--anchor', str(scene.anchor)]
+    assert main([*base, '--until', 'solve']) == 0, capsys.readouterr().err  # without --ground-anchor
+    stand_in_dense(scene, work)
+    capsys.readouterr()
+    assert main([*base, '--from', 'mesh-clean', '--until', 'mesh-clean', '--ground-anchor']) == 4
+    err = capsys.readouterr().err
+    assert 'STOPPED at mesh-clean: --ground-anchor was given, but session.json was not solved with it' in err
+    assert '--from solve --force' in err
+    # Without it, the support is honestly left in place and said so.
+    assert main([*base, '--from', 'mesh-clean', '--until', 'mesh-clean']) == 0
+    assert 'the support plane is unknown' in capsys.readouterr().err
+    log = json.loads((work / 'run.json').read_text())
+    assert '--remove-support' not in log['steps'][0]['argv']
+
+
 def test_photos_are_linked_into_the_work_directory(scenes, tmp_path):
     scene = scenes['mixed-sizes']
     work = tmp_path / 'work'

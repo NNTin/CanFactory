@@ -289,19 +289,28 @@ def _dense(args, paths: Paths, log: Log) -> None:
 def _mesh_clean(args, paths: Paths, log: Log) -> None:
     if paths.mesh_mode:
         source = paths.solve
+        doc = _session(source, 'mesh-clean')
         argv = ['mesh-clean', str(source), '-o', str(paths.cleaned), '--stl', str(paths.stl), '--mesh', str(args.mesh),
-                '--component', str(args.component if args.component is not None else _main_component(_session(source, 'mesh-clean')))]
+                '--component', str(args.component if args.component is not None else _main_component(doc))]
     else:
         source = paths.dense / 'session.json'
-        _session(source, 'mesh-clean')
+        doc = _session(source, 'mesh-clean')
         argv = ['mesh-clean', str(source), '-o', str(paths.cleaned), '--stl', str(paths.stl)]
     argv.append('--remove-markers')
-    if args.ground_anchor or args.support_z is not None:
+    # The support plane is known when the solve was told the anchor lies on it: read from the session, so that a resumed run
+    # (--from mesh-clean) removes it as the full run does, without --ground-anchor repeated.
+    on_support = (((doc.get('solution') or {}).get('gauge') or {}).get('ground') == 'anchor-on-support')
+    if args.ground_anchor and not on_support and args.support_z is None:
+        raise Stop('mesh-clean', EXIT_GATE, f'--ground-anchor was given, but {source.name} was not solved with it, so its '
+                   'world frame does not put the support plane at z = 0.',
+                   'Re-run from the solve with it (--from solve --force), or give the plane\'s height with --support-z.')
+    if on_support or args.support_z is not None:
         argv += ['--remove-support', '--cap-support']
         if args.support_z is not None:
             argv += ['--support-z', str(args.support_z)]
     else:
-        print('cfcal run: the support plane is unknown (no --ground-anchor or --support-z): it is not removed.', file=sys.stderr)
+        print('cfcal run: the support plane is unknown (the solve did not declare the anchor on it, and no --support-z): it '
+              'is not removed.', file=sys.stderr)
     if args.crop:
         argv += [f'--crop={args.crop}']  # one token: a box starting with a minus would read as an option
     code = _call(log, 'mesh-clean', argv)
