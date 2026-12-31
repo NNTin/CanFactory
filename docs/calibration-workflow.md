@@ -67,8 +67,9 @@ Everything runs locally, on the CPU. **There is no Docker on the NUC**, and none
 
 **The NUC budget.** Run one heavy job at a time, in the foreground. Start every heavy command (`detect`, `intrinsics board`,
 `solve`, `dense`, `validate -o`, `run`) through `ao-heavy`. `cfcal` caps itself at **two threads** (`CFCAL_THREADS=1`
-lowers it; nothing raises it), and every engine step runs on two. **The dense step takes about 20 minutes per scene** (24
-photos at 960 × 720; about 15 of them in DensifyPointCloud, 1.5 GB of memory). Downscale phone photos (see
+lowers it; nothing raises it), and every engine step runs on two. **A run takes about 21 minutes per scene**, nearly all of
+it the dense step (24 photos at 960 × 720: 20 minutes in `cfcal dense`, about 15 of them in DensifyPointCloud, 1.5 GB of
+memory; detect, solve, mesh-clean and validate take well under a minute together). Downscale phone photos (see
 [Step 4](#4-dense)), or it takes hours.
 
 ## The chain
@@ -166,7 +167,20 @@ ao-heavy $PY -m cfcal solve $W/intrinsics.json -o $W/solve.json --ground-anchor 
 ```
 
 Read `solution.issues`, `solution.residuals` and `extensions["cfcal.solve"].sigmaScale`. Stop on any `error` issue
-(`duplicate-marker-id`) and decide on `disconnected-components`. Details: the `marker-reconstruction` skill.
+(`duplicate-marker-id`) and decide on `disconnected-components`. The warnings do not stop the chain; report them:
+
+- **`residuals-above-sigma`**: the corner residuals are over 2 × the σ the detector states (the variance factor over 4).
+  The detector's σ are optimistic (#189), so this is common, also on synthetic renders: the rehearsal below shows 2.26 ×
+  with a corner RMS of 0.064 px. The poses' σ are scaled up by it. It matters when the RMS itself is large (over about
+  0.5 px) or grows towards the image edges: then the intrinsics are wrong (calibrate, or `--refine-intrinsics`).
+- **`not-converged`**: the outlier rounds did not settle, or the final adjustment stopped at its iteration limit, so the
+  poses may not be at the minimum. It is not expected on a clean scene (an early round that reaches its limit and is then
+  re-solved does not count). Report it; the validate checks still decide, and a weak geometry (views from one side,
+  markers on one line) is the usual cause, which more varied photos fix.
+- **`outliers-rejected`** (info): observations the χ² test set aside (the rehearsal: 5 of 130, oblique or partly covered
+  tags). They are flagged `outlier` in `observations[]` and not used.
+
+Details: the `marker-reconstruction` skill.
 
 ### 4. Dense
 
@@ -174,7 +188,7 @@ Read `solution.issues`, `solution.residuals` and `extensions["cfcal.solve"].sigm
 ao-heavy $PY -m cfcal dense $W/solve.json --images $W/photos -o $W/dense [--max-image-size 2000 --dense-max-image-size 2000]
 ```
 
-About 20 minutes per scene on two threads, in the foreground. For phone photos (4032 × 3024), downscale with
+About 20 minutes per scene on two threads, in the foreground (the rehearsal: 1190 s). For phone photos (4032 × 3024), downscale with
 `--max-image-size 2000 --dense-max-image-size 2000` (and `--resolution-level 2` for a quick look). Read
 `reconstruction.alignment` (`rmsMm`, `count`) and `extensions["cfcal.dense"].markerCheck` (edges against printed sizes):
 these are measured. If it fails, see [Fallback B](#fallback-b). Details: the `dense-reconstruction` skill.
@@ -186,7 +200,10 @@ $PY -m cfcal mesh-clean $W/dense/session.json -o $W/dense/cleaned.json --stl $W/
   --remove-markers --remove-support --cap-support      # the last two need --ground-anchor in step 3, or --support-z
 ```
 
-It judges nothing; holes over `--max-hole-mm` stay open and are listed. If the object is not the largest piece left, give
+It judges nothing; holes over `--max-hole-mm` stay open and are listed. The support plane goes first, so marker cards
+lying flat on the table go with it: `removed 0 faces on 0 marker card(s); 8 of the 8 markers lie on the support plane and
+were removed with it` is the expected line when every marker is on the table (`onSupport` in the log lists them).
+`--remove-markers` takes the cards off a stand or a box, above the support band. If the object is not the largest piece left, give
 `--crop xmin,ymin,zmin,xmax,ymax,zmax` (world mm). Details: the `reconstruction-validation` skill.
 
 ### 6. Validate
@@ -360,9 +377,17 @@ and the result to reproduce:
 | `alignment` | pass | 0.116 mm; 0.113 mm (24 of 24 cameras) | 1.74 mm |
 | `mesh-integrity` | pass | | |
 | `completeness` | pass | 0.99 | 0.9 |
+| `bbox` | **fail** | the worst axis's error: 3.53 mm (x); 5.00 mm (y) | that axis's, 0.3 mm |
 | `bbox-x`, `bbox-y`, `bbox-z` | **fail** | measured 63.5 × 48.4 × 50.6 mm; 64.0 × 50.0 × 50.7 mm, against 60 × 45 × 50 | 0.3, 0.3, 0.25 mm |
 
-24 of 24 photos registered, about 7050 sparse points; the dense step takes about 21 minutes (DensifyPointCloud about 880 s).
+`bbox` is the summary of the three axis checks: it fails when any of them fails, and its value is the worst axis's error.
+24 of 24 photos registered, about 7050 sparse points; the run takes about 21 minutes (20.9 and 21.3 min; `cfcal dense`
+about 1190 s, DensifyPointCloud about 880 s). The solve warns `residuals-above-sigma` (2.26 ×, see [step 3](#3-solve)) and
+rejects 5 of 130 observations; mesh-clean reports the 8 markers removed with the support plane ([step 5](#5-mesh-clean)).
+The report's `Session` line says the session has no id: the handover's inventory has no `session` block.
+
+A fresh agent that followed only this document reproduced it (#194): FAIL at validate on the bbox checks alone,
+63.70 × 50.14 × 50.57 mm, every other check passing with the values above, nothing bundled, 20.9 minutes.
 The size varies a little from run to run (the engines are not bit-reproducible); the test holds x within 61–66 mm, y within
 46–52 mm and z within 50.3–51.5 mm, and requires every bbox check to fail and every other check to pass.
 
