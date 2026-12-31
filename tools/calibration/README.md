@@ -5,7 +5,8 @@ The calibration tools of #181: small Python CLI commands that agents run locally
 photos. The scaffold (#186) is the CLI, the shared library of conventions, the session validator and `cfcal synth`, a
 generator of synthetic scenes with known ground truth that every later tool is tested against. `cfcal detect` (#187) turns
 photos into observations; `cfcal intrinsics` (#188) calibrates the camera; `cfcal solve` (#189) finds the camera and marker
-poses at metric scale; … follow.
+poses at metric scale; `cfcal mesh-clean` and `cfcal validate -o` (#192) clean a reconstructed mesh and validate it metrically;
+… follow.
 
 Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, outside the web, api and worker dependencies.
 
@@ -19,6 +20,8 @@ Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, out
 - [cfcal detect](#cfcal-detect)
 - [cfcal intrinsics](#cfcal-intrinsics)
 - [cfcal solve](#cfcal-solve)
+- [cfcal mesh-clean](#cfcal-mesh-clean)
+- [cfcal validate](#cfcal-validate)
 - [Notes](#notes)
 
 ## Setup
@@ -49,6 +52,8 @@ job (AGENTS.md). `CFCAL_THREADS=1` lowers it; nothing raises it. On the NUC, sta
 | --- | --- |
 | `cfcal synth --seed N --out DIR` | Generate a synthetic scene: images, a ground-truth session and the proxy's STL ([below](#cfcal-synth)). |
 | `cfcal validate FILE…` | Validate sessions or marker inventories, exactly as the browser does. Exit 1 if any is invalid. |
+| `cfcal validate FILE -o FILE` | Validate a reconstruction metrically: `validation.checks[]` and a Markdown report ([below](#cfcal-validate)). |
+| `cfcal mesh-clean FILE -o FILE --stl STL` | The object alone from a reconstructed mesh, closed, as an STL in mm ([below](#cfcal-mesh-clean)). |
 | `cfcal detect IMAGE… --inventory FILE -o FILE` | Detect tag36h11 markers in photos and write a session of observations ([below](#cfcal-detect)). |
 | `cfcal intrinsics board IMAGE… --layout FILE -o FILE` | Calibrate the camera from photos of a printed marker sheet ([below](#cfcal-intrinsics)). |
 | `cfcal intrinsics save\|list\|apply`, `estimate` | Camera profiles, and the EXIF fallback without one ([below](#profiles)). |
@@ -231,19 +236,21 @@ PYTHONPATH=tools/calibration .data/calibration-tools/bin/python -m cfcal synth -
 .data/calibration-tools/bin/python -m pytest tools/calibration
 ```
 
-The suite (about four minutes on two threads) covers the quaternion and transform round-trips, the camera model against
+The suite (about five minutes on two threads) covers the quaternion and transform round-trips, the camera model against
 OpenCV, the COLMAP exchange against a hand-computed case, the validator against the TypeScript tests' cases, `synth`'s byte
 for byte reproducibility, the ground truth's validity and its corner accuracy, the corner order of both detectors, OpenCV's
 codebook against the AprilTag library, the degradations, the meshes and the fixtures; `cfcal detect` (`tests/test_detect.py`):
 corner order, detection rate, accuracy, false ids, flags, σ, duplicates, the cross-check, the detector's isolation, EXIF; and
 `cfcal intrinsics` (`tests/test_intrinsics.py`): the board, the recovery of K and distortion and the honesty of σ, coverage
 warnings, outliers, profiles and every kind of mismatch, the EXIF fallback; and `cfcal solve` (`tests/test_solve.py`):
-the done-when thresholds of #189 ([below](#measured-synthetic-186)). Test data that is not a synth scene (the board
+the done-when thresholds of #189 ([below](#measured-synthetic-186)); and `cfcal mesh-clean` and `cfcal validate`
+(`tests/test_mesh_clean.py`, `tests/test_validate.py`): #192's done-when cases ([below](#tests)). Test data that is not a synth scene (the board
 layout, a synthetic profile) is in `tests/data/`.
 
 The **Calibration tools** workflow (`.github/workflows/calibration-tools.yml`) runs it on every pull request that touches
-`tools/calibration` or the schema, on synthetic data only: Python 3.12, these requirements, no COLMAP or OpenMVS (#181,
-question 3). The fixture comparison allows ±1 grey level on under 0.1 % of pixels and 1e-6 in numbers, so that another CPU's
+`tools/calibration`, the schema or CanFactory's mesh gate, on synthetic data only: Python 3.12, these requirements, no COLMAP or
+OpenMVS (#181, question 3). It also installs Node and runs `npm ci`, for `cfcal validate`'s mesh gate, and sets
+`CFCAL_REQUIRE_MESH_GATE=1`, so that the tests that need the gate run there rather than skip. The fixture comparison allows ±1 grey level on under 0.1 % of pixels and 1e-6 in numbers, so that another CPU's
 last-bit floating point differences don't fail it. Byte-for-byte reproducibility is tested within one machine.
 
 ## cfcal detect
@@ -586,6 +593,134 @@ Over 10 seeds, the normalised errors (true error ÷ σ) have a standard deviatio
 cover duplicate ids, unconstrained images and markers, a named anchor with `--ground-anchor`, the residual statistics,
 self-calibration from intrinsics 2 % off (recovered within 3σ), the EXIF fallback, and the CLI end to end (detect, then solve)
 on `ring-seed-1`.
+
+## cfcal mesh-clean
+
+```sh
+PYTHONPATH=tools/calibration .data/calibration-tools/bin/python -m cfcal mesh-clean session.json -o session.json \
+  --stl object.stl --remove-support --remove-markers --cap-support
+```
+
+reads the mesh recorded in `reconstruction.mesh` (or `--mesh`), in the world frame and in mm, and writes the object alone as a
+binary STL (`--stl`, inside the output session's directory, since sessions hold relative paths). The operations run in this
+order (the first three only when asked; the others always, with the defaults below), and each is logged into `provenance` (its `notes`) and, with its numbers,
+`extensions["cfcal.mesh-clean"].operations`; the STL is recorded in `reconstruction.mesh` (sha256, triangles, bbox) and the step
+in `reconstruction.pipeline`:
+
+| Operation | Flags | What |
+| --- | --- | --- |
+| `crop` | `--crop xmin,ymin,zmin,xmax,ymax,zmax`, `--above-support` | Keep the faces whose centroid is inside the world-frame box, or above the support plane. |
+| `remove-support` | `--remove-support` | Drop the faces in or below the support plane (within `--support-tolerance`, 1 mm). |
+| `remove-markers` | `--remove-markers` | Drop the faces on each marker's card: its black square plus `--marker-margin` (0.25 of its edge, the 2-cell quiet zone) on each side, within `--marker-thickness` (1.5 mm) of its plane, from the solution's poses. |
+| `keep` | `--keep largest\|all` | The largest component by area (default), or all of them (after a crop). |
+| `fill-holes` | `--max-hole-mm` (20), `--cap-support` | Close boundary loops up to that perimeter with a fan; with `--cap-support`, also the footprint loops the support removal left on the support plane. Larger holes stay open and are listed. |
+| `degenerate` | | Drop zero-area and duplicated triangles (the mesh gate refuses them). |
+| `winding` | | Make the winding consistent across every shared edge and turn each closed component outwards. |
+
+The support plane is z = 0 when the solve declared the anchor flat on the support (`cfcal solve --ground-anchor`); otherwise
+the flags that need it refuse to run without `--support-z`. The fan closes small holes and star-shaped footprints (a box, a
+cylinder); anything else is left for the gate to judge. `mesh-clean` itself judges nothing: run `cfcal validate`.
+
+trimesh reads and writes the meshes. Its own winding repair needs networkx, which is not an approved dependency, so the winding
+walk and the hole filling are in `cfcal/meshes.py`.
+
+## cfcal validate
+
+```sh
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal validate session.json -o session.json \
+  [--model DIR] [--expect x=34±0.3 …] [--bbox-frame world|upright] [--holdout 5] [--crop …] [--tolerance ID=VALUE …]
+```
+
+With `-o`, `cfcal validate` validates the reconstruction metrically (without it, it only checks the schema, as before). It
+writes `validation.checks[]`, each `pass`, `fail` or `not_checked` with its value, tolerance and unit and a message saying what
+was checked against what; the details (per-marker edges, held-out markers, tolerances) in `extensions["cfcal.validate"]`; and a
+short Markdown report beside the JSON, `<name>.validation.md` (`--report` to choose; `.json`, `.calibration` and `.session` are
+taken off the name). Exit codes: 0 pass, 1 fail (or an invalid session), 2 bad arguments, 3 incomplete. The agents' guide is the
+skill `.claude/skills/reconstruction-validation/SKILL.md`.
+
+**Evidence, not σ.** Pass and fail rest on measurements that are independent of the solver's own error model: #189's pose σ
+is optimistic on detected corners (the real errors sit 7–10 σ out), so it is a lower bound. It is quoted only beside the
+held-out errors, labelled so, and decides nothing.
+
+### The mesh's frame
+
+The checks that measure in the mesh's frame need its cameras:
+
+- **No alignment** recorded: the mesh was made in the solve's world frame, and the solution's camera poses are its cameras.
+- **An alignment** (`reconstruction.alignment`, from `cfcal dense`, #190): the mesh is the dense model put into the world by
+  `worldFromModel`. `--model DIR` gives the model's cameras (a COLMAP text model: `cameras.txt`, `images.txt`; images are matched
+  to the session's by file name or id), mapped through that Sim3. Without it, `marker-edge-length`, `marker-edge-length-max` and
+  `completeness` are `not_checked` (the solve-frame numbers are given for information): the solution's cameras would measure the
+  solve, not the mesh. This is how a mis-scaled alignment is caught: the marker edges are triangulated with the cameras the
+  mesh was built with.
+
+### The checks
+
+| Check | Required | What | Default tolerance |
+| --- | --- | --- | --- |
+| `marker-edge-length` | yes | Every marker seen in ≥ 2 views (rays ≥ 2° apart): its four corners triangulated with the frame's cameras held fixed (least-squares ray intersection, then the pixel residual); the mean relative error of all edges against the known sizes (`measuredSizeMm`, else `sizeMm`): the scale error. | ±0.5 % |
+| `marker-edge-length-max` | yes | The single edge worst against its own tolerance. | the length rule |
+| `holdout-marker-distance` | yes | The `--holdout` (5) non-anchor markers seen most, each in turn: its observations dropped, `cfcal solve` re-run with the original solve's options (the same anchor and ground, and `--refine-intrinsics` if the last `cfcal solve` in the provenance asked for it or `solution.solver.refinedIntrinsics` says it was kept; the loss is always Huber; recorded in `extensions["cfcal.validate"].holdout.solveOptions`), its pose fitted to its corners with the re-solved cameras fixed (a rigid square of the known edge), and its corners compared with the solution's. | the length rule on its distance from the anchor |
+| `reprojection` | yes | The solution's corner reprojection, recomputed from its poses and cameras over the used observations: RMS (p95 and max in the message). | 1 px |
+| `reprojection-dense` | no | The dense model's own reprojection. `not_checked` until #190 records one. | |
+| `alignment` | yes | The Sim3's RMS against #189's camera centres: recomputed from `--model`, else as recorded; at least 3 points. `not_checked` without an alignment. | 0.5 % of the cameras' spread (RMS distance from their centroid) |
+| `mesh-integrity` | yes | CanFactory's mesh gate (below). | must pass |
+| `bbox` and `bbox-x`, `-y`, `-z` | no | The mesh's size, along the world axes or the smallest upright box (`--bbox-frame upright`: x the longer horizontal side), against `--expect AXIS=MM[±MM]`. `not_checked` without reference dimensions. | as given, else the length rule |
+| `completeness` | yes | The share of the surface inside `--crop` (default: all), less the faces lying on the support plane, seen from two or more cameras (in front, inside the image, within 80° of facing, not hidden: a face buffer at 800 px and the exact depth of the face in front along the ray; 4000 seeded samples). The open boundary loops are reported in its message. | ≥ 0.9 |
+
+The **length rule** is the owner's accuracy target (#181, question 9): 0.3 mm for a length under 50 mm, else 0.5 % of it, read
+literally (0.25 mm at 50 mm). The **verdict**, in the report and `extensions["cfcal.validate"].verdict`: `fail` if any check
+fails; `pass` only if every required check passed; else `incomplete`, which is not validated either.
+
+**Tolerances are never loosened silently.** `--tolerance ID=VALUE` (for `marker-edge-length` %, `marker-edge-length-max` mm,
+`holdout-marker-distance` mm, `reprojection` px, `alignment` mm, `completeness` ratio, `bbox` mm) and a tolerance given in
+`--expect` are recorded in `extensions["cfcal.validate"].tolerances`, flagged `LOOSER THAN THE DEFAULT` in the check's message
+when they are, and listed at the top of the report. "Looser" is always judged against the default (the length rule or the
+fixed value), never against another override. For `bbox`, a tolerance in `--expect` wins over `--tolerance bbox`, and each
+`bbox-*` records its `defaultToleranceMm`.
+
+The directories of `-o` and `--report` are created before anything is written; if one cannot be, `validate` exits 2 and writes
+neither.
+
+The mesh validated must be the one the session records: when `reconstruction.mesh.sha256` is set and `--mesh` gives another
+file, `validate` refuses (exit 2).
+
+### The mesh gate
+
+`mesh-integrity` is CanFactory's own gate, not a copy of it, so that the verdict is the worker's:
+
+```
+cfcal validate (cfcal/validation/gate.py)
+  → npm run --silent stl-scad -- inspect <stl>          (package.json: tsx tools/stl-to-scad/cli.ts)
+  → tools/stl-to-scad/cli.ts inspect, its "gate" field
+  → tools/stl-to-scad/gate.ts meshGate
+  → packages/server/src/mesh.ts repairFloat32Slivers + inspectStl   (as the worker's finishStl, packages/server/src/render.ts)
+```
+
+`inspectStl` accepts one closed, consistently wound, connected binary STL with positive volume and no zero-area triangle, up to
+1 000 000 triangles. When npm or the repository's `node_modules` are missing (`npm ci`), the check is `not_checked`.
+`CFCAL_NPM` names another npm. The call takes about a second.
+
+### Tests
+
+`tests/test_validate.py` runs #192's done-when cases on #186's committed fixtures. `tests/dense_helpers.py` stands in for #190:
+the ground truth's cameras as a COLMAP text model in a model frame an arbitrary similarity away, the recorded `worldFromModel`
+(optionally with a scale error) and the proxy taken through it, which is how an alignment's scale error reaches a real mesh.
+
+- the exact mesh (with its alignment and model, and the box's 60 × 45 × 50 mm as `--expect`) passes every check, verdict pass;
+- scaled by 1 % (the alignment's scale 1 % off) it fails `marker-edge-length` (+1.000 %), `bbox` (+0.6 mm on 60 mm) and
+  `alignment`, while `holdout-marker-distance` and `mesh-integrity` still pass;
+- with three triangles removed it fails `mesh-integrity` through the gate, and the holes are reported;
+- without reference dimensions `bbox` is `not_checked`; without a dense step `alignment` is too, and the verdict is
+  `incomplete` (exit 3), never pass;
+- the output validates against the schema, with `cfcal.session.validate` and with the browser's `validateCalibrationSession`.
+
+Also: the gate's verdicts as `inspect` reports them; `not_checked` without npm; the checks in the mesh's frame `not_checked`
+for an alignment without `--model`; a looser tolerance flagged; a 3 mm error in a marker's pose found by the holdout; the
+length rule; occlusion in `completeness`. `tests/test_mesh_clean.py` cleans a dense-looking mesh (the proxy, subdivided, fused
+with a table, a marker card on a stand, a floating speck, two holes and a face wound backwards) back to the proxy's exact volume,
+and checks what each operation logged. On ring-seed-1, `cfcal validate` takes about 6 s, mostly the five re-solves; on a
+60-image scene each re-solve takes about 12 s.
 
 ## Notes
 

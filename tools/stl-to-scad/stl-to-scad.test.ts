@@ -8,6 +8,7 @@ import { detectRunner, renderScad } from '@canfactory/server';
 import { meshToPolyhedron } from './polyhedron.ts';
 import { overlayToSvg, sliceZ, sectionsToSvg, toPieces } from './sections.ts';
 import { bounds, isBinaryStl, parseStl, size, surfaceArea, transform, volume, writeBinaryStl } from './stl.ts';
+import { meshGate } from './gate.ts';
 import { analyzeTopology } from './topology.ts';
 import { DEFAULT_TOLERANCE, judge, verifyScad } from './verify.ts';
 
@@ -61,6 +62,16 @@ describe('topology', () => {
     const first = flipped.tris.slice(0, 9);
     flipped.tris.set([...first.slice(0, 3), ...first.slice(6, 9), ...first.slice(3, 6)], 0);
     expect(analyzeTopology(flipped).windingConflicts).toBeGreaterThan(0);
+  });
+});
+
+describe('mesh gate (inspect)', () => {
+  it('is the worker\'s inspectStl verdict: one closed solid passes, an open, multi-body or ASCII mesh fails', () => {
+    expect(meshGate(writeBinaryStl(box(2, 3, 4)))).toMatchObject({ pass: true, triangles: 12, meshRepairs: 0, dimensions: { x: 2, y: 3, z: 4 } });
+    expect(meshGate(writeBinaryStl(withHole(box(1, 1, 1))))).toEqual({ pass: false, error: 'The mesh is not a closed, consistently wound solid.' });
+    expect(meshGate(writeBinaryStl(merge(box(1, 1, 1), box(1, 1, 1, [5, 0, 0]))))).toEqual({ pass: false, error: 'The mesh contains disconnected pieces.' });
+    const ascii = Buffer.from('solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n');
+    expect(meshGate(ascii).pass).toBe(false);
   });
 });
 
