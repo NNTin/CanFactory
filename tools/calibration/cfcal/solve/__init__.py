@@ -552,7 +552,9 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
         cams = dict(problem.cameras)
         if result is not None:
             iterations += result.nfev
-            converged &= result.converged
+        # Only the last round's adjustment counts: an earlier round's (round 1 starts from the initial poses, and its IRLS
+        # may hit its step limit) merely proposes the inliers the next round re-tests and re-solves from.
+        converged = result is None or result.converged
         wfc, wfm = problem.world_from_camera, problem.world_from_marker
         r = problem.whitened()
         variance_factor = max((1.4826 * float(np.median(np.abs(r)))) ** 2, 1e-12)
