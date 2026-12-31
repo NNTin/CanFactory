@@ -264,6 +264,33 @@ def test_dense_refuses_missing_photos_and_a_full_workdir(tmp_path):
         reconstruct(doc, FIXTURE / 'images', tmp_path / 'work', Options(), runner=LocalRunner(prefix=tmp_path, heavy=False))
 
 
+def test_rerun_on_its_own_output_relinks_the_real_photos(tmp_path):
+    """`cfcal dense work/session.json --images work/images -o work --force` (review of #206): `work/images` is the link dense
+    made; --force removes it, and the new link must point at the real photo directory, not at itself."""
+    doc = read_session(FIXTURE / 'session.json')
+    work, failing = tmp_path / 'work', LocalRunner(prefix=_fake_prefix(tmp_path, exit_code=3), heavy=False)
+    with pytest.raises(EngineError):  # the fake engine fails at the first step, after the link is made
+        reconstruct(doc, FIXTURE / 'images', work, Options(), runner=failing)
+    assert (work / 'images').resolve() == (FIXTURE / 'images').resolve()
+    failing.steps.clear()
+    with pytest.raises(EngineError):
+        reconstruct(doc, work / 'images', work, Options(), runner=failing, force=True)
+    assert (work / 'images').is_symlink() and (work / 'images').resolve() == (FIXTURE / 'images').resolve()
+    assert (work / 'images' / 'IMG_0000.png').is_file()
+
+
+def test_dense_refuses_photos_inside_the_work_directory(tmp_path):
+    doc = read_session(FIXTURE / 'session.json')
+    (tmp_path / 'work').mkdir()
+    photos = tmp_path / 'work' / 'real'
+    photos.mkdir()
+    for image in (FIXTURE / 'images').glob('*.png'):
+        (photos / image.name).write_bytes(image.read_bytes())
+    with pytest.raises(DenseError, match='inside the work directory'):
+        reconstruct(doc, photos, tmp_path / 'work', Options(), force=True)
+    assert len(list(photos.glob('*.png'))) == 6
+
+
 def test_cli_without_engines_exits_2_and_writes_nothing(tmp_path):
     env = {**os.environ, 'CFCAL_ENGINES_PREFIX': str(tmp_path / 'no-engines'), 'AO_HEAVY_ACTIVE': '1'}
     run = subprocess.run([sys.executable, '-m', 'cfcal', 'dense', str(FIXTURE / 'session.json'), '--images', str(FIXTURE / 'images'),

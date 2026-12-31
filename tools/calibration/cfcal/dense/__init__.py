@@ -263,9 +263,14 @@ def reconstruct(doc: dict, images_dir: Path, workdir: Path, options: Options, ru
     """Run the pipeline and fill `doc` (in place): `reconstruction`, `extensions["cfcal.dense"]`, image paths relative to the
     work directory. Returns a summary. Writes nothing to the session file itself (the command does)."""
     runner = runner or LocalRunner()
-    images_dir = Path(images_dir)
+    # Resolved before the work directory is cleared: a rerun on dense's own output passes `work/images`, the link to the
+    # photos, which `--force` removes; the real directory is what the new link must point at.
+    images_dir = Path(images_dir).resolve()
     if not images_dir.is_dir():
         raise FileNotFoundError(f'{images_dir} is not a directory.')
+    if images_dir.is_relative_to(Path(workdir).resolve()):
+        raise DenseError(f'The photos ({images_dir}) are inside the work directory {workdir}, which dense clears; '
+                         'keep them elsewhere.')
     component, poses = _component(doc, options.component)
     cameras = {c['id']: Camera.from_json(c) for c in doc.get('cameras', [])}
     selected, names = [], {}
