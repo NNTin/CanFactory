@@ -414,3 +414,33 @@ def test_cli_without_engines_exits_2_and_writes_nothing(tmp_path):
                           '-o', str(tmp_path / 'work')], capture_output=True, text=True, cwd=ROOT, env=env)
     assert run.returncode == 2 and 'not installed' in run.stderr
     assert not (tmp_path / 'work' / 'session.json').exists()
+
+
+@pytest.mark.parametrize('refine', [False, True])
+def test_refine_mesh_is_opt_in(tmp_path, refine):
+    """#209: RefineMesh biased the phone-resolution rehearsal's size by 0.7–1.4 mm, so the mesh is ReconstructMesh's unless
+    --refine asks for the refinement."""
+    from cfcal.commands.dense import configure
+    from cfcal.dense import Options, densify_and_mesh
+    import argparse
+    parser = argparse.ArgumentParser()
+    configure(parser)
+    flags = parser.parse_args(['s.json', '--images', 'p', '-o', 'out', *(['--refine'] if refine else [])])
+    assert flags.refine is refine and Options().refine is False
+
+    class Recorder:
+        IMAGES, threads = 'images', 2
+
+        def __init__(self):
+            self.programs = []
+
+        def run(self, program, args, workdir, label=None):
+            self.programs.append(program)
+
+    (tmp_path / 'mvs').mkdir()
+    (tmp_path / 'mvs' / 'mesh.ply').write_text('ply')
+    (tmp_path / 'mvs' / 'refined.ply').write_text('ply')
+    runner = Recorder()
+    mesh = densify_and_mesh(runner, tmp_path, Options(refine=refine))
+    assert ('RefineMesh' in runner.programs) is refine
+    assert mesh.name == ('refined.ply' if refine else 'mesh.ply')

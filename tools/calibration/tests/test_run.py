@@ -269,9 +269,23 @@ def test_valid_subcommand_values_are_passed_on_unchanged():
     assert args.expect == ['x=34±0.2', 'z=50'] and args.tolerance == ['reprojection=2'] and args.crop == '-50,-50,-1,50,50,80'
 
 
+def test_a_crop_box_starting_with_a_minus_parses_in_both_forms():
+    """`--crop -50,…` (two tokens) reads as `--crop=-50,…`: argparse alone would take the box for an option (#194 review)."""
+    from cfcal.cli import join_number_lists, parser
+    box = '-50,-50,-1,50,50,80'
+    assert join_number_lists(['run', 'p', '--crop', box, '-o', 'w']) == ['run', 'p', f'--crop={box}', '-o', 'w']
+    assert join_number_lists(['mesh-clean', '--crop', '1,2,3,4,5,6']) == ['mesh-clean', '--crop', '1,2,3,4,5,6']
+    assert join_number_lists(['x', '--', '--crop', box]) == ['x', '--', '--crop', box]
+    for argv in (['mesh-clean', 's', '-o', 'o', '--stl', 'x.stl'], ['validate', 's', '-o', 'o'],
+                 ['run', 'p', '--inventory', 'i', '-o', 'w']):
+        assert parser().parse_args(join_number_lists([*argv, '--crop', box])).crop is not None
+
+
 @needs_gate
-def test_a_crop_box_starting_with_a_minus_reaches_mesh_clean_and_validate(scenes, tmp_path, capsys):
-    """World boxes usually start below zero: `run` hands them on as one --crop=... token, which the subcommands accept."""
+@pytest.mark.parametrize('form', ['joined', 'two-tokens'])
+def test_a_crop_box_starting_with_a_minus_reaches_mesh_clean_and_validate(scenes, tmp_path, capsys, form):
+    """World boxes usually start below zero: `run` takes them as `--crop=…` or `--crop …` and hands them on as one --crop=...
+    token, which the subcommands accept."""
     scene = scenes['mixed-sizes']
     work = tmp_path / 'work'
     assert scene.run(work, '--until', 'solve') == 0, capsys.readouterr().err
@@ -281,7 +295,8 @@ def test_a_crop_box_starting_with_a_minus_reaches_mesh_clean_and_validate(scenes
     low[0] = min(low[0], -1.0)
     crop = ','.join(f'{v:.3f}' for v in (*low, *high))
     assert crop.startswith('-')
-    code = scene.run(work, '--from', 'mesh-clean', '--until', 'validate', f'--crop={crop}', *scene.expect())
+    flag = [f'--crop={crop}'] if form == 'joined' else ['--crop', crop]
+    code = scene.run(work, '--from', 'mesh-clean', '--until', 'validate', *flag, *scene.expect())
     assert code == 0, capsys.readouterr().err
     log = json.loads((work / 'run.json').read_text())
     assert [(s['step'], s['exit']) for s in log['steps']] == [('mesh-clean', 0), ('validate', 0)]

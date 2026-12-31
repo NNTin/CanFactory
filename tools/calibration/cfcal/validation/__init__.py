@@ -25,9 +25,9 @@ from cfcal.markers import corner_model, edge_mm, marker_key
 from cfcal.solve import Options as SolveOptions
 from cfcal.solve import SolveError, solve
 from cfcal.transforms import Pose
-from cfcal.validation import gate, visibility
+from cfcal.validation import gate, sizes, visibility
 from cfcal.validation.frames import Frame, FrameError, View, component_images, model_frame, solution_frame
-from cfcal.validation.geometry import bbox_upright, bbox_world, fit_marker_pose, triangulate
+from cfcal.validation.geometry import bbox_upright, fit_marker_pose, triangulate
 from cfcal.validation.tolerances import (ALIGNMENT_MIN_COUNT, ALIGNMENT_SPREAD_PERCENT, OVERRIDABLE, Tolerances,
                                          length_tolerance_mm)
 
@@ -380,18 +380,30 @@ def mesh_integrity(stl: Path, enabled: bool) -> tuple[dict, dict]:
 
 
 def bbox(mesh: trimesh.Trimesh, options: Options, tol: Tolerances) -> tuple[list[dict], dict]:
+    """The `bbox` checks: the mesh's size along the frame's axes against the user's reference dimensions. The size is measured
+    robustly (sizes.measure, #209): planes fitted to each side's outermost faces, a trimmed percentile where a side has none.
+    The raw extremes of the vertices, which one noisy vertex sets, are kept beside it in the details and the message."""
     vertices = mesh.vertices
     if options.bbox_frame == 'upright':
-        size, turn = bbox_upright(vertices)
+        _, turn = bbox_upright(vertices)
         frame = (f'the smallest upright box (turned {turn:.2f}° about world z; x the longer horizontal side, y the shorter, z '
                  'the height)')
     else:
-        size, turn = bbox_world(vertices), 0.0
+        turn = 0.0
         frame = 'the world axes'
-    details = {'frame': options.bbox_frame, 'sizeMm': [_num(v) for v in size], 'turnDeg': _num(turn)}
+    t = np.radians(turn)
+    axes = np.array([[np.cos(t), np.sin(t), 0.0], [-np.sin(t), np.cos(t), 0.0], [0.0, 0.0, 1.0]])
+    measured_sizes = sizes.measure(mesh, axes)
+    size, raw = np.asarray(measured_sizes['sizeMm']), np.asarray(measured_sizes['rawSizeMm'])
+    how = {a['axis']: a['how'] for a in measured_sizes['axes']}
+    details = {'frame': options.bbox_frame, 'sizeMm': [_num(v) for v in size], 'rawSizeMm': [_num(v) for v in raw],
+               'turnDeg': _num(turn), 'method': measured_sizes['method'],
+               'axes': [_rounded(a) for a in measured_sizes['axes']],
+               'minFaceAreaMm2': _num(measured_sizes['minFaceAreaMm2'])}
     if not options.expect:
         return [_check('bbox', 'not_checked', f'No reference dimensions (--expect x=34±0.3): the mesh’s size, '
-                                              f'{" × ".join(f"{v:.3f}" for v in size)} mm along {frame}, is not checked '
+                                              f'{" × ".join(f"{v:.3f}" for v in size)} mm along {frame} (the raw extremes '
+                                              f'of its vertices {" × ".join(f"{v:.3f}" for v in raw)} mm), is not checked '
                                               'against anything.')], details
     checks, worst = [], None
     seen = set()
@@ -400,6 +412,7 @@ def bbox(mesh: trimesh.Trimesh, options: Options, tol: Tolerances) -> tuple[list
             raise ValidateError(f'--expect gives {e.axis} twice.')
         seen.add(e.axis)
         measured = float(size[AXES.index(e.axis)])
+        raw_axis = float(raw[AXES.index(e.axis)])
         # Judged against the owner's rule, never against an override: an override is the tolerance, not the default.
         rule = length_tolerance_mm(e.value)
         if e.tolerance is not None:
@@ -417,13 +430,16 @@ def bbox(mesh: trimesh.Trimesh, options: Options, tol: Tolerances) -> tuple[list
             note = f'TOLERANCE OVERRIDDEN to {limit:g} mm (the default is {rule:.3g} mm). '
         else:
             note = ''
-        checks.append(_check(f'bbox-{e.axis}', status, f'{note}The mesh’s {e.axis} extent along {frame}: {measured:.3f} mm against '
-                                                       f'the reference {e.value:g} mm, {error:+.3f} mm, {source}.',
+        checks.append(_check(f'bbox-{e.axis}', status, f'{note}The mesh’s {e.axis} size along {frame}: {measured:.3f} mm '
+                                                       f'({_HOW[how[e.axis]]}; the raw extremes of the vertices '
+                                                       f'{raw_axis:.3f} mm) against the reference {e.value:g} mm, '
+                                                       f'{error:+.3f} mm, {source}.',
                              error, limit, 'mm'))
         ratio = abs(error) / limit if limit > 0 else (0 if error == 0 else np.inf)
         if worst is None or ratio > worst[0]:
             worst = (ratio, e.axis, error, limit)
         details.setdefault('expect', []).append({'axis': e.axis, 'referenceMm': e.value, 'measuredMm': _num(measured),
+                                                 'rawMm': _num(raw_axis), 'rawErrorMm': _num(raw_axis - e.value),
                                                  'errorMm': _num(error), 'toleranceMm': _num(limit),
                                                  'defaultToleranceMm': _num(rule), 'looser': looser})
     failed = [c['id'] for c in checks if c['status'] == 'fail']
@@ -434,6 +450,20 @@ def bbox(mesh: trimesh.Trimesh, options: Options, tol: Tolerances) -> tuple[list
                                                                                 if failed else 'all within tolerance; ')
                      + f'the worst, {worst[1]}, {worst[2]:+.3f} mm against ±{worst[3]:g} mm.', abs(worst[2]), worst[3], 'mm')
     return [summary, *checks], details
+
+
+_HOW = {'plane-to-plane': 'between the planes fitted to its two sides',
+        'fitted': 'between the surfaces fitted to its two sides, a curved side at its fitted peak',
+        'mixed': 'a fitted face on one side, a trimmed percentile of the surface on the other',
+        'percentile': f'the {sizes.PERCENTILE:g}–{100 - sizes.PERCENTILE:g} % range of the surface, no side being a plane'}
+
+
+def _rounded(value):
+    if isinstance(value, dict):
+        return {k: _rounded(v) for k, v in value.items()}
+    if isinstance(value, float):
+        return _num(value)
+    return value
 
 
 def completeness(mesh: trimesh.Trimesh, frame: Frame | None, options: Options, support_z: float | None, tol: Tolerances
