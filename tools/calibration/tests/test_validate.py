@@ -386,3 +386,49 @@ def test_a_solution_from_another_solver_is_noted():
     used = original_solve_options(doc)  # cfcal synth's ground truth
     assert used['groundAnchor'] is True and used['refineIntrinsics'] is False
     assert "not cfcal solve" in used['note']
+
+
+# --- reprojection-dense (#194: reads what #190 records) ------------------------------------------------------------
+
+
+def _with_dense_sparse(session, sparse: dict | None):
+    doc = json.loads(session.read_text())
+    if sparse is not None:
+        doc.setdefault('extensions', {})['cfcal.dense'] = {'mode': 'sfm-sim3', 'sparse': sparse}
+    session.write_text(json.dumps(doc))
+    return session
+
+
+@pytest.mark.parametrize('error_px, status', [(0.35, 'pass'), (1.8, 'fail')])
+def test_reprojection_dense_reads_the_dense_steps_mean_error(tmp_path, error_px, status):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    _with_dense_sparse(session, {'registeredImages': 6, 'images': 6, 'points': 7057, 'meanReprojectionErrorPx': error_px,
+                                 'unregistered': []})
+    code, checks, doc = run(session, tmp_path / 'out.json', '--model', str(model), '--no-mesh-gate', '--holdout', '1')
+    check = checks['reprojection-dense']
+    assert check['status'] == status
+    assert check['value'] == error_px and check['tolerance'] == 1 and check['unit'] == 'px'
+    assert '7057 triangulated feature points of 6 of 6 registered images' in check['message']
+    # Optional: a failed reprojection-dense still fails the verdict (any fail does), a missing one never blocks a pass.
+    if status == 'fail':
+        assert doc['extensions']['cfcal.validate']['verdict'] == 'fail' and code == 1
+
+
+@pytest.mark.parametrize('sparse', [None, {'points': 0, 'meanReprojectionErrorPx': 0.0}, {'points': 10}])
+def test_reprojection_dense_is_not_checked_without_a_recorded_error(tmp_path, sparse):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    _with_dense_sparse(session, sparse)
+    _, checks, _ = run(session, tmp_path / 'out.json', '--model', str(model), '--no-mesh-gate', '--holdout', '1')
+    assert checks['reprojection-dense']['status'] == 'not_checked'
+    assert 'value' not in checks['reprojection-dense']
+
+
+def test_a_looser_reprojection_dense_tolerance_is_flagged(tmp_path):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    _with_dense_sparse(session, {'points': 100, 'meanReprojectionErrorPx': 1.5})
+    _, checks, doc = run(session, tmp_path / 'out.json', '--model', str(model), '--no-mesh-gate', '--holdout', '1',
+                         '--tolerance', 'reprojection-dense=2')
+    check = checks['reprojection-dense']
+    assert check['status'] == 'pass' and check['tolerance'] == 2
+    assert 'LOOSER THAN THE DEFAULT' in check['message']
+    assert doc['extensions']['cfcal.validate']['tolerances']['overrides'] == {'reprojection-dense': 2}

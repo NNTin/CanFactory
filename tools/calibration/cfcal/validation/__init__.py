@@ -276,9 +276,7 @@ def reprojection(doc: dict, component: int, tol: Tolerances) -> tuple[list[dict]
             continue
         residuals.extend(np.linalg.norm(uv - np.asarray(o['corners'], float), axis=1))
     t, unit, _, looser = tol.fixed('reprojection')
-    dense = _check('reprojection-dense', 'not_checked',
-                   'The dense step (cfcal dense, #190) recorded no reprojection error of its feature tracks: not built yet, or '
-                   'not run on this session. Optional, but without it the dense model’s own fit is unknown.')
+    dense = reprojection_dense(doc, tol)
     if not residuals:
         return [_check('reprojection', 'not_checked', 'No used observation in the reconstruction’s component.'), dense], {}
     r = np.asarray(residuals)
@@ -290,6 +288,27 @@ def reprojection(doc: dict, component: int, tol: Tolerances) -> tuple[list[dict]
                    f'(p95 {details["p95Px"]} px, max {details["maxPx"]} px) against {t:g} px. A consistency check of the '
                    'solve, not of the mesh.', rms, t, unit)
     return [check, dense], details
+
+
+def reprojection_dense(doc: dict, tol: Tolerances) -> dict:
+    """The dense model's own fit: the mean reprojection error of its feature tracks, as `cfcal dense` (#190) recorded it in
+    `extensions["cfcal.dense"].sparse.meanReprojectionErrorPx` (COLMAP's figure for the aligned model). `not_checked` when it
+    is not there (no dense step, or one that triangulated no point)."""
+    sparse = ((doc.get('extensions') or {}).get('cfcal.dense') or {}).get('sparse') or {}
+    value = sparse.get('meanReprojectionErrorPx')
+    points = sparse.get('points')
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not np.isfinite(value) or not points:
+        return _check('reprojection-dense', 'not_checked',
+                      'The dense step (cfcal dense, #190) recorded no reprojection error of its feature tracks '
+                      '(extensions["cfcal.dense"].sparse.meanReprojectionErrorPx over at least one point): not run on this '
+                      'session. Optional, but without it the dense model’s own fit is unknown.')
+    t, unit, _, looser = tol.fixed('reprojection-dense')
+    registered = sparse.get('registeredImages')
+    of = f' of {registered} of {sparse["images"]} registered images' if registered is not None and 'images' in sparse else ''
+    return _check('reprojection-dense', 'pass' if value <= t else 'fail',
+                  f'{tol.note("reprojection-dense", looser)}The dense model’s mean reprojection error over its {points} '
+                  f'triangulated feature points{of}, as cfcal dense recorded it (COLMAP’s own figure, not recomputed): '
+                  f'{value:.3f} px against {t:g} px. A consistency check of the dense model, not of its scale.', value, t, unit)
 
 
 # --- alignment ------------------------------------------------------------------------------------------------------
