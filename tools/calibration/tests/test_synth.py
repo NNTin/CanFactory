@@ -338,3 +338,104 @@ def test_an_object_cannot_be_replaced_by_a_non_object(override, tmp_path):
     spec = tmp_path / 'spec.json'
     spec.write_text(json.dumps(override))
     assert main(['synth', '--seed', '1', '--spec', str(spec), '--out', str(tmp_path / 'out')]) == 2
+
+
+# --- the solve's scenes (#189): observations only, corner noise, outliers, misprints, distance ---------------------------
+
+
+def test_the_original_presets_leave_the_optional_keys_out():
+    """The optional keys (observations, misprinted) are absent from ring, mixed and degraded, so their scenes, the fixtures
+    and their recorded specs are what they were; a spec that leaves them out gets their defaults."""
+    from cfcal.synth.spec import OPTIONAL, PRESETS, option
+    for name in ('ring', 'mixed', 'degraded'):
+        assert not set(OPTIONAL) & set(PRESETS[name])
+        spec = resolve_spec(name)
+        assert option(spec, 'observations') == OPTIONAL['observations'] and option(spec, 'misprinted') == []
+    for name in ('metric', 'metric-mixed', 'ippe-trap', 'large'):
+        assert resolve_spec(name)['observations']['render'] is False
+
+
+def test_observations_only_scenes_are_reproducible_and_valid():
+    a = generated(resolve_spec('metric', {'cameras': {'count': 6}}), 4)
+    b = generated(resolve_spec('metric', {'cameras': {'count': 6}}), 4)
+    assert a.images == {} and a.session == b.session
+    assert not validate(a.session)
+    assert all(o['cornerSigmaPx'] == 0.25 for o in a.session['observations'])
+    assert all('sha256' not in i for i in a.session['images'])
+    assert all(i['rendered'] is False for i in a.session['extensions']['cfcal.synth']['images'])
+
+
+def test_corner_noise_and_outliers_are_what_the_spec_says():
+    spec = resolve_spec('metric', {'observations': {'render': False, 'cornerNoisePx': 0.5, 'maxDistanceMm': 0,
+                                                    'outliers': {'fraction': 0.3, 'shiftPx': [2, 4]}}})
+    noisy = generated(spec, 2).session
+    clean = generated(resolve_spec('metric', {'observations': {**spec['observations'], 'cornerNoisePx': 0, 'outliers': {'fraction': 0, 'shiftPx': [2, 4]}}}), 2).session
+    exact = {(o['imageId'], o['markerId']): np.array(o['corners']) for o in clean['observations']}
+    shifts = {(o['imageId'], o['markerId']): o['outlierShiftPx'] for o in noisy['extensions']['cfcal.synth']['observations']}
+    inlier_errors, outlier_max = [], []
+    for o in noisy['observations']:
+        d = np.array(o['corners']) - exact[(o['imageId'], o['markerId'])]
+        if shifts[(o['imageId'], o['markerId'])]:
+            outlier_max.append(np.linalg.norm(d, axis=1).max())
+        else:
+            inlier_errors.append(d.ravel())
+    assert 0.47 < np.concatenate(inlier_errors).std() < 0.53
+    assert 0.2 < len(outlier_max) / len(noisy['observations']) < 0.4
+    assert all(1.0 < m < 4 + 4 * 0.5 for m in outlier_max)
+
+
+def test_geometric_visibility_agrees_with_the_renderer():
+    """The observations-only mode decides what each camera sees from rays to a grid on each black square; on a rendered
+    scene it must find the same observations as the renderer's per-pixel visibility, but for tags at the 50 % threshold."""
+    from cfcal.camera import Camera
+    from cfcal.synth.generate import _layout, _observe, _observe_geometric
+    from cfcal.synth.render import Rays, render
+    spec = small_spec('mixed', cameras={'count': 4})
+    scene, _ = _layout(spec, 5)
+    w, h = spec['image']['width'], spec['image']['height']
+    camera = Camera(w, h, spec['camera']['focalPx'], spec['camera']['focalPx'], (w - 1) / 2, (h - 1) / 2, tuple(spec['camera']['distortion']))
+    rays = Rays(camera, spec['render']['supersample'])
+    agree = total = 0
+    for i, (pose, _) in enumerate(scene.cameras):
+        rendered = {o['marker'].id: o['visible'] for o in _observe(scene, render(scene, pose, rays), camera, pose, 'IMG')}
+        geometric = {o['marker'].id: o['visible'] for o in _observe_geometric(scene, camera, pose, 'IMG')}
+        for m in set(rendered) | set(geometric):
+            total += 1
+            near_threshold = abs(rendered.get(m, geometric.get(m)) - 0.5) < 0.15
+            agree += (m in rendered) == (m in geometric) or near_threshold
+            if m in rendered and m in geometric:
+                assert abs(rendered[m] - geometric[m]) < 0.15
+    assert total > 10 and agree == total
+
+
+def test_a_misprinted_marker_keeps_its_registered_size():
+    spec = resolve_spec('metric', {'cameras': {'count': 6}, 'misprinted': [{'marker': 1, 'printedMm': 97}],
+                                   'observations': {'render': False, 'cornerNoisePx': 0, 'maxDistanceMm': 0, 'outliers': {'fraction': 0, 'shiftPx': [1, 7]}}})
+    doc = generated(spec, 3).session
+    (printed,) = [m for m in doc['extensions']['cfcal.synth']['markers'] if 'printedMm' in m]
+    assert printed['printedMm'] == 97
+    assert next(m for m in doc['markers'] if m['id'] == printed['markerId'])['sizeMm'] == 100
+    # The ground truth is projected at the printed size: its own residual stays at rounding.
+    assert doc['solution']['residuals']['maxPx'] < 1e-3
+    with pytest.raises(SpecError, match='marker'):
+        resolve_spec('metric', {'misprinted': [{'marker': 99, 'printedMm': 97}]})
+    with pytest.raises(SpecError, match='takes exactly'):
+        resolve_spec('metric', {'misprinted': [{'marker': 1}]})
+
+
+def test_max_distance_hides_far_markers_and_camera_ranges():
+    near = resolve_spec('metric', {'observations': {'render': False, 'cornerNoisePx': 0.25, 'maxDistanceMm': 900,
+                                                    'outliers': {'fraction': 0, 'shiftPx': [1, 7]}}})
+    doc = generated(near, 1).session
+    syn = doc['extensions']['cfcal.synth']
+    from cfcal.transforms import Pose
+    markers = {m['markerId']: Pose.from_json(m['sceneFromMarker']) for m in syn['markers']}
+    cameras = {i['imageId']: Pose.from_json(i['sceneFromCamera']) for i in syn['images']}
+    assert all(np.linalg.norm(cameras[o['imageId']].t - markers[o['markerId']].t) <= 900 for o in doc['observations'])
+    radii = [np.hypot(*p.t[:2]) for p in cameras.values()]
+    assert 380 <= min(radii) and max(radii) <= 1000 and max(radii) - min(radii) > 200
+    with pytest.raises(SpecError, match='cameras.radiusMm'):
+        resolve_spec('metric', {'cameras': {'radiusMm': [900, 400]}})
+    assert resolve_spec('ring', {'observations': {'render': False}})['observations']['cornerNoisePx'] == 0  # merged over the default
+    with pytest.raises(SpecError, match='Unknown spec key'):
+        resolve_spec('ring', {'observations': {'rendr': False}})

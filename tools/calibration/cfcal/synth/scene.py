@@ -12,7 +12,7 @@ from typing import Callable
 import numpy as np
 
 from cfcal.markers import TAG36H11_BLACK_CELLS
-from cfcal.synth.spec import PlacementError, SpecError
+from cfcal.synth.spec import PlacementError, SpecError, option
 from cfcal.transforms import Pose, look_at, rotvec_to_matrix
 
 #: Grey levels (0–1) of the printed tag: not pure black and white, as a print under room light is not.
@@ -78,6 +78,11 @@ class Marker:
     layout: str
     cluster: int  # 0 the main group, 1 the disconnected one
     group: int  # the index of its spec.markers group (-1 for the disconnected group)
+    registered_mm: float | None = None  # the inventory's size when it was printed at another (spec.misprinted); else size_mm
+
+    @property
+    def inventory_mm(self) -> float:
+        return self.size_mm if self.registered_mm is None else self.registered_mm
 
 
 @dataclass
@@ -290,19 +295,27 @@ def build_scene(spec: dict, rng: np.random.Generator) -> Scene:
             x, y = far.place(rng, centre, (40, 160), card_half_diagonal(size, quiet), f'a {size:g} mm disconnected marker')
             add_marker(size, Pose(rz(rng.uniform(0, 2 * math.pi)), [x, y, 0]), 'plane', 1, -1)
 
+    # Placed (and spaced) at the registered size; printed, rendered and projected at the printed one.
+    for entry in option(spec, 'misprinted'):
+        marker = scene.markers[entry['marker']]
+        marker.registered_mm, marker.size_mm = marker.size_mm, float(entry['printedMm'])
+
     for index, marker in enumerate(scene.markers):
         scene.surfaces.append(marker_surface(marker, index, quiet))
 
     cams = spec['cameras']
+
+    def spread(value):
+        """A camera's radius or height: a [min, max] range drawn uniformly, else the value ± jitterMm."""
+        return rng.uniform(*value) if isinstance(value, list) else value + rng.uniform(-1, 1) * cams['jitterMm']
 
     def orbit(count, target, cluster):
         start = rng.uniform(0, 2 * math.pi)
         arc = math.radians(cams['arcDeg'])
         for i in range(count):
             angle = start + (arc * i / count if cams['arcDeg'] >= 360 or count == 1 else arc * i / (count - 1))
-            radius = cams['radiusMm'] + rng.uniform(-1, 1) * cams['jitterMm']
-            eye = [target[0] + radius * math.cos(angle), target[1] + radius * math.sin(angle),
-                   cams['heightMm'] + rng.uniform(-1, 1) * cams['jitterMm']]
+            radius = spread(cams['radiusMm'])
+            eye = [target[0] + radius * math.cos(angle), target[1] + radius * math.sin(angle), spread(cams['heightMm'])]
             roll = math.radians(rng.uniform(-1, 1) * cams['rollDeg'])
             scene.cameras.append((look_at(eye, target, roll_rad=roll), cluster))
 
