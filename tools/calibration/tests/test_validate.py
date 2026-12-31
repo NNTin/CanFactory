@@ -432,3 +432,28 @@ def test_a_looser_reprojection_dense_tolerance_is_flagged(tmp_path):
     assert check['status'] == 'pass' and check['tolerance'] == 2
     assert 'LOOSER THAN THE DEFAULT' in check['message']
     assert doc['extensions']['cfcal.validate']['tolerances']['overrides'] == {'reprojection-dense': 2}
+
+
+# --- dimensions without a reference (#194) ---------------------------------------------------------------------------
+
+
+@needs_gate
+def test_without_expect_a_pass_says_the_dimensions_are_unverified(tmp_path, capsys):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    code, checks, doc = run(session, tmp_path / 'out.json', '--model', str(model))
+    assert code == 0 and checks['bbox']['status'] == 'not_checked'
+    status = doc['extensions']['cfcal.validate']['dimensions']
+    assert status['verified'] is False and status['axes'] == [] and status['unverifiedAxes'] == ['x', 'y', 'z']
+    assert 'DIMENSIONS UNVERIFIED' in capsys.readouterr().out
+    report = (tmp_path / 'out.validation.md').read_text().splitlines()
+    assert report[2].startswith('**PASS') and report[4].startswith('**DIMENSIONS UNVERIFIED')
+    assert 'no dimension read from this mesh may be marked measured' in report[4]
+
+
+def test_the_dimension_status_follows_the_bbox_checks():
+    from cfcal.validation import dimensions
+    checks = lambda **s: [{'id': f'bbox-{a}', 'status': v} for a, v in s.items()]
+    assert dimensions(checks(x='pass', y='pass', z='pass'))['verified'] is True
+    partial = dimensions(checks(x='pass', y='fail', z='not_checked'))
+    assert partial['axes'] == ['x'] and partial['unverifiedAxes'] == ['y', 'z'] and 'UNVERIFIED' in partial['message']
+    assert dimensions([{'id': 'marker-edge-length', 'status': 'pass'}])['verified'] is False  # scale checks never verify a size

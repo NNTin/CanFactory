@@ -77,3 +77,17 @@ def test_an_unvalidated_session_or_a_bad_name_is_refused(tmp_path):
     session = fixture('ring-seed-1', tmp_path)
     assert main(['bundle', str(session), '--name', 'box', '--out', str(tmp_path / 'references')]) == 1
     assert main(['bundle', str(session), '--name', 'Box_1', '--out', str(tmp_path / 'references')]) == 2
+
+
+@needs_gate
+def test_a_pass_without_reference_dimensions_is_bundled_as_unverified(tmp_path, capsys):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    out = tmp_path / 'validated.json'
+    assert main(['validate', str(session), '-o', str(out), '--holdout', '2', '--model', str(model)]) == 0
+    capsys.readouterr()
+    assert main(['bundle', str(out), '--name', 'unverified-box', '--out', str(tmp_path / 'refs')]) == 0
+    err = capsys.readouterr().err
+    assert 'DIMENSIONS UNVERIFIED' in err and 'may mark measured only dimensions along no axis' in err
+    reduced = read_session(tmp_path / 'refs' / 'unverified-box.calibration.json')
+    assert reduced['extensions']['cfcal.validate']['dimensions']['verified'] is False
+    assert '**DIMENSIONS UNVERIFIED' in (tmp_path / 'refs' / 'unverified-box.validation.md').read_text()

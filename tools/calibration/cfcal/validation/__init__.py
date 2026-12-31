@@ -473,6 +473,26 @@ def verdict(checks: list[dict]) -> str:
     return 'incomplete'
 
 
+def dimensions(checks: list[dict]) -> dict:
+    """Which of the mesh's dimensions were checked directly: the axes whose `bbox-<axis>` passed against a reference the user
+    measured independently (`--expect`). The scale checks validate the frame, not the mesh's surface (#194's dense run passed
+    every one of them with the cleaned mesh 4–5 mm oversize), so a PASS without them says nothing about the mesh's size, and
+    no dimension read from the mesh may be marked `measured` (packages/contracts/src/parts/measured.ts refuses one)."""
+    status = {c['id']: c['status'] for c in checks}
+    verified = [a for a in AXES if status.get(f'bbox-{a}') == 'pass']
+    unverified = [a for a in AXES if a not in verified]
+    if not verified:
+        message = ('DIMENSIONS UNVERIFIED: no reference dimension passed (no --expect, so bbox is not_checked, or it failed). '
+                   'The checks cover the scale, the alignment and the mesh\'s integrity, not its size: no dimension read from '
+                   'this mesh may be marked measured.')
+    elif unverified:
+        message = (f'Dimensions verified along {", ".join(verified)} only (bbox-{", bbox-".join(verified)} passed); along '
+                   f'{", ".join(unverified)} they are UNVERIFIED and may not be marked measured.')
+    else:
+        message = 'Dimensions verified along x, y and z: bbox-x, bbox-y and bbox-z passed against the reference dimensions.'
+    return {'verified': bool(verified), 'axes': verified, 'unverifiedAxes': unverified, 'message': message}
+
+
 def validate_reconstruction(doc: dict, session_dir: Path, options: Options) -> Result:
     if not doc.get('solution'):
         raise ValidateError('The session has no solution: run cfcal solve first.')
@@ -553,4 +573,5 @@ def validate_reconstruction(doc: dict, session_dir: Path, options: Options) -> R
     details['required'] = list(REQUIRED)
     result = Result(checks, verdict(checks), details, stl.name)
     details['verdict'] = result.verdict
+    details['dimensions'] = dimensions(result.checks)
     return result
