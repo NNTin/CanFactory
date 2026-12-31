@@ -36,6 +36,8 @@ own output is safe: the previous outliers are tried again.
    compared**, and the solve never merges them. If there are several, say so and ask for photos that bridge them.
 3. **Residuals.** Read `solution.residuals.rmsPx` and `extensions["cfcal.solve"].sigmaScale` (the residuals ÷ the stated
    corner σ). A value near 1 is consistent; over 2 is the `residuals-above-sigma` issue (the intrinsics or the σ are wrong).
+   The detector's σ are optimistic (#189), so over 2 at a small RMS is common, also on synthetic renders (2.26 × at
+   0.064 px on the workflow's rehearsal): report it, but it says the σ are low, not that the poses are bad.
    The per-image and per-marker statistics in `extensions["cfcal.solve"].residuals` show where it goes wrong.
 4. **Uncertainty.** Each pose has `sigma.translationMm` and `sigma.rotationRad` (1σ). The σ covers corner noise only. It does
    **not** cover held intrinsics that are wrong, or a detector's corner bias. On detected (not synthetic) corners, treat it as

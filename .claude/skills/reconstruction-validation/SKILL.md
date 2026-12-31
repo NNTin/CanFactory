@@ -24,6 +24,8 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 - `mesh-clean` logs every operation in `provenance` and `extensions["cfcal.mesh-clean"]`. It judges nothing; holes over
   `--max-hole-mm` (20 mm of perimeter) stay open and are listed. `--remove-support` and `--cap-support` need the support
   plane: z = 0 only if the solve declared the anchor flat on the support (`--ground-anchor`), else `--support-z`.
+  The support plane goes first, so marker cards flat on the table go with it: `removed 0 faces on 0 marker card(s);
+  N of the N markers lie on the support plane` is then expected (`onSupport` lists them).
 - `validate -o` needs `npm ci` done in the repository (the mesh gate is CanFactory's own, run through Node). Exit codes:
   0 pass, 1 fail, 2 bad arguments, 3 incomplete. Without `-o`, `cfcal validate FILE…` only checks the schema, as before.
 - Give `--model` (the dense model's COLMAP text model: `cameras.txt`, `images.txt`) whenever the reconstruction has an
@@ -39,7 +41,7 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | `marker-edge-length-max` | yes | The worst single edge of the same. Catches one mis-sized or mis-printed marker. | 0.3 mm under 50 mm, else 0.5 % |
 | `holdout-marker-distance` | yes | Each of `--holdout` markers (5) left out of a re-solve (with the original solve's options: anchor, ground, intrinsics refinement), its pose predicted from the other markers' cameras; how far its corners land from the solution. | the length rule on its distance to the anchor |
 | `reprojection` | yes | The solution's corner reprojection, recomputed. A consistency check of the solve, not of the mesh. | 1 px RMS |
-| `reprojection-dense` | no | The dense model's mean feature-track reprojection, as `cfcal dense` recorded it (`extensions["cfcal.dense"].sparse.meanReprojectionErrorPx`). `not_checked` without a dense step. | 1 px |
+| `reprojection-dense` | no | The dense model's mean feature-track reprojection, as `cfcal dense` recorded it (`extensions["cfcal.dense"].sparse.meanReprojectionErrorPx`). `not_checked` without a dense step. Optional, but a fail fails the verdict, as every check that runs. | 1 px |
 | `alignment` | yes | The Sim3's RMS against #189's camera centres (recomputed with `--model`, else as recorded), and ≥ 3 points. | 0.5 % of the cameras' spread |
 | `mesh-integrity` | yes | CanFactory's mesh gate, exactly as the worker runs it: `npm run stl-scad -- inspect` → `inspectStl`. One closed, consistently wound solid. | must pass |
 | `bbox`, `bbox-x/y/z` | no | The mesh's size against the user's `--expect` reference dimensions. `not_checked` without them. | as given, else the length rule |

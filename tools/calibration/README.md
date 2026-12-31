@@ -567,7 +567,8 @@ is kept with `intrinsics-weakly-constrained`. A refined camera becomes `source: 
 | `duplicate-marker-id` | error | Two printed markers share an id. Remove one and re-shoot or re-detect. |
 | `outliers-rejected` | info | The number of observations rejected by χ². |
 | `intrinsics-*` | warning | See [Intrinsics](#stages). |
-| `not-converged`, `residuals-above-sigma` | warning | The adjustment hit its limit; the residuals are over 2 × the stated σ (the model or σ is wrong). |
+| `not-converged` | warning | The outlier rounds did not settle, or the last round's or the final adjustment stopped at its limit: the poses may be off their minimum. An earlier round that reaches its limit does not count (it only proposes the inliers the next round re-solves from). |
+| `residuals-above-sigma` | warning | The residuals are over 2 × the stated σ (variance factor over 4): the σ are optimistic or the model misfits. The detector's σ are optimistic (#189), so it is common even on synthetic renders (the workflow's rehearsal: 2.26 × at a corner RMS of 0.064 px); the poses' σ are scaled by it. Wrong intrinsics show as a large RMS growing towards the image edges. |
 | `covariance-singular` | warning | Some σ could not be computed: the geometry leaves a direction free. |
 | `ground-assumed-for-every-anchor` | info | `--ground-anchor` with several components: the assumption applies to each anchor. |
 
@@ -886,7 +887,7 @@ The checks that measure in the mesh's frame need its cameras:
 | `marker-edge-length-max` | yes | The single edge worst against its own tolerance. | the length rule |
 | `holdout-marker-distance` | yes | The `--holdout` (5) non-anchor markers seen most, each in turn: its observations dropped, `cfcal solve` re-run with the original solve's options (the same anchor and ground, and `--refine-intrinsics` if the last `cfcal solve` in the provenance asked for it or `solution.solver.refinedIntrinsics` says it was kept; the loss is always Huber; recorded in `extensions["cfcal.validate"].holdout.solveOptions`), its pose fitted to its corners with the re-solved cameras fixed (a rigid square of the known edge), and its corners compared with the solution's. | the length rule on its distance from the anchor |
 | `reprojection` | yes | The solution's corner reprojection, recomputed from its poses and cameras over the used observations: RMS (p95 and max in the message). | 1 px |
-| `reprojection-dense` | no | The dense model's own fit: the mean reprojection error of its feature tracks, as `cfcal dense` recorded it (`extensions["cfcal.dense"].sparse.meanReprojectionErrorPx`, COLMAP's figure, not recomputed). `not_checked` without a dense step (or with no triangulated point). | 1 px |
+| `reprojection-dense` | no | The dense model's own fit: the mean reprojection error of its feature tracks, as `cfcal dense` recorded it (`extensions["cfcal.dense"].sparse.meanReprojectionErrorPx`, COLMAP's figure, not recomputed). `not_checked` without a dense step (or with no triangulated point). Optional, but like every check that runs, a fail fails the verdict: a dense model that does not fit its own photos to 1 px is the frame `marker-edge-length` and `alignment` are measured in, so their passes would not mean much. | 1 px |
 | `alignment` | yes | The Sim3's RMS against #189's camera centres: recomputed from `--model`, else as recorded; at least 3 points. `not_checked` without an alignment. | 0.5 % of the cameras' spread (RMS distance from their centroid) |
 | `mesh-integrity` | yes | CanFactory's mesh gate (below). | must pass |
 | `bbox` and `bbox-x`, `-y`, `-z` | no | The mesh's size, along the world axes or the smallest upright box (`--bbox-frame upright`: x the longer horizontal side), against `--expect AXIS=MM[±MM]`. `not_checked` without reference dimensions. | as given, else the length rule |
@@ -1012,15 +1013,19 @@ The work directory, and what each step is given:
 | intrinsics | `intrinsics apply NAME WORK/detect.json -o WORK/intrinsics.json` (only with `--profile`) | `WORK/intrinsics.json` |
 | solve | `solve WORK/(intrinsics\|detect).json -o WORK/solve.json [--anchor] [--ground-anchor] [--refine-intrinsics]` | `WORK/solve.json` |
 | dense | `dense WORK/solve.json --images WORK/photos -o WORK/dense [the dense flags]` | `WORK/dense/` |
-| mesh-clean | `mesh-clean WORK/dense/session.json -o WORK/dense/cleaned.json --stl WORK/dense/object.stl --remove-markers`, plus `--remove-support --cap-support` with `--ground-anchor` or `--support-z`, and `--crop` | `WORK/dense/cleaned.json`, `object.stl` |
+| mesh-clean | `mesh-clean WORK/dense/session.json -o WORK/dense/cleaned.json --stl WORK/dense/object.stl --remove-markers`, plus `--remove-support --cap-support` when the session was solved with `--ground-anchor` (`solution.gauge.ground`) or with `--support-z`, and `--crop=…` | `WORK/dense/cleaned.json`, `object.stl` |
 | validate | `validate WORK/dense/cleaned.json -o WORK/dense/validated.json --model WORK/dense/<validateModel> [--expect …]` | `validated.json`, `validated.validation.md` |
 | bundle | `bundle WORK/dense/validated.json --name NAME --out DIR` (only with `--name`) | the bundle |
 
 `--mesh STL` skips the dense step: the mesh, already in the solve's world frame, is cleaned and validated in `WORK` itself
 (`--component` the largest component, unless given). It has no alignment, so the verdict is at best INCOMPLETE and nothing
 is bundled. `--from STEP` starts on the outputs already in `WORK`; `--until STEP` stops after one; `--force` replaces
-earlier outputs (detect, dense and bundle refuse without it). The support plane is removed only when it is known
-(`--ground-anchor` or `--support-z`); otherwise `run` says so and leaves it.
+earlier outputs (detect, dense and bundle refuse without it). The support plane is removed only when it is known: the
+solved session's `solution.gauge.ground` is `anchor-on-support` (so a run resumed with `--from mesh-clean` removes it without
+`--ground-anchor` repeated), or `--support-z` gives it; otherwise `run` says so and leaves it. `--ground-anchor` on a session
+solved without it stops the run (exit 4): re-solve with it (`--from solve --force`) or give `--support-z`. `--expect`,
+`--tolerance` and `--crop` are checked by validate's and mesh-clean's own parsers when `run` starts, and a step that rejects
+its arguments stops the run like any other failure, logged in `run.json`.
 
 ### Tests
 
