@@ -1,0 +1,75 @@
+---
+name: reconstruction-validation
+description: Clean a reconstructed mesh with `cfcal mesh-clean` (largest component or crop box, support plane and marker cards removed, small holes filled, winding fixed, STL in mm) and validate it metrically with `cfcal validate -o` — validation.checks[] (pass / fail / not_checked with value, tolerance and unit) and a Markdown report — then read the verdict honestly. Use before an STL from a calibration session is used (Calibration epic #181, issue #192), when asked how accurate a scanned or reconstructed mesh is, whether it may be marked `measured`, or why a check failed or was not checked.
+---
+
+# Reconstruction validation (`cfcal mesh-clean`, `cfcal validate`)
+
+Before a reconstructed STL is used, it gets an explicit, machine-readable verdict. **Nothing is reported as validated that was
+not checked**: a check that could not run is `not_checked`, never `pass`.
+
+Full reference: `tools/calibration/README.md`, sections "cfcal mesh-clean" and "cfcal validate". Before it: the
+`marker-reconstruction` skill (`cfcal solve`) and, once it exists, `photo-reconstruction` (`cfcal dense`, #190).
+
+## Run it
+
+```sh
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal mesh-clean session.json -o session.json \
+  --stl object.stl --remove-support --remove-markers --cap-support
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal validate session.json -o session.json \
+  --model dense/sparse --expect x=34±0.3 --expect z=21
+```
+
+- `mesh-clean` logs every operation in `provenance` and `extensions["cfcal.mesh-clean"]`. It judges nothing; holes over
+  `--max-hole-mm` (20 mm of perimeter) stay open and are listed. `--remove-support` and `--cap-support` need the support
+  plane: z = 0 only if the solve declared the anchor flat on the support (`--ground-anchor`), else `--support-z`.
+- `validate -o` needs `npm ci` done in the repository (the mesh gate is CanFactory's own, run through Node). Exit codes:
+  0 pass, 1 fail, 2 bad arguments, 3 incomplete. Without `-o`, `cfcal validate FILE…` only checks the schema, as before.
+- Give `--model` (the dense model's COLMAP text model: `cameras.txt`, `images.txt`) whenever the reconstruction has an
+  `alignment`. Without it the checks in the mesh's frame are `not_checked`.
+- Ask the user for reference dimensions (calipers on the real object) and pass them as `--expect`. `--bbox-frame upright`
+  measures the smallest upright box (x the longer side) instead of the world axes.
+
+## What each check means
+
+| Check | Required | Measures | Default tolerance |
+| --- | --- | --- | --- |
+| `marker-edge-length` | yes | Marker corners **triangulated** with the cameras of the mesh's frame; the mean relative error of their edges against the known sizes: the scale error of the mesh. | ±0.5 % |
+| `marker-edge-length-max` | yes | The worst single edge of the same. Catches one mis-sized or mis-printed marker. | 0.3 mm under 50 mm, else 0.5 % |
+| `holdout-marker-distance` | yes | Each of `--holdout` markers (5) left out of a re-solve, its pose predicted from the other markers' cameras; how far its corners land from the solution. | the length rule on its distance to the anchor |
+| `reprojection` | yes | The solution's corner reprojection, recomputed. A consistency check of the solve, not of the mesh. | 1 px RMS |
+| `reprojection-dense` | no | The dense model's own reprojection (#190). | `not_checked` until #190 records it |
+| `alignment` | yes | The Sim3's RMS against #189's camera centres (recomputed with `--model`, else as recorded), and ≥ 3 points. | 0.5 % of the cameras' spread |
+| `mesh-integrity` | yes | CanFactory's mesh gate, exactly as the worker runs it: `npm run stl-scad -- inspect` → `inspectStl`. One closed, consistently wound solid. | must pass |
+| `bbox`, `bbox-x/y/z` | no | The mesh's size against the user's `--expect` reference dimensions. `not_checked` without them. | as given, else the length rule |
+| `completeness` | yes | The share of the surface (inside `--crop`, faces on the support left out) seen from two or more cameras, plus the open holes. Unseen surface was invented by the mesher. | ≥ 0.9 |
+
+The **length rule** is the owner's accuracy target (#181, question 9): ±0.3 mm on features under 50 mm and ±0.5 % overall,
+read literally (from 50 mm on, 0.5 % applies even where it is tighter than 0.3 mm).
+
+**Never loosen a tolerance silently** (as in `stl-to-scad`). `--tolerance ID=VALUE` and an `--expect` tolerance are recorded,
+flagged `LOOSER THAN THE DEFAULT` in the check's message when they are, and listed at the top of the report. Only loosen one
+when the user asks, and tell them.
+
+## Read the verdict
+
+- **PASS**: no check failed and every required check passed. Only then may the mesh be used as measured, and only dimensions
+  backed by passing checks may be marked `measured` (#193).
+- **FAIL**: a check failed. Report which, with its value and tolerance, and do not use the mesh as measured.
+- **INCOMPLETE**: nothing failed but a required check is `not_checked` (no dense step yet, no `--model`, no Node). It is
+  **not** validated. Say what is missing.
+
+Report the verdict and the table from `<name>.validation.md` (written beside the session) to the user; put it in the PR.
+
+## When a result must not be used
+
+- Any `fail`, or an `incomplete` verdict.
+- An overridden tolerance the user did not ask for.
+- `completeness` passes but the open holes or the unseen surface sit on a feature the user needs: say so.
+- The mesh's sha256 differs from `reconstruction.mesh.sha256`: `validate` refuses it; re-run `mesh-clean`, do not edit the hash.
+
+## The solver's σ is not evidence
+
+#189's pose covariance is optimistic on detected corners: the real errors are small (≤ 0.23 mm in its tests) but sit 7–10 σ
+from the reported σ, so σ is a **lower bound**. `validate` quotes σ only next to the held-out errors, labelled as such, and
+no pass or fail depends on it. Never present σ as the accuracy; the accuracy is what the checks above measured.

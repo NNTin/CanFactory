@@ -383,6 +383,13 @@ an `exif-estimate` is a low-confidence fallback, never a calibration.
 | `unit` | `mm` \| `%` \| `px` \| `rad` \| `count` \| `ratio`, optional | Of `value` and `tolerance`. |
 | `message` | text, optional | What was checked and against what. |
 
+`cfcal validate -o` (#192) writes these checks for a reconstruction: `marker-edge-length`, `marker-edge-length-max`,
+`holdout-marker-distance`, `reprojection`, `reprojection-dense`, `alignment`, `mesh-integrity` (CanFactory's own mesh gate),
+`bbox` with `bbox-x`/`-y`/`-z`, and `completeness`, judged by default against the owner's accuracy target (±0.3 mm on features
+under 50 mm, ±0.5 % overall), and a Markdown report beside the session. What each means, and when a result must not be used:
+[tools/calibration/README.md, "cfcal validate"](../tools/calibration/README.md#cfcal-validate) and the
+`reconstruction-validation` skill.
+
 ### `provenance[]`
 
 `tool` (e.g. `canfactory-web`, `cfcal`), `version`, `step` (a slug: `inventory`, `detect`, `intrinsics`, `solve`, `dense`,

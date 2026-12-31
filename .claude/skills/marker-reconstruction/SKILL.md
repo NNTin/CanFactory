@@ -63,3 +63,6 @@ own output is safe: the previous outliers are tried again.
 | `not-converged`, `covariance-singular` | Degenerate geometry (all views from one direction, collinear markers) | More varied viewpoints, and markers off one line. |
 
 Do not tune thresholds or drop observations by hand to make a solve look better. Report the residuals and σ as written.
+
+Next, after a dense reconstruction: the `reconstruction-validation` skill (`cfcal mesh-clean`, `cfcal validate -o`). Its
+checks rest on measurements, not on these σ, which are a lower bound.
