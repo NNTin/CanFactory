@@ -14,6 +14,14 @@ import type { Part, PartSource, ReconstructionBundleRef } from './schema.ts';
  */
 export const REQUIRED_VALIDATION_CHECKS = ['marker-edge-length', 'marker-edge-length-max', 'holdout-marker-distance', 'reprojection', 'alignment', 'mesh-integrity', 'completeness'] as const;
 
+/**
+ * The direct dimension checks: `cfcal validate --expect` compared the mesh's size along that axis with a reference measured
+ * independently (calipers, the maker's figure). A measured dimension must cite one that passed. The scale checks
+ * (marker-edge-length, holdout-marker-distance, alignment) validate the frame's scale, not the mesh's surface: on #194's dense
+ * end-to-end run every scale check passed while the cleaned mesh was 4–5 mm oversize, so they never back a dimension alone.
+ */
+export const DIRECT_DIMENSION_CHECK = /^bbox-[xyz]$/;
+
 /** The owner's accuracy target (#181, question 9), as `length_tolerance_mm` reads it: ±0.3 mm under 50 mm, else ±0.5 %. */
 export function lengthToleranceMm(lengthMm: number): number {
   return Math.abs(lengthMm) < 50 ? 0.3 : 0.005 * Math.abs(lengthMm);
@@ -76,8 +84,9 @@ export function reconstructionBundleIssues(ref: ReconstructionBundleRef, files: 
 /**
  * What is wrong with a part's measured dimensions and its calibration sources: each `measured` dimension cites a `calibration`
  * source whose bundle passes (`reconstructionBundleIssues`), an `uncertainty` no tighter than the owner's target nor than a
- * bbox check it cites, and `checks` that all passed (never failed, never not_checked); its value agrees with what a cited bbox check
- * measured. A calibration source backs measured dimensions only.
+ * bbox check it cites, and `checks` that all passed (never failed, never not_checked), among them at least one direct dimension
+ * check (`bbox-x`, `-y`, `-z`: the mesh against an independent reference); its value agrees with what a cited bbox check measured.
+ * A calibration source backs measured dimensions only.
  */
 export function measuredDimensionIssues(part: Part, findSource: (id: string) => PartSource | undefined, readBundle: (ref: ReconstructionBundleRef) => ReconstructionBundleFiles): string[] {
   const issues: string[] = [];
@@ -111,6 +120,8 @@ export function measuredDimensionIssues(part: Part, findSource: (id: string) => 
     const uncertainty = dimension.uncertainty ?? 0;
     const target = lengthToleranceMm(dimension.value);
     if (dimension.uncertainty !== undefined && uncertainty < target - 1e-9) issues.push(`${at}: ±${uncertainty} mm is tighter than the target the reconstruction was validated to (±${Number(target.toFixed(4))} mm).`);
+    if (!dimension.checks.some(id => DIRECT_DIMENSION_CHECK.test(id) && checks.get(id)?.status === 'pass'))
+      issues.push(`${at}: it cites no passed direct dimension check (bbox-x, bbox-y or bbox-z: the mesh against a reference measured independently, cfcal validate --expect). The scale checks validate the frame, not the mesh's surface, and never back a dimension read from a mesh alone.`);
     for (const id of dimension.checks) {
       const check = checks.get(id);
       if (!check) { issues.push(`${at}: check ${id} is not in ${source.calibration.session}.`); continue; }
