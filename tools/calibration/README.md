@@ -1052,7 +1052,15 @@ CFCAL_DENSE_INTEGRATION=1 PYTHONPATH=tools/calibration ao-heavy .data/calibratio
   tools/calibration/tests/test_run_integration.py -s
 ```
 
-<!-- RUN-RESULT -->
+It pins the honest result (owner decision on #194), measured twice on the NUC's two threads (21.0 and 21.3 minutes, DensifyPointCloud
+about 880 s): `cfcal run` stops at validate, **FAIL**, nothing bundled. Every scale and integrity check passes: marker edges
+−0.045 %, worst edge 0.081 mm, held-out markers 0.10 mm, reprojection 0.064 px, `reprojection-dense` 0.355 px, alignment
+0.116 mm over 24 of 24 cameras, mesh gate, completeness 0.99. The bounding-box checks fail: the cleaned mesh measures
+63.5 × 48.4 × 50.6 mm (run 1: 64.0 × 50.0 × 50.7) against 60 × 45 × 50. mesh-clean's ±1 mm support band leaves a 3–5 mm skirt
+where the dense surface meets the table, and above it the sides read 0.5–1.4 mm large (about 0.35 mm/px on the object). A wider
+`--support-tolerance` (2–3 mm) only shrinks the error to 1–2 mm and makes `completeness` fail. The test requires every bbox
+check to fail and every other check to pass; a change that makes the size pass updates it and docs/calibration-workflow.md's
+"Expected" together.
 
 ## Notes
 

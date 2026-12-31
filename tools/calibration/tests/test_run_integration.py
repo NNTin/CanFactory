@@ -83,7 +83,7 @@ def test_photos_to_bundle_with_the_engines(tmp_path):
     for check in ('bbox', 'bbox-x', 'bbox-y', 'bbox-z'):
         assert checks[check]['status'] == 'fail', checks[check]
     x, y, z = report['measuredSizeMm']
-    assert 62 < x < 66 and 48 < y < 52 and 50 < z < 51.5, report['measuredSizeMm']  # the skirt and the surface bias
+    assert 61 < x < 66 and 46 < y < 52 and 50.3 < z < 51.5, report['measuredSizeMm']  # the skirt and the surface bias
     assert report['verdict'] == 'fail' and code == 1
     assert report['log']['stopped']['step'] == 'validate' and 'Validation FAILED: bbox' in report['log']['stopped']['reason']
     assert not bundle.exists()

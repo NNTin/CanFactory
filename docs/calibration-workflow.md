@@ -346,7 +346,32 @@ ao-heavy $PY -m cfcal run $R/handover/photos --inventory $R/handover/inventory.j
 
 Expected (measured on the NUC, two threads; `tests/test_run_integration.py` asserts it):
 
-<!-- RESULT -->
+**`cfcal run` stops at validate: FAIL, and nothing is bundled.** The scale is right and the size is not. Every scale,
+alignment, reprojection, integrity and coverage check passes; the bounding-box checks fail. That FAIL is the correct verdict,
+and the result to reproduce:
+
+| Check | Status | Value (run 2; run 1) | Tolerance |
+| --- | --- | --- | --- |
+| `marker-edge-length` | pass | −0.045 %; −0.044 % | 0.5 % |
+| `marker-edge-length-max` | pass | 0.081 mm; 0.079 mm | 0.25 mm |
+| `holdout-marker-distance` | pass | 0.10 mm; 0.09 mm | 0.6–0.7 mm |
+| `reprojection` | pass | 0.064 px | 1 px |
+| `reprojection-dense` | pass | 0.355 px | 1 px |
+| `alignment` | pass | 0.116 mm; 0.113 mm (24 of 24 cameras) | 1.74 mm |
+| `mesh-integrity` | pass | | |
+| `completeness` | pass | 0.99 | 0.9 |
+| `bbox-x`, `bbox-y`, `bbox-z` | **fail** | measured 63.5 × 48.4 × 50.6 mm; 64.0 × 50.0 × 50.7 mm, against 60 × 45 × 50 | 0.3, 0.3, 0.25 mm |
+
+24 of 24 photos registered, about 7050 sparse points; the dense step takes about 21 minutes (DensifyPointCloud about 880 s).
+The size varies a little from run to run (the engines are not bit-reproducible); the test holds x within 61–66 mm, y within
+46–52 mm and z within 50.3–51.5 mm, and requires every bbox check to fail and every other check to pass.
+
+Why the size fails: `mesh-clean` removes the faces within 1 mm of the support plane, and the dense surface blends into the
+table just above that, leaving a skirt 3–5 mm wide round the base that `--cap-support` then closes. Above the skirt the sides
+still read 0.5–1.4 mm large, the surface noise of about 1 px (0.35 mm on the object at 960 × 720). Both are over the owner's
+±0.3 mm. **This is what "scale is not size" means**: without `--expect`, this run would have passed with DIMENSIONS
+UNVERIFIED, and its mesh is 3–5 mm oversize. So report it as: the frame is metric to 0.05 %, the mesh's size is not verified
+(it fails the reference by 3.5 mm), and no dimension may be marked measured.
 
 The same chain without the engines runs in CI: `tests/test_run.py` takes four synthetic cases (mixed marker sizes, varied
 viewpoints, noisy and partly occluded tags, a disconnected group) through `cfcal run` with a stand-in for the dense step, and
