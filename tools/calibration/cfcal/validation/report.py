@@ -23,7 +23,9 @@ def markdown(doc: dict, checks: list[dict], details: dict) -> str:
     lines = [f'# Validation: {title}', '', f'**{VERDICT[verdict]}**', '', f'**{dimensions(checks)["message"]}**', '',
              f'- Mesh: `{mesh["file"]}`, {mesh["triangles"]} triangles, sha256 `{mesh["sha256"][:16]}…`',
              f'- Measured in: {details["meshFrame"]}',
-             f'- Session: `{session.get("id", "?")}`; written by cfcal validate (see the session’s provenance)', '']
+             (f'- Session: `{session["id"]}`' if session.get('id') else
+              '- Session: no id (the marker inventory has no `session` block; add one to name the session)')
+             + '; written by cfcal validate (see the session’s provenance)', '']
     overrides = details['tolerances']['overrides']
     if overrides:
         lines += ['> **Tolerances overridden:** ' + ', '.join(f'`{k}` = {v:g}' for k, v in sorted(overrides.items()))

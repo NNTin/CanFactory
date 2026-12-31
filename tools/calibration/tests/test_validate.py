@@ -64,6 +64,28 @@ def test_an_exact_mesh_passes(tmp_path):
     assert all(f'`{c}`' in report for c in checks)
 
 
+@pytest.mark.parametrize('with_id', [True, False])
+def test_the_report_names_the_model_directory_and_the_session(tmp_path, with_id):
+    """COLMAP's models are directories called 0, 1, ...: the report names the model by its path in the session's directory,
+    and says plainly when the session has no id (a handover inventory has no `session` block) instead of `?` (#194)."""
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    colmap = tmp_path / 'colmap' / 'sparse-txt' / '0'
+    colmap.parent.mkdir(parents=True)
+    model.rename(colmap)
+    doc = json.loads(session.read_text())
+    if not with_id:
+        del doc['session']
+    session.write_text(json.dumps(doc))
+    run(session, tmp_path / 'out.json', '--model', str(colmap), '--no-mesh-gate')
+    report = (tmp_path / 'out.validation.md').read_text()
+    assert 'Measured in: the dense model colmap/sparse-txt/0 aligned by' in report
+    assert 'dense model of 0' not in report and '`?`' not in report
+    if with_id:
+        assert f"- Session: `{doc['session']['id']}`;" in report
+    else:
+        assert '- Session: no id (the marker inventory has no `session` block' in report
+
+
 @needs_gate
 def test_a_mesh_scaled_by_one_percent_fails_marker_edges_and_bbox(tmp_path):
     session, model = fake_dense(fixture('ring-seed-1', tmp_path), scale_error=0.01)

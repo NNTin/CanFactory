@@ -124,7 +124,7 @@ def _image_for(name: str, images: list[dict]) -> str | None:
     return None
 
 
-def model_frame(doc: dict, component: int, directory: Path) -> tuple[Frame, list[str]]:
+def model_frame(doc: dict, component: int, directory: Path, label: str | None = None) -> tuple[Frame, list[str]]:
     """The dense model's cameras, aligned into the world by `reconstruction.alignment.worldFromModel`, and the model images
     that match no session image."""
     alignment = (doc.get('reconstruction') or {}).get('alignment') or {}
@@ -144,5 +144,7 @@ def model_frame(doc: dict, component: int, directory: Path) -> tuple[Frame, list
         views[image_id] = View(image_id, cameras[camera_id], similarity.camera(model_from_camera))
     if not views:
         raise FrameError(f'--model {directory}: none of its images is one of the session’s images in component {component}.')
-    return Frame('model', f'the dense model of {directory.name} aligned by reconstruction.alignment.worldFromModel '
+    # The label names the model directory as given (or relative to the session), never only its last part: COLMAP's
+    # models are all called 0, 1, ...
+    return Frame('model', f'the dense model {label or directory} aligned by reconstruction.alignment.worldFromModel '
                           f'(scale {similarity.scale:.9g}): {len(views)} of its cameras', views), unmatched

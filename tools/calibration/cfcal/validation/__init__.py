@@ -493,6 +493,14 @@ def dimensions(checks: list[dict]) -> dict:
     return {'verified': bool(verified), 'axes': verified, 'unverifiedAxes': unverified, 'message': message}
 
 
+def _relative_label(path: Path, base: Path) -> str:
+    """`path` relative to the session's directory when it lies inside it (the report then reads the same anywhere)."""
+    try:
+        return path.resolve().relative_to(base.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def validate_reconstruction(doc: dict, session_dir: Path, options: Options) -> Result:
     if not doc.get('solution'):
         raise ValidateError('The session has no solution: run cfcal solve first.')
@@ -526,7 +534,7 @@ def validate_reconstruction(doc: dict, session_dir: Path, options: Options) -> R
     model, unmatched, frame_note = None, [], ''
     if options.model is not None:
         try:
-            model, unmatched = model_frame(doc, component, Path(options.model))
+            model, unmatched = model_frame(doc, component, Path(options.model), _relative_label(Path(options.model), session_dir))
         except FrameError as error:
             raise ValidateError(str(error)) from None
     has_alignment = bool(recon.get('alignment'))
