@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 from cfcal.synth import PRESETS, generate, resolve_spec, write
@@ -25,23 +26,28 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--occlusion', type=float, help='the fraction of observed tags partly covered (degradations.occlusion.fraction)')
     parser.add_argument('--disconnected', type=int, help='images in a disconnected group with 3 markers of its own')
     parser.add_argument('--supersample', type=int, help='rays per pixel side (render.supersample)')
-    parser.add_argument('--force', action='store_true', help='replace earlier cfcal synth output in --out')
+    parser.add_argument('--handover', type=Path,
+                        help='also write what a user would hand an agent, apart from the truth: DIR/photos/ (the images), '
+                             'DIR/inventory.json (the markers only) and DIR/camera.json (the known camera); empty, or --force')
+    parser.add_argument('--force', action='store_true', help='replace earlier cfcal synth output in --out (and --handover)')
 
 
 def recorded_args(argv: list[str]) -> list[str]:
-    """argv without --out and its value, so that the session does not depend on where it is written."""
+    """argv without --out, --handover and their values, so that the session does not depend on where it is written."""
     out, skip = [], False
     for arg in argv:
         if skip:
             skip = False
-        elif arg == '--out':
+        elif arg in ('--out', '--handover'):
             skip = True
-        elif not arg.startswith('--out=') and arg != '--force':
+        elif not arg.startswith(('--out=', '--handover=')) and arg != '--force':
             out.append(arg)
     return out
 
 
 def run(args: argparse.Namespace, argv: list[str]) -> int:
+    if args.handover is not None:
+        _check_handover(args.handover, args.out, args.force)
     override = load_spec_file(args.spec) if args.spec else {}
     spec = resolve_spec(args.preset, override)
 
@@ -64,7 +70,40 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
     spec = resolve_spec(args.preset, spec)  # check the flags' values too
     result = generate(spec, args.seed, args.preset, ['synth', *recorded_args(argv[1:])])
     write(result, args.out, force=args.force)
+    if args.handover is not None:
+        handover(result, args.handover)
     solution = result.session['solution']
     print(f"{args.out}: {len(result.images)} images, {len(result.session['markers'])} markers, "
           f"{len(result.session['observations'])} observations, {len(solution['components'])} component(s)")
     return 0
+
+
+INVENTORY = 'inventory.json'
+CAMERA = 'camera.json'
+PHOTOS = 'photos'
+
+
+def _check_handover(directory: Path, out: Path, force: bool) -> None:
+    directory, out = directory.resolve(), out.resolve()
+    if directory == out or out in directory.parents or directory in out.parents:
+        raise ValueError('--handover must be apart from --out: the agent gets the handover, never the truth.')
+    if directory.exists() and any(directory.iterdir()) and not force:
+        raise FileExistsError(f'{directory} is not empty; choose an empty directory, or pass --force.')
+
+
+def handover(result, directory: Path) -> None:
+    """What a user hands an agent (docs/calibration-workflow.md, "Inputs"): the photos, the marker inventory exported from the
+    Calibration page (markers only, `canfactory.marker-inventory`) and, here, the known camera, as `detect --camera` takes it.
+    Nothing else of the ground truth."""
+    from cfcal.session import write_session
+    session = result.session
+    photos = directory / PHOTOS
+    photos.mkdir(parents=True, exist_ok=True)
+    for stale in photos.glob('IMG_*.png'):
+        stale.unlink()
+    for file, data in result.images.items():
+        (photos / Path(file).name).write_bytes(data)
+    write_session(directory / INVENTORY, {'schemaVersion': session['schemaVersion'], 'kind': 'canfactory.marker-inventory',
+                                          'conventions': session['conventions'], 'units': session['units'],
+                                          'markers': session['markers']})
+    (directory / CAMERA).write_text(json.dumps(session['cameras'][0], indent=2) + '\n', encoding='utf-8')

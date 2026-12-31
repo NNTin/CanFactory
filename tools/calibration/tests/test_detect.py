@@ -649,3 +649,14 @@ def test_an_image_with_no_usable_marker_is_warned_about(tmp_path, capsys):
     err = capsys.readouterr().err
     assert 'empty has no usable marker' in err
     assert read_session(tmp_path / 's.json')['observations'] == []
+
+
+def test_an_invalid_inventory_exits_1_and_writes_nothing(tmp_path, capsys):
+    """The skill's exit codes: 1 when the inventory is not a valid document, before any detection."""
+    cv2.imwrite(str(tmp_path / 'empty.png'), np.full((120, 160), 128, np.uint8))
+    bad = inventory({5: 40})
+    bad['markers'].append(dict(bad['markers'][0]))  # a duplicate (family, id): invalid
+    (tmp_path / 'inventory.json').write_text(json.dumps(bad))
+    assert main(['detect', str(tmp_path / 'empty.png'), '--inventory', str(tmp_path / 'inventory.json'), '-o', str(tmp_path / 's.json')]) == 1
+    assert not (tmp_path / 's.json').exists()
+    assert main(['detect', str(tmp_path / 'missing.png'), '--inventory', str(tmp_path / 'inventory.json'), '-o', str(tmp_path / 's.json')]) == 2

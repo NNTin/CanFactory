@@ -72,10 +72,18 @@ def _image_id(path: Path, taken: set[str]) -> str:
     return candidate
 
 
+def _escapes(rel: str) -> bool:
+    parts = Path(rel).parts
+    return os.path.isabs(rel) or bool(parts and parts[0] == '..')
+
+
 def _relative_file(path: Path, base: Path) -> str:
     rel = os.path.relpath(path.resolve(), base.resolve())
-    parts = Path(rel).parts
-    if os.path.isabs(rel) or (parts and parts[0] == '..'):
+    if _escapes(rel):
+        # A photo reached through a link inside the session's folder (cfcal run's `photos/`, cfcal dense's `images/`): the
+        # path as given, without resolving the link, is inside it, and the session reads it through the same link.
+        rel = os.path.relpath(os.path.abspath(path), os.path.abspath(base))
+    if _escapes(rel):
         raise ValueError(f'{path} is not inside {base}: images[].file must be relative to the session, without "..". '
                          'Write the session (-o) in the photos\' folder or a parent of it.')
     return Path(rel).as_posix()
