@@ -558,7 +558,8 @@ A named `--anchor` that is not in the session, or a session with no usable obser
 - **Marker sizes:** a relative size error of the inventory scales the reconstruction by the same amount. The
   `measuredSizeMm` you enter is the limit.
 - **Size consistency:** each marker's free scale factor, flagged when it is more than 0.5 % from 1 and more than 3σ.
-- **Intrinsics:** whether they were held, self-calibrated or weakly constrained.
+- **Intrinsics:** whether they were held, self-calibrated (with their σ) or weakly constrained, or a self-calibration
+  was undone (`selfCalibration: reverted`, no σ: the views did not determine it).
 
 The σ never shrinks below the stated corner σ (the covariance factor is max(s², 1)). That matters with a real detector. On
 the rendered `ring-seed-1` fixture through `cfcal detect`, the poses are within 0.23 mm and 0.03°, but the true errors run up

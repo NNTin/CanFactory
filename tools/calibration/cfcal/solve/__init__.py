@@ -457,7 +457,9 @@ def solve(doc: dict, options: Options | None = None) -> dict:
                            'not in sigma. The scale factors check the sizes against each other, not against a ruler.',
             'sizeConsistency': consistency,
             'intrinsics': {k: {'source': 'self' if k in refined else cameras_json[k]['source'],
-                               'refined': k in refined, **({'sigma': intrinsics_report[k]['sigma']} if k in intrinsics_report else {})}
+                               'refined': k in refined, **({'sigma': intrinsics_report[k]['sigma']} if k in refined else {}),
+                               # A self-calibration the views could not determine was undone: its σ is not the camera's.
+                               **({'selfCalibration': 'reverted'} if k in intrinsics_report and k not in refined else {})}
                            for k in sorted(camera_images)},
         },
     }
@@ -538,6 +540,8 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
         if gross.all():
             gross[:] = False
         fit = [o for o, g in zip(active, gross) if not g]
+        fitted = np.zeros(len(candidates), dtype=bool)  # the observations this round's poses are solved from
+        fitted[active_index[~gross]] = True
         problem = Problem(fit, cams, sizes, new_wfc, new_wfm, list(new_wfc), [m for m in new_wfm if m not in anchors], refine,
                           scale_markers=[m for m in free_scale if m in new_wfm], scales=scales)
         result = problem.optimize(loss='huber', f_scale=HUBER_K * math.sqrt(variance_factor), max_nfev=200)
@@ -616,10 +620,11 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
             break
         if not new_inlier.any():
             raise SolveError('Every observation was rejected as an outlier: the observations do not fit one scene.')
-        solved_inlier, inlier = inlier, new_inlier
+        solved_inlier, inlier = fitted, new_inlier
     else:
-        # The rounds did not settle: keep the inlier set the poses were solved with, not the untried one the last χ² test
-        # proposed (whose components and anchors those poses do not describe).
+        # The rounds did not settle: keep the observations the poses were solved from (the last adjustment's, without the
+        # gross ones it left out), not the untried set the last χ² test proposed. Leaving gross ones out may split a
+        # component: the part without an anchor is re-expressed in its own anchor's frame below.
         converged = False
         inlier = solved_inlier
 
@@ -639,6 +644,9 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
                 wfm[m] = to_anchor @ wfm[m]
         wfm[comp_anchor[c]] = Pose.identity()
     anchors = set(comp_anchor.values())
+    # Only the nodes the final observations reach are posed (a node seen only by observations left out has none).
+    wfc = {i: wfc[i] for comp in comps for i in comp.images}
+    wfm = {m: wfm[m] for comp in comps for m in comp.markers}
     problem = Problem(active, cams, sizes, wfc, wfm, list(wfc), [m for m in wfm if m not in anchors], refine,
                       scale_markers=[m for m in free_scale if m in wfm], scales=scales)
     result = problem.optimize(loss='linear', max_nfev=200)

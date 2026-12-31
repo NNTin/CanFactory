@@ -52,7 +52,10 @@ class Ippe:
 
 def ippe(obs: Observation, camera: Camera, size_mm: float) -> Ippe:
     """solvePnP IPPE_SQUARE on the undistorted corners (identity K), both solutions, scored in pixels with the full model."""
-    xy = camera.undistort(camera.pixel_to_normalized(obs.corners))
+    try:
+        xy = camera.undistort(camera.pixel_to_normalized(obs.corners))
+    except ValueError:
+        return Ippe([], [])  # the distortion cannot be inverted there: no planar pose, excluded and counted by the solve
     model = corner_model(size_mm)
     count, rvecs, tvecs, _ = cv2.solvePnPGeneric(model.astype(np.float64), xy.astype(np.float64).reshape(4, 1, 2), np.eye(3),
                                                  None, flags=cv2.SOLVEPNP_IPPE_SQUARE)
@@ -203,13 +206,15 @@ class Initialiser:
         marker_poses: dict[str, Pose] = {anchor: Pose.identity()}
         placed = {('m', anchor)}
         if start is not None:  # a warm start from an earlier round: keep what is still in this component
+            # in the anchor's frame (the anchor is the identity here, whatever frame the earlier poses were in)
+            to_anchor = start[1][anchor].inverse() if anchor in start[1] else Pose.identity()
             for k, p in start[0].items():
                 if ('i', k) in links_of:
-                    image_poses[k] = p
+                    image_poses[k] = to_anchor @ p
                     placed.add(('i', k))
             for k, p in start[1].items():
                 if ('m', k) in links_of and k != anchor:
-                    marker_poses[k] = p
+                    marker_poses[k] = to_anchor @ p
                     placed.add(('m', k))
         order = []
         while len(placed) < len(links_of):

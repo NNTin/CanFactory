@@ -159,23 +159,84 @@ def test_twice_the_noise_and_a_fifth_of_the_observations_corrupted(seed):
 
 
 def test_rounds_that_do_not_settle_keep_the_solved_inlier_set_and_the_anchor_frame(monkeypatch):
-    """With one round only, the χ² test's new inlier set is never solved. The output must keep the set the poses were solved
-    with (so every rejected observation is one of those), report not-converged, and still be in the anchor's frame: the
-    anchor at exactly the identity, and the poses matching the truth in that frame."""
+    """With one round only, the χ² test's new inlier set is never solved. The output must keep the observations the poses
+    were solved from (all but the gross-gated ones), report not-converged, and still be in the anchor's frame: the anchor
+    at exactly the identity, and the poses matching the truth in that frame."""
     import cfcal.solve as solve_module
     monkeypatch.setattr(solve_module, 'MAX_ROUNDS', 1)
     c = solve_and_compare(scene('metric', 1, observations=NOISE_2X))
-    sol = c.doc['solution']
+    sol, ext = c.doc['solution'], c.doc['extensions']['cfcal.solve']
     assert not validate(c.doc)
-    assert not sol['solver']['converged'] and 'not-converged' in {i['code'] for i in sol['issues']}
-    # One round: nothing was rejected before the poses were solved, so the kept set is every observation.
-    assert all(o['used'] for o in c.doc['observations'])
+    assert not sol['solver']['converged'] and 'not-converged' in codes(c.doc)
+    assert len(ext['rounds']) == 1
+    # Only the observations the one adjustment left out (gross at the initial poses) are not used; the χ² test's
+    # proposals (an untried set) are not applied.
+    assert sum(1 for o in c.doc['observations'] if not o['used']) == ext['rounds'][0]['grossGated']
     anchors = {(c_['id'], c_['anchor']['markerId']) for c_ in sol['components']}
     for p in sol['markerPoses']:
         if (p['componentId'], p['markerId']) in anchors:
             assert p['worldFromMarker'] == {'q': [1, 0, 0, 0], 'tMm': [0, 0, 0]}
     # Huber bounds the corrupted observations' pull, so the poses stay close to the truth in the anchor's frame.
     assert max(c.marker_t.values()) < 3 * TRANSLATION_MM and max(c.marker_r.values()) < 3 * ROTATION_DEG
+
+
+def test_a_component_whose_poses_are_not_in_its_anchors_frame_is_re_expressed_in_it(monkeypatch):
+    """The output's world frame is each component's anchor's frame, with the anchor written as the identity, so the poses
+    must be in that frame whatever frame the rounds left them in. (The reviewed case: rounds that end unsettled with a
+    split, the new part's poses still in the old anchor's frame. Keeping the fitted set makes that split unreachable, since
+    a part is placed through a bridge that then fits; this guards the invariant directly.) Here the initialisation hands
+    back every component offset by a rigid transform, so its anchor is held away from the identity; on the disconnected
+    scene, both components, through a single unsettled round and through the full rounds."""
+    import cfcal.solve as solve_module
+    from cfcal.solve.init import Initialiser
+    from cfcal.transforms import rotvec_to_matrix
+    offset = Pose(rotvec_to_matrix([0.3, -0.2, 0.5]), np.array([250.0, -120.0, 80.0]))
+    original = Initialiser.run
+
+    def run(self, component, anchor, start):
+        ci, cm, record = original(self, component, anchor, start)
+        if start is not None:  # a warm start continues from poses already in the offset frame
+            return ci, cm, record
+        return {k: offset @ v for k, v in ci.items()}, {k: offset @ v for k, v in cm.items()}, record
+
+    monkeypatch.setattr(Initialiser, 'run', run)
+    obs = {**NOISE_2X, 'cornerNoisePx': 0.25, 'outliers': {'fraction': 0, 'shiftPx': [1, 7]}, 'maxDistanceMm': 3000}
+    truth = scene('metric', 1, observations=obs, disconnected={'markers': 3, 'images': 4, 'offsetMm': 6000, 'sizesMm': [100]})
+    for rounds in (1, solve_module.MAX_ROUNDS):
+        monkeypatch.setattr(solve_module, 'MAX_ROUNDS', rounds)
+        c = solve_and_compare(truth)
+        sol = c.doc['solution']
+        assert not validate(c.doc) and len(sol['components']) == 2
+        for comp in sol['components']:
+            anchor = next(p for p in sol['markerPoses'] if p['markerId'] == comp['anchor']['markerId'])
+            assert anchor['worldFromMarker'] == {'q': [1, 0, 0, 0], 'tMm': [0, 0, 0]}
+        # Every pose matches the truth in its component's anchor frame (it would be off by the offset otherwise).
+        anchor_ids = {comp['anchor']['markerId'] for comp in sol['components']}
+        assert set(c.marker_t) | anchor_ids == {m['id'] for m in truth['markers']}  # the helper compares all but the anchors
+        assert_thresholds(c, scaled=False)
+        assert max(c.camera_t.values()) < 2.0
+
+
+def test_corners_the_distortion_cannot_invert_drop_that_observation_only(monkeypatch):
+    """Camera.undistort raises where Newton's method does not converge (strong distortion near the frame's edge): that
+    observation has no planar pose and is excluded and counted; the solve goes on."""
+    from cfcal.camera import Camera
+    original, calls = Camera.undistort, []
+
+    def undistort(self, xy, *args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ValueError('Undistortion did not converge: the distortion is too strong for this part of the image.')
+        return original(self, xy, *args, **kwargs)
+
+    monkeypatch.setattr(Camera, 'undistort', undistort)
+    doc = strip(scene('metric', 1))
+    summary = solve(doc)
+    ext = doc['extensions']['cfcal.solve']
+    assert not validate(doc) and doc['solution']['solver']['converged']
+    assert ext['observations']['excluded'] == {'no-planar-pose': 1}
+    assert ext['observations']['candidates'] == len(doc['observations']) - 1
+    assert summary['inliers'] + summary['outliers'] == len(doc['observations']) - 1
 
 
 def test_a_mis_sized_marker_is_flagged_at_its_scale():
@@ -377,6 +438,9 @@ def test_intrinsics_the_views_cannot_determine_are_held_with_a_warning(tmp_path)
     solve(doc, Options(refine_intrinsics=True))
     assert doc['cameras'][0]['source'] == 'exif-estimate' and not doc['solution']['solver']['refinedIntrinsics']
     assert {'intrinsics-unconstrained', 'intrinsics-estimated'} <= set(codes(doc))
+    # The undone self-calibration's σ is not reported as the camera's.
+    budget = doc['extensions']['cfcal.solve']['errorBudget']['intrinsics'][doc['cameras'][0]['id']]
+    assert budget['selfCalibration'] == 'reverted' and not budget['refined'] and 'sigma' not in budget
     assert not validate(doc)
 
 
