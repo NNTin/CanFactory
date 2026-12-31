@@ -7,12 +7,14 @@ import { buildRelief, reliefScad } from './relief.ts';
 import { meshToPolyhedron } from './polyhedron.ts';
 import { overlayToSvg, sectionsToSvg, simplifyLoop, sliceAxial, sliceZ, toPieces } from './sections.ts';
 import { bounds, center, isBinaryStl, parseStl, sha256, size, volume, type Mesh } from './stl.ts';
+import { meshGate } from './gate.ts';
 import { analyzeTopology } from './topology.ts';
 import { DEFAULT_TOLERANCE, readManifest, toMarkdown, verifyManifest, verifyScad, type VerifyResult } from './verify.ts';
 
 const USAGE = `Usage: tsx tools/stl-to-scad/cli.ts <command> [options]
 
-  inspect <stl...>                         format, size, volume, topology, SHA-256; detects scaled copies among the inputs
+  inspect <stl...>                         format, size, volume, topology, SHA-256, and "gate": the verdict of CanFactory's own mesh gate
+                                           (the worker's repairFloat32Slivers + inspectStl); detects scaled copies among the inputs
   sections <stl> (--z a,b,c | --step s)    slice at heights; JSON of pieces (area, centroid, angle/radius about the axis)
         [--svg out.svg] [--center x,y]
   profile <stl> [--angle deg] [--simplify mm]   axial (r,z) outline through the axis: the profile for rotate_extrude() on a revolved part
@@ -39,6 +41,13 @@ const load = async (path: string): Promise<{ bytes: Buffer; mesh: Mesh }> => {
 
 const round = (v: number, digits = 4): number => Number(v.toFixed(digits));
 
+const gateOf = (bytes: Buffer) => {
+  const gate = meshGate(bytes);
+  if (!gate.pass) return gate;
+  const { x, y, z } = gate.dimensions;
+  return { ...gate, volume: round(gate.volume, 2), dimensions: { x: round(x, 3), y: round(y, 3), z: round(z, 3) } };
+};
+
 async function inspect(paths: string[]): Promise<void> {
   const loaded = await Promise.all(paths.map(async path => ({ path, ...(await load(path)) })));
   for (const { path, bytes, mesh } of loaded) {
@@ -47,7 +56,7 @@ async function inspect(paths: string[]): Promise<void> {
     console.log(JSON.stringify({
       file: basename(path), format: isBinaryStl(bytes) ? 'binary' : 'ascii', sha256: sha256(bytes), bytes: bytes.length,
       triangles: topology.triangles, uniqueVertices: topology.uniqueVertices, bboxMin: b.min.map(v => round(v, 3)), bboxMax: b.max.map(v => round(v, 3)),
-      size: size(b).map(v => round(v, 3)), center: center(b).map(v => round(v, 3)), volume: round(volume(mesh), 2), topology,
+      size: size(b).map(v => round(v, 3)), center: center(b).map(v => round(v, 3)), volume: round(volume(mesh), 2), topology, gate: gateOf(bytes),
     }));
   }
   for (let i = 0; i < loaded.length; i++) {
