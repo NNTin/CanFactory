@@ -892,6 +892,12 @@ The checks that measure in the mesh's frame need its cameras:
 | `bbox` and `bbox-x`, `-y`, `-z` | no | The mesh's size, along the world axes or the smallest upright box (`--bbox-frame upright`: x the longer horizontal side), against `--expect AXIS=MM[±MM]`. `not_checked` without reference dimensions. | as given, else the length rule |
 | `completeness` | yes | The share of the surface inside `--crop` (default: all), less the faces lying on the support plane, seen from two or more cameras (in front, inside the image, within 80° of facing, not hidden: a face buffer at 800 px and the exact depth of the face in front along the ray; 4000 seeded samples). The open boundary loops are reported in its message. | ≥ 0.9 |
 
+**Scale is not size.** The required checks show the frame is metric and the mesh closed and covered; only `bbox-*` against an
+independent reference (`--expect`) checks the mesh's size. `extensions["cfcal.validate"].dimensions` records which axes passed
+one (`verified`, `axes`, `unverifiedAxes`, `message`), and the report and the CLI print its message under the verdict: without
+`--expect`, a PASS says **DIMENSIONS UNVERIFIED**. A measured dimension must cite a passed `bbox-*` (`measured.ts`). #194's
+dense end-to-end run is why: every scale check passed with the cleaned mesh 4–5 mm oversize ([cfcal run](#cfcal-run)).
+
 The **length rule** is the owner's accuracy target (#181, question 9): 0.3 mm for a length under 50 mm, else 0.5 % of it, read
 literally (0.25 mm at 50 mm). The **verdict**, in the report and `extensions["cfcal.validate"].verdict`: `fail` if any check
 fails; `pass` only if every required check passed; else `incomplete`, which is not validated either.
@@ -964,7 +970,9 @@ side:
 
 **Only a PASS is bundled.** The verdict is recomputed from `validation.checks` (no fail, every required check pass), and
 `extensions["cfcal.validate"].verdict` must say pass too. Otherwise `bundle` names the checks that did not pass and exits 1.
-An existing bundle of that name is replaced only with `--force`. The parts library's side of the contract is
+An existing bundle of that name is replaced only with `--force`. The bundle's `extensions["cfcal.validate"].dimensions` is
+recomputed from the checks, and when an axis has no passed `bbox-*` check `bundle` says DIMENSIONS UNVERIFIED for it: a part
+citing the bundle may mark measured only the verified axes, and `measured.ts` refuses the rest. The parts library's side of the contract is
 `packages/contracts/src/parts/measured.ts`, and docs/adding-parts.md ("Measured dimensions") covers the full handoff.
 `tests/test_bundle.py` bundles ring-seed-1 after the validation of `tests/test_validate.py` and refuses an incomplete one.
 

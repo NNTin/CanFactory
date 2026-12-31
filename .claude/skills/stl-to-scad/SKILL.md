@@ -65,11 +65,14 @@ A mesh measured with the calibration tools arrives as a **reconstruction bundle*
    The default render stays upright for the library.
 3. **The acceptance gates above still apply.** A scan is noisier than CAD, so expect a lower IoU on small rounded features,
    report the actual values and never loosen a gate silently.
-4. **Measured dimensions come from passed checks only.** A named value in the SCAD may become a `measured` dimension of the
-   part when the checks it rests on passed: its `bbox-*` check if one was run, else the scale checks
-   (`marker-edge-length-max`, `holdout-marker-distance`, `mesh-integrity`). Its `uncertainty` is never tighter than the target
-   (±0.3 mm under 50 mm, else ±0.5 %) nor than a cited `bbox-*` check's tolerance. A value checked by nothing, or by a check that failed
-   or was `not_checked`, stays `estimated`, with a source that says so.
+4. **Measured dimensions come from a passed direct dimension check only.** A named value in the SCAD may become a `measured`
+   dimension of the part only when its axis's `bbox-*` check passed (the mesh against the user's independent reference,
+   `cfcal validate --expect`), cited with the scale checks (`marker-edge-length-max`, `holdout-marker-distance`,
+   `mesh-integrity`). **The scale checks alone never make a mesh-read value measured**: they validate the frame's scale, not
+   the surface (#194's dense run passed them all with the mesh 4–5 mm oversize). A report that says DIMENSIONS UNVERIFIED backs
+   no measured value. Its `uncertainty` is never tighter than the target (±0.3 mm under 50 mm, else ±0.5 %) nor than the cited
+   `bbox-*` check's tolerance. A value no passed `bbox-*` check covers stays `estimated`, with a source that says so;
+   `measured.test.ts` refuses anything else.
 5. **Record** the verification next to the SCAD (`manifest.json`, `VERIFICATION.md`), as for any reconstruction.
 
 Worked example: `packages/contracts/src/parts/fixtures/` (the synthetic box of #186's `ring-seed-1`).

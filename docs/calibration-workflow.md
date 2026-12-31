@@ -29,7 +29,7 @@ From the user:
 | The marker inventory | yes | A `canfactory.marker-inventory` JSON exported from the Calibration page's *Marker inventory* (or any session with `markers`): every printed marker's family, id and **black-square size** `sizeMm`, and `measuredSizeMm` where the user measured a print. **The scale comes only from these sizes.** |
 | The camera | ask | One of: a saved profile's name; board photos of a printed sheet plus its sheet layout JSON; a camera file (`detect --camera`); or nothing (then the camera is an EXIF guess). See [No profile](#no-profile). |
 | Does the anchor lie flat on the table? | ask | "Are the markers lying flat on the table the object stands on?" Only a "yes" lets you pass `--ground-anchor` (world +z up, the support plane z = 0). Never assume it. |
-| Reference dimensions | ask | Sizes measured independently (calipers, the maker's figure), e.g. "34 mm wide, 21 mm tall". They become `--expect` and the `bbox-*` checks. Without them `bbox` is `not_checked`. |
+| Reference dimensions | ask | Sizes measured independently (calipers, the maker's figure), e.g. "34 mm wide, 21 mm tall". They become `--expect` and the `bbox-*` checks. **Without them no dimension can be measured**: `bbox` is `not_checked` and the report says DIMENSIONS UNVERIFIED, even on a PASS. |
 | The part id | when bundling | Where the result goes in the parts library (`parts/<directory>/references/`, the part's id). |
 
 Check the inventory before you start: `cfcal validate inventory.json` must say `valid canfactory.marker-inventory`.
@@ -248,7 +248,7 @@ say so). What each failure usually means:
 | `alignment` | A wrong camera in SfM or in the solve | Find it in `extensions["cfcal.dense"].alignment.residualsMm`; try fallback B |
 | `mesh-integrity` | Holes or pieces left after cleaning | `--crop`, `--max-hole-mm`, better coverage |
 | `completeness` | Surface seen from fewer than two cameras | More photos of the hidden sides |
-| `bbox-*` | The mesh's size disagrees with the user's reference | Report both numbers; check the reference |
+| `bbox-*` | The mesh's size disagrees with the user's reference: a base skirt left by mesh-clean, surface noise (about 1 px on the object), or a wrong reference | Report both numbers and the measured size per axis (`extensions["cfcal.validate"].bbox`); never mark those dimensions measured. Shoot closer or at higher resolution; check the reference |
 
 INCOMPLETE names the required checks that could not run: no dense step (`alignment`), no `npm ci` (`mesh-integrity`), no
 `--model`. Supply what is missing and validate again.
@@ -277,6 +277,12 @@ the mesh's frame against the printed sizes, held-out markers predicted by a solv
 measured alignment, CanFactory's own mesh gate, coverage, and the user's reference dimensions. `validate` quotes σ only
 beside the held-out errors, labelled as a lower bound, and nothing depends on it. Never report σ as the accuracy.
 
+**Scale is not size.** The scale checks (`marker-edge-length`, `-max`, `holdout-marker-distance`, `alignment`) show the frame is
+metric; they say nothing about whether the mesh's surface is where the object's is. Only a direct dimension check, `bbox-x`,
+`-y` or `-z` against the user's independent reference (`--expect`), does. A dimension read from the mesh may be `measured` only
+along an axis whose `bbox-*` passed; `measured.ts` refuses anything else. Without `--expect`, a PASS says DIMENSIONS
+UNVERIFIED. The synthetic rehearsal below shows why: every scale check passes and the mesh is still 4–5 mm oversize.
+
 The accuracy target is the owner's (#181, question 9): **±0.3 mm on features under 50 mm and ±0.5 % overall**.
 
 ## What to report to the user
@@ -288,12 +294,13 @@ Always, in this order, whatever the outcome:
 2. **The camera**: profile, board calibration or "not calibrated (EXIF estimate)".
 3. **What was used**: photos used of those given; markers posed; components (and any left out); outliers rejected.
 4. **The dense step**: option A or fallback B; the alignment RMS and inliers; the marker-edge errors; registered photos.
-5. **The dimensions** the user asked for, each with the check that backs it. A value no passing check backs is an estimate,
-   and you say so.
+5. **The dimensions** the user asked for, each with the `bbox-*` check that backs it. A value no passed `bbox-*` check backs is
+   an estimate, and you say so; if the report says DIMENSIONS UNVERIFIED, say that no size was verified.
 6. **Tolerances**: any override, and that it was asked for.
 7. **The bundle** and the part (when PASS), and the runtime.
 
-Do not call anything "validated" or "measured" without a PASS. Do not quote σ as accuracy. Say what was not checked.
+Do not call anything "validated" or "measured" without a PASS, nor any size "measured" without its passed `bbox-*` check. Do
+not quote σ as accuracy. Say what was not checked.
 
 ## Out of scope
 

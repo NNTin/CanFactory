@@ -55,8 +55,11 @@ when the user asks, and tell them.
 
 ## Read the verdict
 
-- **PASS**: no check failed and every required check passed. Only then may the mesh be used as measured, and only dimensions
-  backed by passing checks may be marked `measured` (#193).
+- **PASS**: no check failed and every required check passed. Only then may the mesh be used, and only dimensions along an axis
+  whose `bbox-*` check passed may be marked `measured` (#193; `measured.ts` enforces it). **A PASS is not dimensional accuracy
+  by itself**: the required checks cover the scale, the alignment and the mesh's integrity, not its size. Without `--expect`
+  (or with it failing) the report and the CLI say **DIMENSIONS UNVERIFIED** (`extensions["cfcal.validate"].dimensions`), and
+  `cfcal bundle` repeats it: say so to the user, and mark nothing measured.
 - **FAIL**: a check failed. Report which, with its value and tolerance, and do not use the mesh as measured.
 - **INCOMPLETE**: nothing failed but a required check is `not_checked` (no dense step yet, no `--model`, no Node). It is
   **not** validated. Say what is missing.
