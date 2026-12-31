@@ -129,9 +129,15 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
                 per_marker[key] = int(on.sum())
             removed_total |= on
         result.mesh = meshes.keep_faces(result.mesh, ~removed_total)
+        # Cards lying on the support plane went with it (step 2): none of their faces is left to remove here.
+        on_support = sorted(marker_key(p) for p in poses if options.remove_support
+                            and abs(Pose.from_json(p['worldFromMarker']).t[2] - z0) <= options.support_tolerance_mm)
+        note = (f'; {len(on_support)} of the {len(poses)} markers lie on the support plane and were removed with it'
+                if on_support else '')
         log('remove-markers', f'removed {int(removed_total.sum())} faces on {len(per_marker)} marker card(s) (the square + '
-                              f'{_num(options.marker_margin)} of its edge each side, ±{_num(options.marker_thickness_mm)} mm)',
-            removed=int(removed_total.sum()), markers=per_marker)
+                              f'{_num(options.marker_margin)} of its edge each side, ±{_num(options.marker_thickness_mm)} mm)'
+                              + note,
+            removed=int(removed_total.sum()), markers=per_marker, onSupport=on_support)
         _require_faces(result.mesh, 'removing the marker cards')
 
     # 4. components

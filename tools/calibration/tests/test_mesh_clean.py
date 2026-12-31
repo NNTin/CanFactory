@@ -71,6 +71,11 @@ def test_mesh_clean_leaves_the_object_closed_and_logs_every_operation(tmp_path):
     ops = {op['op']: op for op in out['extensions']['cfcal.mesh-clean']['operations']}
     assert list(ops) == ['remove-support', 'remove-markers', 'keep', 'fill-holes', 'degenerate', 'winding']
     assert ops['remove-markers']['markers'] == {f'tag36h11:{marker}': 12}
+    # The other markers lie flat on the table: the support plane took them, and the log says so rather than a bare count.
+    poses = [p for p in out['solution']['markerPoses'] if p['componentId'] == 0]
+    flat = sorted(f"tag36h11:{p['markerId']}" for p in poses if abs(p['worldFromMarker']['tMm'][2]) <= 1)
+    assert flat and ops['remove-markers']['onSupport'] == flat
+    assert f'{len(flat)} of the {len(poses)} markers lie on the support plane' in ops['remove-markers']['summary']
     assert ops['keep']['components'] == 2  # the object and the speck
     assert ops['fill-holes']['filled'] == 2 and ops['fill-holes']['capped'] == 1
     assert ops['winding']['flipped'] == 1
