@@ -249,6 +249,64 @@ def test_run_refuses_to_overwrite_without_force(scenes, tmp_path, capsys):
     assert scene.run(work, '--until', 'detect', '--force') == 0
 
 
+@pytest.mark.parametrize('bad', [['--expect', 'x=thirty'], ['--tolerance', 'reprojection=-1'], ['--crop', '0,0,0,1,1']])
+def test_bad_subcommand_values_are_refused_before_anything_runs(scenes, tmp_path, capsys, bad):
+    """--expect, --tolerance and --crop are checked by the subcommands' own parsers when `run` starts: a typo must not stop the
+    chain after the dense step (PR #208 review)."""
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    with pytest.raises(SystemExit) as error:
+        scene.run(work, *bad)
+    assert error.value.code == 2
+    assert bad[0] in capsys.readouterr().err
+    assert not (work / 'detect.json').exists() and not (work / 'run.json').exists()
+
+
+def test_valid_subcommand_values_are_passed_on_unchanged():
+    from cfcal.cli import parser
+    args = parser().parse_args(['run', 'p', '--inventory', 'i', '-o', 'w', '--expect', 'x=34±0.2', '--expect', 'z=50',
+                                '--tolerance', 'reprojection=2', '--crop=-50,-50,-1,50,50,80'])
+    assert args.expect == ['x=34±0.2', 'z=50'] and args.tolerance == ['reprojection=2'] and args.crop == '-50,-50,-1,50,50,80'
+
+
+@needs_gate
+def test_a_crop_box_starting_with_a_minus_reaches_mesh_clean_and_validate(scenes, tmp_path, capsys):
+    """World boxes usually start below zero: `run` hands them on as one --crop=... token, which the subcommands accept."""
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    assert scene.run(work, '--until', 'solve') == 0, capsys.readouterr().err
+    stand_in_dense(scene, work)
+    vertices = meshes.load(scene.stl).vertices
+    low, high = vertices.min(axis=0) - 5, vertices.max(axis=0) + 5
+    low[0] = min(low[0], -1.0)
+    crop = ','.join(f'{v:.3f}' for v in (*low, *high))
+    assert crop.startswith('-')
+    code = scene.run(work, '--from', 'mesh-clean', '--until', 'validate', f'--crop={crop}', *scene.expect())
+    assert code == 0, capsys.readouterr().err
+    log = json.loads((work / 'run.json').read_text())
+    assert [(s['step'], s['exit']) for s in log['steps']] == [('mesh-clean', 0), ('validate', 0)]
+    assert all(f'--crop={crop}' in s['argv'] for s in log['steps'])
+
+
+def test_a_subcommand_rejecting_its_arguments_stops_the_run_and_is_logged(scenes, tmp_path, capsys, monkeypatch):
+    """An argparse error inside a step (SystemExit) becomes a STOP recorded in run.json, not a crash with no log."""
+    import cfcal.cli
+    real = cfcal.cli.main
+
+    def main_rejecting_solve(argv=None):
+        if argv and argv[0] == 'solve':
+            raise SystemExit(2)
+        return real(argv)
+    monkeypatch.setattr(cfcal.cli, 'main', main_rejecting_solve)
+    scene = scenes['mixed-sizes']
+    work = tmp_path / 'work'
+    assert scene.run(work, '--until', 'solve') == 2
+    assert 'STOPPED at solve: cfcal solve rejected its arguments' in capsys.readouterr().err
+    log = json.loads((work / 'run.json').read_text())
+    assert [(s['step'], s['exit']) for s in log['steps']] == [('detect', 0), ('solve', 2)]
+    assert log['stopped']['step'] == 'solve' and log['stopped']['exit'] == 2
+
+
 def test_run_only_calls_the_subcommands(scenes, tmp_path, monkeypatch):
     """Every step is `cfcal.cli.main` with the subcommand's own arguments, which run.json records: the chain is reproducible
     by hand, command by command."""

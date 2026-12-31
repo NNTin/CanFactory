@@ -40,7 +40,19 @@ EXIT_GATE = 4
 LOG = 'run.json'
 
 
+def _checked(parse):
+    """An argparse type that checks a value with a subcommand's own parser when `run` starts (so a typo cannot stop the chain
+    after the dense step) and keeps the text, which is passed on unchanged."""
+    def check(text: str) -> str:
+        parse(text)
+        return text
+    check.__name__ = parse.__name__.lstrip('_')
+    return check
+
+
 def configure(parser: argparse.ArgumentParser) -> None:
+    from cfcal.commands import mesh_clean as mesh_clean_command
+    from cfcal.commands import validate as validate_command
     parser.add_argument('photos', type=Path, help='the folder of photos (JPEG or PNG; not searched recursively)')
     parser.add_argument('--inventory', type=Path, required=True, help='the marker inventory JSON (sizes come only from here)')
     parser.add_argument('-o', '--out', type=Path, required=True, help='the work directory (README.md, "cfcal run")')
@@ -70,13 +82,16 @@ def configure(parser: argparse.ArgumentParser) -> None:
     dense.add_argument('--matcher', choices=['exhaustive', 'sequential'], help='cfcal dense --matcher')
     dense.add_argument('--no-refine', action='store_true', help='cfcal dense --no-refine')
     clean = parser.add_argument_group('mesh-clean')
-    clean.add_argument('--crop', help='cfcal mesh-clean --crop and validate --crop: xmin,ymin,zmin,xmax,ymax,zmax (world mm)')
+    clean.add_argument('--crop', type=_checked(mesh_clean_command._box),
+                       help='cfcal mesh-clean --crop and validate --crop: xmin,ymin,zmin,xmax,ymax,zmax (world mm)')
     clean.add_argument('--support-z', type=float, help='the support plane, when the anchor is not declared on it')
     validate = parser.add_argument_group('validate')
-    validate.add_argument('--expect', action='append', default=[], metavar='AXIS=MM[±MM]', help='cfcal validate --expect')
+    validate.add_argument('--expect', action='append', default=[], type=_checked(validate_command._expect),
+                          metavar='AXIS=MM[±MM]', help='cfcal validate --expect')
     validate.add_argument('--bbox-frame', choices=('world', 'upright'), help='cfcal validate --bbox-frame')
     validate.add_argument('--holdout', type=int, help='cfcal validate --holdout')
-    validate.add_argument('--tolerance', action='append', default=[], metavar='ID=VALUE',
+    validate.add_argument('--tolerance', action='append', default=[], type=_checked(validate_command._tolerance),
+                          metavar='ID=VALUE',
                           help='cfcal validate --tolerance (recorded, flagged when looser; only when the user asks)')
     bundle = parser.add_argument_group('bundle (only after a PASS)')
     bundle.add_argument('--name', help='the bundle\'s base name (the part id); without it the run ends after validate')
@@ -135,7 +150,14 @@ def _call(log: Log, step: str, argv: list[str]) -> int:
     """Run one subcommand exactly as `python -m cfcal <argv>` would, after printing it."""
     from cfcal.cli import main
     print(f'\n$ cfcal {" ".join(_quote(a) for a in argv)}', flush=True)
-    code = main(argv)
+    try:
+        code = main(argv)
+    except SystemExit as error:  # argparse rejected an argument: record it and stop, like any other failed step
+        code = error.code if isinstance(error.code, int) else 2
+        log.steps.append({'step': step, 'argv': argv, 'exit': code})
+        log.write()
+        raise Stop(step, code or 2, f'cfcal {argv[0]} rejected its arguments (the message is above).',
+                   f'fix the argument and re-run with --from {step}') from None
     log.steps.append({'step': step, 'argv': argv, 'exit': code})
     log.write()
     return code
@@ -281,7 +303,7 @@ def _mesh_clean(args, paths: Paths, log: Log) -> None:
     else:
         print('cfcal run: the support plane is unknown (no --ground-anchor or --support-z): it is not removed.', file=sys.stderr)
     if args.crop:
-        argv += ['--crop', args.crop]
+        argv += [f'--crop={args.crop}']  # one token: a box starting with a minus would read as an option
     code = _call(log, 'mesh-clean', argv)
     if code:
         raise Stop('mesh-clean', code, 'cfcal mesh-clean failed (its message is above).', 'See the reconstruction-validation skill.')
@@ -294,15 +316,15 @@ def _validate(args, paths: Paths, log: Log) -> None:
     if model:
         argv += ['--model', str(paths.cleaned.parent / model)]
     for expect in args.expect:
-        argv += ['--expect', expect]
+        argv += [f'--expect={expect}']
     for tolerance in args.tolerance:
-        argv += ['--tolerance', tolerance]
+        argv += [f'--tolerance={tolerance}']
     if args.bbox_frame:
         argv += ['--bbox-frame', args.bbox_frame]
     if args.holdout is not None:
         argv += ['--holdout', str(args.holdout)]
     if args.crop:
-        argv += ['--crop', args.crop]
+        argv += [f'--crop={args.crop}']  # one token: a box starting with a minus would read as an option
     if args.support_z is not None:
         argv += ['--support-z', str(args.support_z)]
     for stale in (paths.validated, paths.report):  # a gate must never read an earlier run's verdict
