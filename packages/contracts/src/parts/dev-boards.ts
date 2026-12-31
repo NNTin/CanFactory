@@ -49,7 +49,8 @@ export interface DevBoardComponent {
   /** Body bottom above the main PCB top (default 0); stacked boards/components may start higher. Top heights are local to this base. */
   base?: number;
   top?: DevBoardComponentTop; travel?: number;
-  sized: Dimension['basis']; source: string;
+  /** How the component's size is known; a component is never measured from a calibration session, so not `measured`. */
+  sized: Exclude<Dimension['basis'], 'measured'>; source: string;
 }
 /** A rectangle in the board's plane, from `x0, y0` to `x1, y1`. */
 export interface DevBoardArea { x0: number; y0: number; x1: number; y1: number }

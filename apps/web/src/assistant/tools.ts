@@ -27,7 +27,7 @@ export const catalogueTools: Tool<unknown, unknown>[] = [
     searchResult,
     searchParts, describeSearch),
   tool('canfactory_get_part', 'Part',
-    'One part with all its dimensions in mm (nominal, min and max, and basis: standard, manufacturer or estimated), its attributes and the sources they were read from.',
+    'One part with all its dimensions in mm (nominal, min and max, and basis: standard, manufacturer, estimated, or measured from a validated calibration session with its ± uncertainty and the checks it passed), its attributes and the sources they were read from.',
     z.object({ id: z.string().describe('The part id, from canfactory_search_parts') }),
     partResult,
     getPart, describePart),

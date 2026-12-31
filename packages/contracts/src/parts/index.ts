@@ -35,6 +35,7 @@ export * from './schema.ts';
 export * from './offers.ts';
 export * from './affiliateAccounts.ts';
 export * from './matcher.ts';
+export * from './measured.ts';
 export { PART_SOURCES, findPartSource } from './sources.ts';
 export { cornerBracketHoles } from './corner-brackets.ts';
 export { componentTop, devBoardLayout, type DevBoardArea, type DevBoardComponent, type DevBoardComponentTop, type DevBoardExternalAntenna, type DevBoardLayout, type DevBoardPin, type DevBoardPoint } from './dev-boards.ts';

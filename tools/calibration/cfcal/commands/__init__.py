@@ -1,4 +1,4 @@
 """The cfcal commands. Each module has NAME, HELP, configure(parser) and run(args, argv) -> exit code."""
-from cfcal.commands import detect, intrinsics, mesh_clean, solve, synth, synth_board, validate
+from cfcal.commands import bundle, detect, intrinsics, mesh_clean, solve, synth, synth_board, validate
 
-COMMANDS = [synth, synth_board, validate, detect, intrinsics, solve, mesh_clean]
+COMMANDS = [synth, synth_board, validate, detect, intrinsics, solve, mesh_clean, bundle]
