@@ -5,7 +5,8 @@ The calibration tools of #181: small Python CLI commands that agents run locally
 photos. The scaffold (#186) is the CLI, the shared library of conventions, the session validator and `cfcal synth`, a
 generator of synthetic scenes with known ground truth that every later tool is tested against. `cfcal detect` (#187) turns
 photos into observations; `cfcal intrinsics` (#188) calibrates the camera; `cfcal solve` (#189) finds the camera and marker
-poses at metric scale; … follow.
+poses at metric scale; `cfcal dense` (#190) reconstructs the object's mesh in that metric frame with COLMAP and OpenMVS;
+… follow.
 
 Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, outside the web, api and worker dependencies.
 
@@ -19,6 +20,8 @@ Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, out
 - [cfcal detect](#cfcal-detect)
 - [cfcal intrinsics](#cfcal-intrinsics)
 - [cfcal solve](#cfcal-solve)
+- [Engines](#engines)
+- [cfcal dense](#cfcal-dense)
 - [Notes](#notes)
 
 ## Setup
@@ -53,6 +56,7 @@ job (AGENTS.md). `CFCAL_THREADS=1` lowers it; nothing raises it. On the NUC, sta
 | `cfcal intrinsics board IMAGE… --layout FILE -o FILE` | Calibrate the camera from photos of a printed marker sheet ([below](#cfcal-intrinsics)). |
 | `cfcal intrinsics save\|list\|apply`, `estimate` | Camera profiles, and the EXIF fallback without one ([below](#profiles)). |
 | `cfcal solve FILE -o FILE` | Camera and marker poses, metric, with σ, outliers and diagnostics ([below](#cfcal-solve)). |
+| `cfcal dense FILE --images DIR -o WORKDIR` | COLMAP SfM aligned to the marker frame (or `--fixed-poses`), then an OpenMVS mesh in mm ([below](#cfcal-dense)). |
 | `cfcal synth-board --layout FILE --seed N --out DIR` | Synthetic photos of a marker sheet with known K and distortion ([below](#synthetic-board-views)). |
 
 Later issues add their commands as modules in `cfcal/commands/`, each with `NAME`, `HELP`, `configure(parser)` and
@@ -243,7 +247,9 @@ layout, a synthetic profile) is in `tests/data/`.
 
 The **Calibration tools** workflow (`.github/workflows/calibration-tools.yml`) runs it on every pull request that touches
 `tools/calibration` or the schema, on synthetic data only: Python 3.12, these requirements, no COLMAP or OpenMVS (#181,
-question 3). The fixture comparison allows ±1 grey level on under 0.1 % of pixels and 1e-6 in numbers, so that another CPU's
+question 3). `tests/test_dense.py` covers `cfcal dense` without the engines (the Sim3 fit, COLMAP's text models and database,
+the marker check, the runners, the refusals); `tests/test_dense_integration.py` runs the engines and is opt-in
+([below](#measured-synthetic-186-1)). The fixture comparison allows ±1 grey level on under 0.1 % of pixels and 1e-6 in numbers, so that another CPU's
 last-bit floating point differences don't fail it. Byte-for-byte reproducibility is tested within one machine.
 
 ## cfcal detect
@@ -586,6 +592,193 @@ Over 10 seeds, the normalised errors (true error ÷ σ) have a standard deviatio
 cover duplicate ids, unconstrained images and markers, a named anchor with `--ground-anchor`, the residual statistics,
 self-calibration from intrinsics 2 % off (recovered within 3σ), the EXIF fallback, and the CLI end to end (detect, then solve)
 on `ring-seed-1`.
+
+## Engines
+
+`cfcal dense` runs two external engines on the CPU (the NUC has no CUDA and no container runtime):
+
+| Engine | Package (conda-forge, linux-64) | Licence | Programs |
+| --- | --- | --- | --- |
+| COLMAP | `colmap 4.2.1 cpu_lgpl_hbd58a20_11` | BSD-3-Clause | `colmap` (feature_extractor, matchers, mapper, point_triangulator, model_*, image_undistorter) |
+| OpenMVS | `openmvs 2.4.0 cpu_h74edffe_204` (x86-64-v3) | AGPL-3.0-only | InterfaceCOLMAP, DensifyPointCloud, ReconstructMesh, RefineMesh, TextureMesh |
+
+**Licences (#181, question 5).** Both are invoked as external programs and are **never redistributed, vendored or linked**.
+Nothing of theirs is in this repository or in the web, api or worker images, and `cfcal` does not import them. The lockfile
+lists their URLs, not their bytes. COLMAP's `cpu_lgpl` build is chosen over `cpu_gpl`: it leaves out the GPL SuiteSparse
+solvers.
+
+**Install** (owner decision on #181: pinned CPU builds from conda-forge with micromamba, in a user-level prefix):
+
+```sh
+tools/calibration/engines/install.sh            # → ~/.local/opt/calibration-engines/{bin/micromamba, env/, root/}
+```
+
+The script fetches micromamba 2.10.0 as conda-forge's own package and checks it against a pinned SHA-256. It extracts only
+the binary: micromamba's `install.sh`, which edits shell start-up files, is not used. It then creates `env/` from
+`engines/conda-linux-64.lock`, an explicit lockfile with every one of the 253 packages by URL and MD5 and no solver. There is
+no sudo and nothing outside the prefix. The download is about 450 MB; the prefix takes 2.8 GB on disk (the environment
+hard-links into the package cache under `root/`). Two packages run post-link scripts, and both only write inside the prefix:
+gdk-pixbuf (`gdk-pixbuf-query-loaders --update-cache`) and ucx (a note about CUDA). The lockfile was exported on an
+x86-64-v4 machine (the `_x86_64-microarch-level-4` marker); the OpenMVS build itself needs only v3 (AVX2).
+
+`cfcal dense` finds the engines in `$CFCAL_ENGINES_PREFIX`, else `~/.local/opt/calibration-engines/env`, or wherever
+`--engines-prefix` points. It records each package's exact version, build string and SHA-256 (from the prefix's
+`conda-meta`) in every `reconstruction.pipeline[].version`, e.g.
+`4.2.1 conda-forge/linux-64 cpu_lgpl_hbd58a20_11 sha256:b5b3cc91…`, and again in `extensions["cfcal.dense"].engines`, with the
+licences.
+
+**The runner is pluggable** (`cfcal/dense/engines.py`). `--runner local` (the default) is the prefix above.
+`--runner docker --colmap-image repo@sha256:… --openmvs-image repo@sha256:…` runs pinned container images instead, for
+machines with Docker. Images must be given by digest (tags are refused, because a tag can move). Each step is a `docker run
+--rm --cpus 2 --user $UID` with the work directory at `/work` and the photos read-only at `/images`, labelled
+`ao.session=$AO_SESSION_ID` under Orchestrator, and the digest is recorded as the version. It is tested only for the commands
+it builds, since there is no container runtime here.
+
+**The NUC budget.** Every engine step runs on at most `cfcal.THREADS` (two) threads: `--FeatureExtraction.num_threads`,
+`--FeatureMatching.num_threads`, `--Mapper.num_threads` and `--num_threads` for COLMAP, `--max-threads` for OpenMVS, and
+`OMP_NUM_THREADS` for both. Start `cfcal dense` itself through `ao-heavy`; then the steps run inside its slot. Started
+without it, the local runner wraps each step in `ao-heavy` when that is on PATH. Run one at a time, in the foreground.
+
+## cfcal dense
+
+```sh
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal dense solved.json --images photos/ -o work/ \
+  [--fixed-poses] [--max-image-size PX] [--dense-max-image-size PX] [--resolution-level N] [--no-refine] [--texture]
+```
+
+It reads a solved session (`cfcal solve`: cameras, images, `solution.cameraPoses`) and the photo directory, and writes into
+the work directory (empty, or `--force`):
+
+```
+work/session.json   the input + reconstruction + extensions["cfcal.dense"] + a "dense" provenance entry;
+                    images[].file now point at work/images/, a link to the photo directory
+work/mesh.stl       the mesh, binary STL, in the component's world frame, in mm
+work/colmap/        database.db, sparse/ (SfM), fixed/ (B's input), aligned/ (the metric model) and their text copies
+work/dense/ work/mvs/   the undistorted images; OpenMVS's scene, dense cloud and meshes
+work/logs/NN-*.log  one log per engine step, with its command line
+```
+
+The agents' guide is the skill `.claude/skills/photo-reconstruction/SKILL.md`. The code is in `cfcal/dense/`.
+
+### Stages
+
+1. **Features and matches (COLMAP).** One `feature_extractor` run per session camera, on that camera's images, with
+   `--ImageReader.camera_params` from the session in COLMAP's convention (`cfcal.colmap`: `OPENCV` or `FULL_OPENCV`, cx and
+   cy +0.5 px), so the database holds the calibrated camera as a prior. Then `exhaustive_matcher` (default) or
+   `sequential_matcher` (`--matcher sequential`). The GPU is off everywhere.
+2. **Option A (default): SfM, then a Sim3.** `colmap mapper` with `ba_refine_focal_length`, `principal_point` and
+   `extra_params` all 0: **the intrinsics are held** at the calibration's values. The model that registers the most images
+   is used. Then the similarity worldFromModel is fitted from COLMAP's camera centres to the centres of the solve's
+   `worldFromCamera`, over the images both share. It is our own fit (`cfcal/dense/sim3.py`), Umeyama's closed form inside
+   RANSAC, not `colmap model_aligner`. Then the inliers, residuals and threshold are ours to report, the fit is tested without
+   the engine, and the solve's poses need no conversion into a reference model. Every minimal sample of 3 is tried when there
+   are at most 2000 of them, else 2000 are drawn with a seeded generator, so the result is deterministic. Collinear samples
+   are skipped. The inlier threshold is `--align-threshold-mm`, default max(2 mm, 1 % of the cameras' RMS distance from their
+   centroid). The best set is refitted until it stops changing. It needs at least 3 shared images and 3 inliers. The Sim3 is
+   applied by `colmap model_transformer` (its file is `scale qw qx qy qz tx ty tz`), and **the result is read back**: if a
+   camera centre is more than 0.001 mm from the fit's prediction, the run stops.
+3. **Fallback B (`--fixed-poses`): known poses.** For scenes SfM cannot register, such as textureless objects. A COLMAP 4
+   text model (cameras, images, rigs, frames, no points) is written with the solve's poses (worldFromCamera inverted to
+   cameraFromWorld) and the session's intrinsics, under the database's own image, camera, frame and rig ids (the feature
+   extractor's threads number images in no fixed order). `colmap point_triangulator` (intrinsics held) then triangulates
+   the matches. The poses come back unchanged (checked to 0.001 mm), and worldFromModel is the identity.
+4. **The marker check (the independent scale check, #192's input).** In the aligned model, every marker seen in at least 2
+   registered images has its four corners triangulated from its observations, through the **model's** cameras and poses:
+   DLT on undistorted rays, then Gauss–Newton on the reprojection error (`cfcal/dense/triangulate.py`). The solution's marker
+   poses are not used. The edges of each triangulated square are compared with its printed size (`measuredSizeMm`, else
+   `sizeMm`). In A, the scale came from the solve's camera centres, so this checks the whole chain. The triangulated corners
+   are also compared with the solution's.
+5. **Dense and mesh (OpenMVS).** `colmap image_undistorter` (to PINHOLE) → `InterfaceCOLMAP` → `DensifyPointCloud`
+   (`--tower-mode 0`: by default it would add synthetic points on a cylinder at the scene's centre) → `ReconstructMesh` →
+   `RefineMesh` (`--no-refine` skips it) → `TextureMesh` (only with `--texture`, as an OBJ in `mvs/`). The model is already
+   metric, so the mesh is in the world frame, in mm, as it comes out. It is written as binary STL (trimesh), with no
+   vertex beyond ±10 m.
+
+### What it writes
+
+- `reconstruction` (the schema is unchanged):
+  - `componentId`: the solution component (`--component`, default the one with most posed images);
+  - `pipeline`: every engine command in order, `{ tool: "colmap mapper", version: "<version> <channel> <build> sha256:<…>",
+    args }`, with paths relative to the work directory;
+  - `alignment`:
+    - A: `method: sim3-camera-centres`, `worldFromModel` (`scale`, `q`, `tMm`), `rmsMm` (the inlier camera centres) and
+      `count` (the inliers);
+    - B: `method: fixed-marker-triangulation`, `rmsMm` (the RMS of the triangulated marker corners from the solution's) and
+      `count` (those corners);
+  - `mesh`: `mesh.stl`, `sha256`, `frame: world`, `units: mm`, `triangles`, `bboxMm`.
+- `extensions["cfcal.dense"]`:
+  - `mode`, `settings`, `runner`, `engines` (package, version, build, channel, SHA-256 and licence);
+  - `alignment`:
+    - A: `scale`, `rmsMm`, `inliers`, `sharedImages`, `outlierImages`, `thresholdMm`, `samples`, `maxInlierMm` and each
+      image's `residualsMm`;
+    - B: `poseDriftMm`;
+  - `sparse`: the models found, `registeredImages` of `images`, `unregistered`, `points`, `meanReprojectionErrorPx`;
+  - `markerCheck`: per marker its `views`, `cornersMm` (c0..c3, world), `edgesMm`, `meanEdgeMm`, `edgeRelError`,
+    `reprojectionRmsPx` and `solutionDeviationMm`, plus the median, mean and max |relative edge error| and `solutionRmsMm`;
+  - `mesh` (its source PLY and vertex count) and `runtime` (the total and each step's seconds and log).
+
+Validation is #192's: `cfcal dense` reports numbers and judges nothing. The mesh still holds the support and the markers
+around the object; cropping and cleanup are #192's too. Judge the alignment by its **measured** residuals (`rmsMm`, the
+per-image residuals, the marker check), not by the solve's σ, which is a lower bound ([above](#the-error-budget)).
+
+Refusals (exit 2, nothing written): no `solution.cameraPoses`; fewer than 2 posed images in the directory; a missing photo;
+two photos with one name; the engines not installed; SfM registering nothing, or fewer than 3 images shared with the
+solution (try `--fixed-poses`); an alignment without 3 agreeing cameras; an engine failing (its log's tail is printed).
+
+### Downscaling
+
+Dense matching dominates the runtime. Each option trades detail for time:
+
+| Option | Engine flag | Default |
+| --- | --- | --- |
+| `--max-image-size PX` | COLMAP `--FeatureExtraction.max_image_size`: features on images at most PX wide (keypoints are scaled back) | full size |
+| `--dense-max-image-size PX` | COLMAP `image_undistorter --max_image_size`: the images OpenMVS reads | full size |
+| `--resolution-level N` | DensifyPointCloud: halve the images N times (it never goes below 640 px) | 1 |
+| `--max-resolution PX` | DensifyPointCloud: cap the longest side | 2560 |
+| `--refine-resolution-level N`, `--no-refine` | RefineMesh's halvings, or skip it | 1, on |
+
+For phone photos (4032 × 3024), start with `--max-image-size 2000 --dense-max-image-size 2000`.
+
+### Measured (synthetic, #186)
+
+`tests/test_dense_integration.py` is #190's done-when with the real engines. It is opt-in and not in CI:
+
+```sh
+CFCAL_DENSE_INTEGRATION=1 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m pytest -m integration \
+  tools/calibration/tests/test_dense_integration.py -s
+```
+
+The scene is the `ring` preset, seed 7: a textured 60 × 45 × 50 mm box among 8 tags of 40–60 mm, 24 cameras 0.3–0.5 m out at
+960 × 720 (f = 960 px, with lens distortion). It is rendered, then put through `cfcal detect` (with the scene's known camera)
+and `cfcal solve` (`--anchor` the truth's anchor, so the frames coincide). Then `cfcal dense` runs twice with the default
+settings. The thresholds are the issue's. The proxy's box is measured in the object's frame, on the largest connected
+piece of the mesh within 8 mm of the true box and 1.5 mm above the support. Its base stands on the support, so z min is not
+measured.
+
+| Measure | Threshold | Option A (SfM + Sim3) | Fallback B (fixed poses) |
+| --- | --- | --- | --- |
+| Registered images, sparse points | — | 24 / 24, 7057, 0.35 px | 24 / 24, 7103, 0.37 px |
+| Alignment | — | 24 / 24 inliers (threshold 3.48 mm), RMS 0.118 mm | poses held (drift 0 mm) |
+| Scale vs. the scale of the true camera centres | ≤ 0.5 % | −0.116 % | (identity) |
+| Triangulated marker edges vs. printed size, 8 markers | ≤ 0.5 % each | median −0.051 %, max \|0.097\| % | median −0.034 %, max \|0.109\| % |
+| Triangulated corners vs. the solve's | — | RMS 0.102 mm | RMS 0.024 mm |
+| Proxy bbox faces (x−, x+, y−, y+, z+) | ≤ 1 mm (1 % of 45–60 mm is less) | −0.53, +0.71, −0.64, +0.81, +0.54 mm | −0.36, +0.73, −0.56, +0.70, +0.44 mm |
+| Mesh | — | 93 611 triangles (2621 on the proxy) | 90 279 (2643) |
+| Runtime, 2 threads | recorded | 19.8 min: DensifyPointCloud 880 s, RefineMesh 209 s, ReconstructMesh 63 s, COLMAP 31 s | 19.9 min: 896 s, 211 s, 61 s, 26 s |
+
+Peak memory is about 1.5 GB (DensifyPointCloud), and a work directory is about 430 MB. The whole test, including rendering,
+detection and the solve, took 40.7 minutes.
+
+What the numbers say:
+
+- **A's scale error is the solve's.** The Sim3 is fitted to the solve's camera centres, which are 0.5–0.7 mm from the truth
+  here. The −0.116 % is that error, passed on, and it is still well inside 0.5 %. With the true poses as input, the fitted
+  scale equals the true one to 1e-15.
+- **The raw bounding box reads 0.4–0.8 mm large.** That is the outward bias of a box taken over a noisy surface: the
+  extremes of the noise, at about 1 px ≈ 0.35 mm on the object. It is within the 1 mm tolerance, but it is the margin to
+  watch on real photos. #192's cleanup and robust measures belong there.
+- **B matches A**, so it is a faithful fallback where the object has texture. Where it has none, the dense step still needs
+  texture.
 
 ## Notes
 
