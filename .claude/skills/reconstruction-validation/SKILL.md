@@ -9,7 +9,8 @@ Before a reconstructed STL is used, it gets an explicit, machine-readable verdic
 not checked**: a check that could not run is `not_checked`, never `pass`.
 
 Full reference: `tools/calibration/README.md`, sections "cfcal mesh-clean" and "cfcal validate". Before it: the
-`marker-reconstruction` skill (`cfcal solve`) and, once it exists, `photo-reconstruction` (`cfcal dense`, #190).
+`marker-reconstruction` skill (`cfcal solve`) and `photo-reconstruction` (`cfcal dense`, #190, whose
+`extensions["cfcal.dense"].validateModel` is the `--model` to pass).
 
 ## Run it
 
