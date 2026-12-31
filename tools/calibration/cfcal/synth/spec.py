@@ -26,7 +26,8 @@ _RING = {
     # tag36h11 ids: 'random' (distinct ids drawn from 0–586) or an explicit list, one per marker in order.
     'ids': 'random',
     'markers': [{'layout': 'plane', 'count': 8, 'sizesMm': [40, 50, 60], 'radiusMm': [95, 250]}],
-    # The object proxy: a box (sizeMm [x, y, z]) or a cylinder (radiusMm, heightMm, facets), standing at the origin.
+    # The object proxy: a box (sizeMm [x, y, z]), a cylinder (radiusMm, heightMm, facets) or a stepped block (sizeMm overall: a
+    # base with a smaller block on it, scene.stepped_parts), standing at the origin.
     'object': {'shape': 'box', 'sizeMm': [60, 45, 50], 'radiusMm': 30, 'heightMm': 60, 'facets': 48},
     # Cameras on a ring around targetMm, looking at it, evenly spaced over arcDeg from a random start.
     'cameras': {'count': 8, 'radiusMm': 430, 'heightMm': 340, 'jitterMm': 15, 'rollDeg': 8, 'arcDeg': 360, 'targetMm': [0, 0, 15]},
@@ -43,6 +44,11 @@ _RING = {
     # supersample² rays per pixel; quietCells of white margin round the black square (tag cells).
     'render': {'supersample': 6, 'quietCells': 2},
 }
+
+#: The most rays the renderer traces for one image: every ray holds a few float64 arrays at once, so this bounds the memory.
+#: 50 M is a phone's 4032 × 3024 frame at supersample 2 (48.8 M rays, #209's phone-resolution rehearsal), 11 GB at the
+#: peak; supersample 1 there leaves the tags' edges aliased, which the detector rightly flags as occluded.
+MAX_RAYS = 50_000_000
 
 #: Optional top-level keys, absent from the original presets so that their scenes (and the fixtures) stay byte for byte the
 #: same: a spec that leaves them out gets these defaults. They serve the solve's tests (#189), at phone resolution, where
@@ -240,8 +246,8 @@ def check_spec(spec: dict) -> None:
         if 'maxTiltDeg' in group:
             _number(group['maxTiltDeg'], f'{where}.maxTiltDeg', 0, 85)
     obj = spec['object']
-    if obj['shape'] not in ('box', 'cylinder'):
-        raise SpecError("object.shape must be 'box' or 'cylinder'.")
+    if obj['shape'] not in ('box', 'cylinder', 'stepped'):
+        raise SpecError("object.shape must be 'box', 'cylinder' or 'stepped'.")
     if not isinstance(obj['sizeMm'], list) or len(obj['sizeMm']) != 3:
         raise SpecError('object.sizeMm must be [x, y, z].')
     for v in obj['sizeMm']:
@@ -292,8 +298,9 @@ def check_spec(spec: dict) -> None:
     _range(obs['outliers']['shiftPx'], 'observations.outliers.shiftPx', 0, 1000)
     _number(obs['maxDistanceMm'], 'observations.maxDistanceMm', 0, 100_000)
     samples = image['width'] * image['height'] * render['supersample'] ** 2
-    if obs['render'] and samples > 24_000_000:
-        raise SpecError(f'{samples} rays per image is too many (at most 24 000 000): lower render.supersample or the image size.')
+    if obs['render'] and samples > MAX_RAYS:
+        raise SpecError(f'{samples} rays per image is too many (at most {MAX_RAYS:,}): lower render.supersample or the image size.'
+                        .replace(',', ' '))
     total = sum(g['count'] * (3 if g['layout'] == 'box' else 1) for g in spec['markers']) + dis['markers']
     if total > 587:
         raise SpecError(f'{total} markers is more than tag36h11’s 587 ids.')

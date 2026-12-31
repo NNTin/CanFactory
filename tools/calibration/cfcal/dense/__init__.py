@@ -56,7 +56,9 @@ class Options:
     # OpenMVS: DensifyPointCloud --resolution-level (each level halves) and --max-resolution; RefineMesh's level.
     resolution_level: int = 1
     max_resolution: int = 2560
-    refine: bool = True
+    # RefineMesh is opt-in (#209): on the phone-resolution rehearsal it moved the surface 0.7–1.4 mm outwards while the dense
+    # points and ReconstructMesh's mesh were within 0.05 mm of the truth (README.md, "RefineMesh").
+    refine: bool = False
     refine_resolution_level: int = 1
     texture: bool = False
     # The Sim3's inlier threshold (mm); default max(2 mm, 1 % of the cameras' RMS distance from their centroid).
@@ -220,7 +222,8 @@ def fixed_poses_option_b(runner: Runner, workdir: Path, poses: dict, names: dict
 
 
 def densify_and_mesh(runner: Runner, workdir: Path, options: Options) -> Path:
-    """Undistort (COLMAP), then OpenMVS: InterfaceCOLMAP → DensifyPointCloud → ReconstructMesh → RefineMesh (→ TextureMesh)."""
+    """Undistort (COLMAP), then OpenMVS: InterfaceCOLMAP → DensifyPointCloud → ReconstructMesh (→ RefineMesh with --refine)
+    (→ TextureMesh)."""
     args = ['image_undistorter', '--image_path', runner.IMAGES, '--input_path', 'colmap/aligned', '--output_path', 'dense',
             '--output_type', 'COLMAP', '--num_threads', _threads(runner)]
     if options.dense_max_image_size:

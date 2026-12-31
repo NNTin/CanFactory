@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 
 from cfcal import __version__, meshes
-from cfcal.meshclean import (MARKER_MARGIN, MARKER_THICKNESS_MM, MAX_HOLE_MM, SUPPORT_TOLERANCE_MM, CleanError, Options,
-                             clean)
+from cfcal.meshclean import (MARKER_MARGIN, MARKER_THICKNESS_MM, MAX_HOLE_MM, SKIRT_MAX_MM, SUPPORT_TOLERANCE_MM, CleanError,
+                             Options, clean)
 from cfcal.session import append_provenance, provenance_entry, read_session, write_session
 
 NAME = 'mesh-clean'
@@ -46,6 +46,11 @@ def configure(parser: argparse.ArgumentParser) -> None:
                                                         'declared flat on the support)')
     parser.add_argument('--support-tolerance', type=float, default=SUPPORT_TOLERANCE_MM, metavar='MM',
                         help=f'how close to the support plane a face counts as on it (default {SUPPORT_TOLERANCE_MM:g} mm)')
+    parser.add_argument('--remove-skirt', action='store_true',
+                        help='after --remove-support: cut off the skirt where the surface blends into the table, at the height '
+                             'where the cross-section stops shrinking, and carry the cut straight down to the support plane')
+    parser.add_argument('--skirt-max-mm', type=float, default=SKIRT_MAX_MM, metavar='MM',
+                        help=f'how far above the support plane to look for the skirt’s top (default {SKIRT_MAX_MM:g} mm)')
     parser.add_argument('--remove-markers', action='store_true', help='remove the faces on the marker cards (solution poses)')
     parser.add_argument('--marker-margin', type=float, default=MARKER_MARGIN,
                         help=f'the card around each black square, a fraction of its edge per side (default {MARKER_MARGIN:g})')
@@ -87,14 +92,15 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
             print('cfcal mesh-clean: the session has no reconstruction; name the mesh’s component with --component '
                   f'(the solution has {ids or "none"}).', file=sys.stderr)
             return 2
-    for name in ('support_tolerance', 'marker_thickness', 'max_hole_mm'):
+    for name in ('support_tolerance', 'marker_thickness', 'max_hole_mm', 'skirt_max_mm'):
         if getattr(args, name) < 0:
             print(f'cfcal mesh-clean: --{name.replace("_", "-")} cannot be negative.', file=sys.stderr)
             return 2
     options = Options(crop=args.crop, above_support=args.above_support, remove_support=args.remove_support,
                       support_z=args.support_z, support_tolerance_mm=args.support_tolerance, remove_markers=args.remove_markers,
                       marker_margin=args.marker_margin, marker_thickness_mm=args.marker_thickness, keep=args.keep,
-                      max_hole_mm=args.max_hole_mm, cap_support=args.cap_support)
+                      max_hole_mm=args.max_hole_mm, cap_support=args.cap_support, remove_skirt=args.remove_skirt,
+                      skirt_max_mm=args.skirt_max_mm)
     try:
         source_bytes = Path(mesh_path).read_bytes()
         mesh = meshes.load(mesh_path)

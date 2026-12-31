@@ -177,6 +177,19 @@ def box_surfaces(pose: Pose, size, shade_for, kind: str, bottom: bool = False) -
     return out
 
 
+#: The stepped object: the base's share of the height, the block's share of the base's x and y, and the block's centre along x
+#: as a share of x (it spans −0.45 x … 0.05 x: 3 mm in from the base's −x side at 60 mm).
+STEP_BASE, STEP_BLOCK, STEP_OFFSET = 0.6, (0.5, 0.6), -0.2
+
+
+def stepped_parts(pose: Pose, size) -> tuple[list[float], list[float], Pose]:
+    """The stepped object's base and block sizes, and the block's pose (its base's centre on the base's top)."""
+    x, y, z = size
+    base = [x, y, STEP_BASE * z]
+    block = [STEP_BLOCK[0] * x, STEP_BLOCK[1] * y, (1 - STEP_BASE) * z]
+    return base, block, pose @ Pose(np.eye(3), [STEP_OFFSET * x, 0.0, STEP_BASE * z])
+
+
 def box_mesh(pose: Pose, size) -> tuple[np.ndarray, np.ndarray]:
     sx, sy, sz = (v / 2 for v in size)
     v = np.array([[x, y, z] for z in (0, 2 * sz) for y in (-sy, sy) for x in (-sx, sx)], dtype=float)
@@ -239,6 +252,17 @@ def build_scene(spec: dict, rng: np.random.Generator) -> Scene:
         scene.mesh_vertices, scene.mesh_triangles = box_mesh(object_pose, obj['sizeMm'])
         placer.footprints.append((0.0, 0.0, math.hypot(obj['sizeMm'][0], obj['sizeMm'][1]) / 2))
         scene.object = {'shape': 'box', 'sizeMm': list(obj['sizeMm'])}
+    elif obj['shape'] == 'stepped':
+        # Not a box (#209): a base of the whole footprint and STEP_BASE of the height, with a block on it (STEP_BLOCK of the
+        # base's x and y, the rest of the height) set off towards −x. No face of the block is coplanar with one of the base's.
+        base_size, block_size, block_pose = stepped_parts(object_pose, obj['sizeMm'])
+        scene.surfaces += box_surfaces(object_pose, base_size, object_texture, 'object')
+        scene.surfaces += box_surfaces(block_pose, block_size, object_texture, 'object')
+        v1, t1 = box_mesh(object_pose, base_size)
+        v2, t2 = box_mesh(block_pose, block_size)
+        scene.mesh_vertices, scene.mesh_triangles = np.vstack([v1, v2]), np.vstack([t1, t2 + len(v1)])
+        placer.footprints.append((0.0, 0.0, math.hypot(obj['sizeMm'][0], obj['sizeMm'][1]) / 2))
+        scene.object = {'shape': 'stepped', 'sizeMm': list(obj['sizeMm'])}
     else:
         surfaces, scene.mesh_vertices, scene.mesh_triangles = cylinder(object_pose, obj['radiusMm'], obj['heightMm'], obj['facets'], object_texture)
         scene.surfaces += surfaces

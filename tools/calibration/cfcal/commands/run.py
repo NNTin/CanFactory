@@ -80,7 +80,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
                        ('--max-resolution', int), ('--refine-resolution-level', int), ('--timeout', float)):
         dense.add_argument(flag, type=kind, help=f'cfcal dense {flag}')
     dense.add_argument('--matcher', choices=['exhaustive', 'sequential'], help='cfcal dense --matcher')
-    dense.add_argument('--no-refine', action='store_true', help='cfcal dense --no-refine')
+    dense.add_argument('--refine', action='store_true', help='cfcal dense --refine (opt-in RefineMesh; README.md, "RefineMesh")')
+    dense.add_argument('--no-refine', action='store_true', help='cfcal dense --no-refine (the default)')
     clean = parser.add_argument_group('mesh-clean')
     clean.add_argument('--crop', type=_checked(mesh_clean_command._box),
                        help='cfcal mesh-clean --crop and validate --crop: xmin,ymin,zmin,xmax,ymax,zmax (world mm)')
@@ -277,7 +278,7 @@ def _dense(args, paths: Paths, log: Log) -> None:
         value = getattr(args, flag)
         if value is not None:
             argv += [f'--{flag.replace("_", "-")}', str(value)]
-    argv += ['--fixed-poses'] * args.fixed_poses + ['--no-refine'] * args.no_refine + ['--force'] * args.force
+    argv += ['--fixed-poses'] * args.fixed_poses + ['--refine'] * args.refine + ['--no-refine'] * args.no_refine + ['--force'] * args.force
     code = _call(log, 'dense', argv)
     if code:
         hint = ('Fallback B is already on: the scene needs texture (dense-reconstruction skill, "Failure modes").' if args.fixed_poses
@@ -305,7 +306,7 @@ def _mesh_clean(args, paths: Paths, log: Log) -> None:
                    'world frame does not put the support plane at z = 0.',
                    'Re-run from the solve with it (--from solve --force), or give the plane\'s height with --support-z.')
     if on_support or args.support_z is not None:
-        argv += ['--remove-support', '--cap-support']
+        argv += ['--remove-support', '--remove-skirt', '--cap-support']
         if args.support_z is not None:
             argv += ['--support-z', str(args.support_z)]
     else:
@@ -375,7 +376,7 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
         raise ValueError(f'--from {args.start} comes after --until {args.until}.')
     if args.name and not args.bundle_out:
         raise ValueError('--name needs --bundle-out, the directory the bundle is written to.')
-    if args.mesh and (args.fixed_poses or any(getattr(args, f) is not None for f in (
+    if args.mesh and (args.fixed_poses or args.refine or any(getattr(args, f) is not None for f in (
             'max_image_size', 'dense_max_image_size', 'resolution_level', 'max_resolution', 'refine_resolution_level', 'matcher'))):
         raise ValueError('--mesh skips cfcal dense, so its options mean nothing.')
     if args.start == 'detect' and not chosen:

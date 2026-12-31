@@ -47,7 +47,7 @@ downscale:
 | `--max-image-size 2000` | COLMAP features on images at most 2000 px wide (the keypoints are scaled back). |
 | `--dense-max-image-size 2000` | The undistorted images that OpenMVS reads. |
 | `--resolution-level N` (default 1) | DensifyPointCloud halves the images N times. 2 is about 4 × faster than 1. |
-| `--no-refine`, `--refine-resolution-level N` | Skip or coarsen RefineMesh. |
+| `--refine`, `--refine-resolution-level N` | Run RefineMesh (opt-in since #209: on the phone-resolution rehearsal it biased the size by +0.7–1.4 mm while the dense points were within 0.05 mm; README.md, "RefineMesh (opt-in)"). A refined mesh must still pass `bbox-*`. |
 | `--matcher sequential` | Photos in shooting order, many of them (over about 150). |
 | `--fixed-poses` | **Fallback B**: no SfM; the solve's poses are held and the points are triangulated. |
 
@@ -68,7 +68,8 @@ downscale:
 4. **The mesh.** `reconstruction.mesh` is `mesh.stl`, in the world frame, in mm, with its `bboxMm`. It still contains the
    table and the markers around the object: cropping and cleanup are #192's job. If the user asked about the object's size,
    do not quote the raw bbox. Even cropped, a raw bbox reads large by the surface noise: 0.4–0.8 mm on the synthetic test
-   (README.md, "Measured").
+   (README.md, "Measured"), plus the skirt where the surface meets the table. The size comes from `cfcal validate`'s `bbox-*`
+   after `mesh-clean --remove-skirt` (#209).
 5. **Runtime and provenance.** `reconstruction.pipeline` lists every engine command with the exact conda-forge build and its
    SHA-256. `extensions["cfcal.dense"].runtime` gives the seconds per step.
 
@@ -89,7 +90,7 @@ downscale:
 
 ```sh
 PYTHONPATH=tools/calibration .data/calibration-tools/bin/python -m cfcal mesh-clean work/session.json -o work/cleaned.json \
-  --stl work/object.stl --remove-support --remove-markers --cap-support
+  --stl work/object.stl --remove-support --remove-skirt --remove-markers --cap-support
 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal validate work/cleaned.json -o work/validated.json \
   --model work/<extensions["cfcal.dense"].validateModel>
 ```

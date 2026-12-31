@@ -42,8 +42,11 @@ def configure(parser: argparse.ArgumentParser) -> None:
     scale.add_argument('--resolution-level', type=_positive, default=1,
                        help='DensifyPointCloud: halve the images this many times (default 1)')
     scale.add_argument('--max-resolution', type=_positive, default=2560, help='DensifyPointCloud: longest side cap (default 2560)')
-    scale.add_argument('--refine-resolution-level', type=_positive, default=1, help='RefineMesh: halvings (default 1)')
-    scale.add_argument('--no-refine', action='store_true', help='skip RefineMesh')
+    scale.add_argument('--refine', action='store_true',
+                       help='run OpenMVS RefineMesh on the mesh (opt-in: it biased the size by 0.7–1.4 mm on the phone-resolution '
+                            'rehearsal, #209; a refined mesh must pass bbox-* like any other)')
+    scale.add_argument('--refine-resolution-level', type=_positive, default=1, help='RefineMesh (with --refine): halvings (default 1)')
+    scale.add_argument('--no-refine', action='store_true', help='skip RefineMesh (the default; kept for older command lines)')
     parser.add_argument('--texture', action='store_true', help='also run TextureMesh (an OBJ in mvs/; off by default)')
     runner = parser.add_argument_group('engines (README.md, "Engines")')
     runner.add_argument('--runner', choices=['local', 'docker'], default='local',
@@ -67,7 +70,7 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
         options = Options(fixed_poses=args.fixed_poses, component=args.component, matcher=args.matcher,
                           max_image_size=args.max_image_size, dense_max_image_size=args.dense_max_image_size,
                           resolution_level=args.resolution_level, max_resolution=args.max_resolution,
-                          refine=not args.no_refine, refine_resolution_level=args.refine_resolution_level,
+                          refine=args.refine and not args.no_refine, refine_resolution_level=args.refine_resolution_level,
                           texture=args.texture, align_threshold_mm=args.align_threshold_mm)
         summary = reconstruct(doc, args.images, args.out, options, runner, force=args.force)
     except (DenseError, EngineError) as error:

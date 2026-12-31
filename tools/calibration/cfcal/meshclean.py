@@ -10,10 +10,15 @@ into the session's provenance and `extensions["cfcal.mesh-clean"]`:
 3. `remove-markers`: drop the faces lying on a marker's printed card (its pose from the solution, its black square plus a
    margin);
 4. `keep`: the largest component (by area), or every component (`--keep all`), e.g. after a crop;
-5. `fill-holes`: close boundary loops up to `--max-hole-mm` of perimeter, and with `--cap-support` the loops the support removal
+5. `remove-skirt` (`--remove-skirt`, after `--remove-support`): the dense surface does not stop at the support plane, it blends
+   into the table over a few mm, a skirt round the base that the fixed band of step 2 leaves (#209). The horizontal
+   cross-section is followed up from the band's top: where it stops shrinking (its outline moves in by less than `SKIRT_RATE`
+   mm over the next `SKIRT_SPAN_MM` of height) is the object's base edge. The mesh is cut there and the cut outline carried
+   straight down to the support plane, so the object stands on it with walls that continue its own; what was removed is logged;
+6. `fill-holes`: close boundary loops up to `--max-hole-mm` of perimeter, and with `--cap-support` the loops the support removal
    left on the support plane (the object's footprint);
-6. `degenerate`: drop zero-area and duplicated triangles (the mesh gate refuses them);
-7. `winding`: make the winding consistent and every closed component face outwards.
+7. `degenerate`: drop zero-area and duplicated triangles (the mesh gate refuses them);
+8. `winding`: make the winding consistent and every closed component face outwards.
 
 Nothing here judges the result: `cfcal validate` does, through CanFactory's own mesh gate.
 """
@@ -38,6 +43,14 @@ MARKER_MARGIN = 0.25
 #: A face is on a marker's card when within this of its plane (mm): a card on a stand, or a thick print.
 MARKER_THICKNESS_MM = 1.5
 
+#: The skirt search: heights from the support band's top up to SKIRT_MAX_MM above the plane, every SKIRT_STEP_MM.
+SKIRT_MAX_MM = 10.0
+SKIRT_STEP_MM = 0.25
+#: The cross-section has stopped shrinking where its outline moves inwards by less than SKIRT_RATE mm over the next
+#: SKIRT_SPAN_MM of height (a wall within about 6° of vertical): the skirt ends there.
+SKIRT_RATE = 0.1
+SKIRT_SPAN_MM = 1.0
+
 
 class CleanError(ValueError):
     pass
@@ -56,6 +69,8 @@ class Options:
     keep: str = 'largest'
     max_hole_mm: float = MAX_HOLE_MM
     cap_support: bool = False
+    remove_skirt: bool = False
+    skirt_max_mm: float = SKIRT_MAX_MM
 
 
 @dataclass
@@ -78,6 +93,9 @@ def support_z(doc: dict, options: Options) -> float:
 
 def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) -> Result:
     result = Result(mesh)
+    if options.remove_skirt and not options.remove_support:
+        raise CleanError('--remove-skirt follows the surface up from the support plane once the plane is removed: give '
+                         '--remove-support as well.')
     needs_support = options.above_support or options.remove_support or options.cap_support
     z0 = support_z(doc, options) if needs_support else None
 
@@ -152,7 +170,36 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
     else:
         log('keep', f'kept all {count} component(s)', components=count)
 
-    # 5. holes
+    # 5. the skirt
+    if options.remove_skirt:
+        profile = section_profile(result.mesh, z0, options.support_tolerance_mm, options.skirt_max_mm)
+        height, rates = skirt_height(profile)
+        shrink = [{'heightMm': _num(r['heightMm'], 3), 'shrinkMm': None if r['shrinkMm'] is None else _num(r['shrinkMm'], 3)}
+                  for r in rates]
+        if height is None:
+            log('remove-skirt', f'no base edge found between {_num(options.support_tolerance_mm)} and '
+                                f'{_num(options.skirt_max_mm)} mm above the support plane (the cross-section shrinks by '
+                                f'{_num(SKIRT_RATE)} mm or more per {_num(SKIRT_SPAN_MM)} mm all the way up): nothing cut',
+                cutHeightMm=None, removed=0, shrinkProfile=shrink, rateMm=SKIRT_RATE, spanMm=SKIRT_SPAN_MM)
+        else:
+            before_area, before_faces = float(result.mesh.area), len(result.mesh.faces)
+            below = next((p for p in profile if p['areaMm2'] is not None), profile[0])
+            result.mesh, walls = cut_and_wall(result.mesh, z0, z0 + height)
+            at = next(p for p in profile if p['heightMm'] == height)
+            widened = None
+            if below['areaMm2'] and at['areaMm2'] and at['perimeterMm']:
+                widened = (below['areaMm2'] - at['areaMm2']) / at['perimeterMm']
+            log('remove-skirt', f'cut the mesh {_num(height)} mm above the support plane, where its cross-section stops '
+                                f'shrinking (by under {_num(SKIRT_RATE)} mm per {_num(SKIRT_SPAN_MM)} mm of height), and carried '
+                                f'{walls} cut outline(s) straight down to it ({before_faces} faces before, '
+                                f'{len(result.mesh.faces)} after)' + (f', the skirt reaching {_num(widened, 2)} mm out at '
+                                                                    f'{_num(below["heightMm"])} mm' if widened is not None else ''),
+                cutHeightMm=_num(height), cutZMm=_num(z0 + height), walls=walls,
+                skirtWidthMm=None if widened is None else _num(widened, 3), areaBeforeMm2=_num(before_area, 1),
+                areaAfterMm2=_num(float(result.mesh.area), 1), shrinkProfile=shrink, rateMm=SKIRT_RATE, spanMm=SKIRT_SPAN_MM)
+            _require_faces(result.mesh, 'removing the skirt')
+
+    # 6. holes
     loops, stray = meshes.boundary_loops(result.mesh)
     filled, capped, left = [], [], []
     for loop in loops:
@@ -173,12 +220,12 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
     log('fill-holes', summary, filled=len(filled), capped=len(capped), leftOpen=[_num(p, 3) for p in sorted(left)],
         maxHoleMm=_num(options.max_hole_mm), strayBoundaryEdges=stray)
 
-    # 6. degenerate triangles
+    # 7. degenerate triangles
     result.mesh, dropped = meshes.drop_degenerate(meshes.merged(result.mesh))
     log('degenerate', f'dropped {dropped} zero-area or duplicated triangle(s)', removed=dropped)
     _require_faces(result.mesh, 'dropping degenerate triangles')
 
-    # 7. winding
+    # 8. winding
     result.mesh, flipped, inverted = meshes.fix_winding(result.mesh)
     log('winding', f're-wound {flipped} face(s) for a consistent, outward winding ({inverted} closed component(s) were inside out)',
         flipped=flipped, inverted=inverted)
@@ -195,3 +242,82 @@ def _num(value: float, digits: int = 4):
         return None
     rounded = round(float(value), digits)
     return int(rounded) if rounded.is_integer() else rounded
+
+
+# --- the skirt where the surface meets the support (#209) -------------------------------------------------------------
+
+
+
+def cross_section(mesh: trimesh.Trimesh, z: float) -> np.ndarray:
+    """The points where the horizontal plane at height z cuts the mesh's edges (x, y)."""
+    tri = mesh.vertices[mesh.faces]
+    points = []
+    for a, b in ((0, 1), (1, 2), (2, 0)):
+        za, zb = tri[:, a, 2] - z, tri[:, b, 2] - z
+        cut = za * zb < 0
+        t = za[cut] / (za[cut] - zb[cut])
+        points.append(tri[cut, a, :2] + t[:, None] * (tri[cut, b, :2] - tri[cut, a, :2]))
+    return np.vstack(points) if points else np.zeros((0, 2))
+
+
+def section_profile(mesh: trimesh.Trimesh, z0: float, start_mm: float, max_mm: float = SKIRT_MAX_MM,
+                    step_mm: float = SKIRT_STEP_MM) -> list[dict]:
+    """The horizontal cross-section's convex hull (area and perimeter) every step from z0 + start_mm to z0 + max_mm."""
+    from scipy.spatial import ConvexHull, QhullError
+    profile = []
+    for h in np.arange(start_mm, max_mm + SKIRT_SPAN_MM + 1e-9, step_mm):
+        points = cross_section(mesh, z0 + h)
+        try:
+            hull = ConvexHull(points) if len(points) >= 3 else None
+        except QhullError:
+            hull = None
+        profile.append({'heightMm': float(h), 'areaMm2': float(hull.volume) if hull else None,
+                        'perimeterMm': float(hull.area) if hull else None})
+    return profile
+
+
+def skirt_height(profile: list[dict], step_mm: float = SKIRT_STEP_MM) -> tuple[float | None, list[dict]]:
+    """The lowest height of the profile where the outline stops shrinking: its inward movement over the next SKIRT_SPAN_MM
+    of height, (area(h) − area(h + span)) / perimeter(h), is below SKIRT_RATE. None when it never does within the profile."""
+    ahead = int(round(SKIRT_SPAN_MM / step_mm))
+    rates = []
+    for k in range(len(profile) - ahead):
+        here, there = profile[k], profile[k + ahead]
+        if here['areaMm2'] is None or there['areaMm2'] is None or not here['perimeterMm']:
+            rates.append({'heightMm': here['heightMm'], 'shrinkMm': None})
+            continue
+        shrink = (here['areaMm2'] - there['areaMm2']) / here['perimeterMm']
+        rates.append({'heightMm': here['heightMm'], 'shrinkMm': shrink})
+        if shrink < SKIRT_RATE:
+            return here['heightMm'], rates
+    return None, rates
+
+
+def cut_and_wall(mesh: trimesh.Trimesh, z0: float, z_cut: float) -> tuple[trimesh.Trimesh, int]:
+    """The mesh above the plane z = z_cut, the outline of the cut carried straight down to the support plane z0 as vertical
+    walls (their open bottom is the footprint, which --cap-support closes). Returns the mesh and the number of cut loops."""
+    # trimesh's slice_faces_plane needs nothing beyond numpy (slice_mesh_plane imports shapely, not an approved dependency).
+    vertices, faces = trimesh.intersections.slice_faces_plane(mesh.vertices, mesh.faces, np.array([0.0, 0, 1]),
+                                                             np.array([0.0, 0, z_cut]))[:2]
+    if len(faces) == 0:
+        return mesh, 0
+    above = meshes.merged(trimesh.Trimesh(vertices, faces, process=False))
+    loops, _ = meshes.boundary_loops(above)
+    vertices, faces, walled = [above.vertices], [above.faces], 0
+    count = len(above.vertices)
+    for loop in loops:
+        if not np.all(np.abs(above.vertices[loop][:, 2] - z_cut) <= 1e-3):
+            continue
+        walled += 1
+        foot = above.vertices[loop].copy()
+        foot[:, 2] = z0
+        ids = np.arange(count, count + len(loop))
+        count += len(loop)
+        vertices.append(foot)
+        for k in range(len(loop)):
+            u, v = loop[k], loop[(k + 1) % len(loop)]
+            fu, fv = ids[k], ids[(k + 1) % len(loop)]
+            # The faces above use the cut edge as u → v: the wall uses it as v → u.
+            faces.append([[v, u, fu], [v, fu, fv]])
+    out = trimesh.Trimesh(np.vstack(vertices), np.vstack([np.asarray(f).reshape(-1, 3) for f in faces]), process=False)
+    return out, walled

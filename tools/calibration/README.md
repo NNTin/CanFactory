@@ -160,7 +160,9 @@ All of it is built in a **scene frame**: z up, z = 0 the support surface (a tabl
   - `plane`: flat on the support, around the object, at random positions and turns, never overlapping;
   - `box`: on support cubes, one on the top and two on the sides of each;
   - `scattered`: on cards at random heights and tilts, as on stands.
-- **The object proxy:** a textured box or cylinder (a prism of `facets` sides) at the origin.
+- **The object proxy:** a textured box, a cylinder (a prism of `facets` sides) or a `stepped` block (#209: not a box; a
+  base of the whole `sizeMm` footprint and 0.6 of its height, with a block of half its x, 0.6 of its y and the rest of the
+  height on it, set off towards −x) at the origin.
 - **Cameras:** on a ring around a target, looking at it, with jitter and roll, all with the same known intrinsics and
   distortion.
 - **Rendering:** each pixel is a ray-cast through the exact inverse of the camera model, so the image shows each point where
@@ -223,8 +225,8 @@ list, are replaced; unknown keys are errors), and the flags override both. The k
 - `cameras.radiusMm` and `heightMm` take a `[min, max]` range.
 
 Flags: `--images`, `--width`, `--height`, `--focal`, `--noise`, `--blur`, `--occlusion`, `--disconnected`, `--supersample`.
-The default 640 × 480 at supersample 6 takes a few CPU-seconds per image and about 1 GB of memory; a scene is refused above 24
-million rays per image.
+The default 640 × 480 at supersample 6 takes a few CPU-seconds per image and about 1 GB of memory; a scene is refused above 50
+million rays per image (a phone's 4032 × 3024 at supersample 2, about 11 GB at the peak and 9 minutes for 24 images).
 
 ## Fixtures
 
@@ -667,7 +669,7 @@ made again to the real photos.
 
 ```sh
 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal dense solved.json --images photos/ -o work/ \
-  [--fixed-poses] [--max-image-size PX] [--dense-max-image-size PX] [--resolution-level N] [--no-refine] [--texture]
+  [--fixed-poses] [--max-image-size PX] [--dense-max-image-size PX] [--resolution-level N] [--refine] [--texture]
 ```
 
 It reads a solved session (`cfcal solve`: cameras, images, `solution.cameraPoses`) and the photo directory, and writes into
@@ -714,7 +716,7 @@ The agents' guide is the skill `.claude/skills/dense-reconstruction/SKILL.md`. T
    are also compared with the solution's.
 5. **Dense and mesh (OpenMVS).** `colmap image_undistorter` (to PINHOLE) → `InterfaceCOLMAP` → `DensifyPointCloud`
    (`--tower-mode 0`: by default it would add synthetic points on a cylinder at the scene's centre) → `ReconstructMesh` →
-   `RefineMesh` (`--no-refine` skips it) → `TextureMesh` (only with `--texture`, as an OBJ in `mvs/`). The model is already
+   `RefineMesh` (only with `--refine`: opt-in since #209, [below](#refinemesh-opt-in)) → `TextureMesh` (only with `--texture`, as an OBJ in `mvs/`). The model is already
    metric, so the mesh is in the world frame, in mm, as it comes out. It is written as binary STL (trimesh), with no
    vertex beyond ±10 m.
 
@@ -774,9 +776,42 @@ Dense matching dominates the runtime. Each option trades detail for time:
 | `--dense-max-image-size PX` | COLMAP `image_undistorter --max_image_size`: the images OpenMVS reads | full size |
 | `--resolution-level N` | DensifyPointCloud: halve the images N times (it never goes below 640 px) | 1 |
 | `--max-resolution PX` | DensifyPointCloud: cap the longest side | 2560 |
-| `--refine-resolution-level N`, `--no-refine` | RefineMesh's halvings, or skip it | 1, on |
+| `--refine`, `--refine-resolution-level N` | Run RefineMesh, and its halvings ([RefineMesh](#refinemesh-opt-in)) | off; 1 |
 
 For phone photos (4032 × 3024), start with `--max-image-size 2000 --dense-max-image-size 2000`.
+
+### RefineMesh (opt-in)
+
+OpenMVS's RefineMesh moves the mesh to agree photometrically across the photos. Since #209 it runs only with `--refine`
+(`cfcal dense` and `cfcal run`), because on the phone-resolution rehearsal it was what made the size wrong. Measured on that
+scene (the `ring` box, 4032 × 3024, f = 3030 px, `--max-image-size 2000 --dense-max-image-size 2000`), face by face in the
+box's frame against 60 × 45 × 50 mm:
+
+| Stage | Size (mm) | Spread on a face (MAD) |
+| --- | --- | --- |
+| DensifyPointCloud's points | 59.95 × 44.92 × 50.04 | 0.02–0.03 mm |
+| ReconstructMesh's mesh (the default now) | 59.95 × 44.92 × 50.04 | 0.01–0.03 mm |
+| RefineMesh, `--refine-resolution-level 1` | 60.69 × 44.66 × 51.43 | 0.25–0.51 mm |
+| RefineMesh, `--refine-resolution-level 2` | 60.81 × 45.64 × 50.98 (validate's `bbox`) | 0.18–0.31 mm (plane RMS) |
+| RefineMesh, level 1, again (`tests/test_run_integration.py`) | 60.70 × 46.18 × 50.53 (validate's `bbox`) | |
+
+RefineMesh moved the surface by 0.7–1.4 mm, at either level, while the points it starts from are within 0.05 mm. Through
+mesh-clean and validate, the refined mesh fails `bbox-*` (60.95 × 45.78 × 51.61 mm) and the unrefined one passes every check
+(59.957 × 44.923 × 50.035 mm). At 960 × 720 the refined mesh was harmless (60.02 × 44.94 × 50.01 and 60.07 × 44.94 × 50.04, both
+passing).
+
+Why, as far as it can be seen: RefineMesh decimates the mesh before it refines it, to a face budget for the whole scene. The
+phone's wider view (67° against 53°) puts far more table in the mesh, so the box keeps about 1250 faces of about 5 mm (from
+33 000 in ReconstructMesh's mesh; about 2900 at 960 × 720), and refining triangles that coarse over a box's sharp edges rounds
+the edges and bulges the faces. The synthetic texture may add to it: the renderer shades each face by its texture alone (no
+lighting, no specular, no noise), and the object's texture is smooth at 1.8–6 mm, which gives the photometric term little to
+hold on to at the working resolution. Real photos have finer texture and real shading, but the decimation does not depend on
+either, so the same bias is likely on a real shoot taken as wide.
+
+`--refine` stays available: **a refined mesh must pass `bbox-*` like any other**, and the PIXY pilot (#195) compares refined
+and unrefined against calipers. The obvious remedy, a follow-up and not done here: crop the dense cloud or the mesh to the
+object's region (or raise the face budget) before RefineMesh, and test again. `tests/test_run_integration.py` pins the refined
+FAIL on the phone scene, so a change that fixes it is noticed.
 
 ### Measured (synthetic, #186)
 
@@ -805,6 +840,7 @@ measured.
 | Mesh | — | 93 611 triangles (2621 on the proxy) | 90 279 (2643) |
 | Runtime, 2 threads | recorded | 19.8 min: DensifyPointCloud 880 s, RefineMesh 209 s, ReconstructMesh 63 s, COLMAP 31 s | 19.9 min: 896 s, 211 s, 61 s, 26 s |
 
+These are #190's runs, when RefineMesh still ran by default (it is opt-in since #209; [RefineMesh](#refinemesh-opt-in)).
 Peak memory is about 1.5 GB (DensifyPointCloud), and a work directory is about 430 MB. The whole test, including rendering,
 detection and the solve, took 40.7 minutes.
 
@@ -823,7 +859,7 @@ What the numbers say:
 
 ```sh
 PYTHONPATH=tools/calibration .data/calibration-tools/bin/python -m cfcal mesh-clean session.json -o session.json \
-  --stl object.stl --remove-support --remove-markers --cap-support
+  --stl object.stl --remove-support --remove-skirt --remove-markers --cap-support
 ```
 
 reads the mesh recorded in `reconstruction.mesh` (or `--mesh`), in the world frame and in mm, and writes the object alone as a
@@ -838,12 +874,16 @@ in `reconstruction.pipeline`:
 | `remove-support` | `--remove-support` | Drop the faces in or below the support plane (within `--support-tolerance`, 1 mm). |
 | `remove-markers` | `--remove-markers` | Drop the faces on each marker's card: its black square plus `--marker-margin` (0.25 of its edge, the 2-cell quiet zone) on each side, within `--marker-thickness` (1.5 mm) of its plane, from the solution's poses. |
 | `keep` | `--keep largest\|all` | The largest component by area (default), or all of them (after a crop). |
+| `remove-skirt` | `--remove-skirt` (with `--remove-support`), `--skirt-max-mm` (10) | Cut off the skirt where the dense surface blends into the table (#209). The horizontal cross-section's convex hull is followed up from the support band's top every 0.25 mm; the skirt ends at the lowest height where its outline moves in by less than 0.1 mm over the next 1 mm of height (a wall within about 6° of vertical). The mesh is cut there and each cut outline is carried straight down to the support plane as vertical walls, which `--cap-support` closes. Logged: the cut height, the skirt's width, the area before and after, the shrink profile. When the section never stops shrinking up to `--skirt-max-mm` (a taper, a cone), nothing is cut, and the log says so. |
 | `fill-holes` | `--max-hole-mm` (20), `--cap-support` | Close boundary loops up to that perimeter with a fan; with `--cap-support`, also the footprint loops the support removal left on the support plane. Larger holes stay open and are listed. |
 | `degenerate` | | Drop zero-area and duplicated triangles (the mesh gate refuses them). |
 | `winding` | | Make the winding consistent across every shared edge and turn each closed component outwards. |
 
 The support plane is z = 0 when the solve declared the anchor flat on the support (`cfcal solve --ground-anchor`); otherwise
-the flags that need it refuse to run without `--support-z`. The fan closes small holes and star-shaped footprints (a box, a
+the flags that need it refuse to run without `--support-z`. `--remove-skirt` assumes the object's walls continue straight down
+over the last few mm to the table: a chamfer or a draft at the very base, below the cut, is rebuilt as a vertical wall (the
+cut height in the log says how much). `--crop` takes `--crop=-50,-50,-1,50,50,80` or `--crop -50,-50,-1,50,50,80` (every
+`cfcal` command joins a box starting with a minus to its flag before parsing). The fan closes small holes and star-shaped footprints (a box, a
 cylinder); anything else is left for the gate to judge. `mesh-clean` itself judges nothing: run `cfcal validate`.
 
 trimesh reads and writes the meshes. Its own winding repair needs networkx, which is not an approved dependency, so the winding
@@ -890,7 +930,7 @@ The checks that measure in the mesh's frame need its cameras:
 | `reprojection-dense` | no | The dense model's own fit: the mean reprojection error of its feature tracks, as `cfcal dense` recorded it (`extensions["cfcal.dense"].sparse.meanReprojectionErrorPx`, COLMAP's figure, not recomputed). `not_checked` without a dense step (or with no triangulated point). Optional, but like every check that runs, a fail fails the verdict: a dense model that does not fit its own photos to 1 px is the frame `marker-edge-length` and `alignment` are measured in, so their passes would not mean much. | 1 px |
 | `alignment` | yes | The Sim3's RMS against #189's camera centres: recomputed from `--model`, else as recorded; at least 3 points. `not_checked` without an alignment. | 0.5 % of the cameras' spread (RMS distance from their centroid) |
 | `mesh-integrity` | yes | CanFactory's mesh gate (below). | must pass |
-| `bbox` and `bbox-x`, `-y`, `-z` | no | The mesh's size, along the world axes or the smallest upright box (`--bbox-frame upright`: x the longer horizontal side), against `--expect AXIS=MM[±MM]`. `not_checked` without reference dimensions. | as given, else the length rule |
+| `bbox` and `bbox-x`, `-y`, `-z` | no | The mesh's size, along the world axes or the smallest upright box (`--bbox-frame upright`: x the longer horizontal side), against `--expect AXIS=MM[±MM]`, measured robustly ([below](#the-size-measured-from-the-faces)); the raw extremes of the vertices are in the message and the details. `not_checked` without reference dimensions. | as given, else the length rule |
 | `completeness` | yes | The share of the surface inside `--crop` (default: all), less the faces lying on the support plane, seen from two or more cameras (in front, inside the image, within 80° of facing, not hidden: a face buffer at 800 px and the exact depth of the face in front along the ray; 4000 seeded samples). The open boundary loops are reported in its message. | ≥ 0.9 |
 
 **Scale is not size.** The required checks show the frame is metric and the mesh closed and covered; only `bbox-*` against an
@@ -898,6 +938,26 @@ independent reference (`--expect`) checks the mesh's size. `extensions["cfcal.va
 one (`verified`, `axes`, `unverifiedAxes`, `message`), and the report and the CLI print its message under the verdict: without
 `--expect`, a PASS says **DIMENSIONS UNVERIFIED**. A measured dimension must cite a passed `bbox-*` (`measured.ts`). #194's
 dense end-to-end run is why: every scale check passed with the cleaned mesh 4–5 mm oversize ([cfcal run](#cfcal-run)).
+
+### The size, measured from the faces
+
+A dense mesh's raw bounding box is set by its few most outlying vertices, about 1 px of surface noise on each side (#209).
+So `bbox-*` measures each side of each axis from the surface (`cfcal/validation/sizes.py`):
+
+1. **A fitted face.** The faces whose normals are within 25° of the outward axis are the candidates; the outermost cluster of
+   them with at least max(4 mm², 0.05 % of the mesh's area) of surface within a 1 mm band is the side's face. A plane is
+   fitted to it by area-weighted least squares, then refitted on every agreeing face within 2.5 robust σ until the set settles
+   (a deterministic, RANSAC-like consensus). Nothing assumes a box: each side finds its own outermost face (a box's side, an
+   L-bracket's end, the rim round a recess, a stud's top). A face whose quadratic fit rises 0.05 mm or more above its plane is
+   **curved** (a hinge's barrel, a rounded edge), and its extreme is the quadratic's peak.
+2. **A trimmed percentile** where a side has no such face (a sphere, a ridge of steep faces), or where the 99.5 % percentile of
+   the surface lies beyond the fitted face by more than its noise and 1 mm (more than 0.5 % of the surface stands out beyond
+   it): the 0.5–99.5 % range of 200 000 points spread over the surface by area, from a fixed seed. A feature with less surface
+   than that and no outward face is below what this measures.
+
+An axis's size is the difference of its two sides' positions along it. `extensions["cfcal.validate"].bbox` keeps `sizeMm`
+(the checked size), `rawSizeMm` (the extremes of the vertices) and, per axis and side, the method, the plane's position, RMS,
+area, tilt and bulge, and the percentile; each `expect` entry has `rawMm` and `rawErrorMm` beside the checked error.
 
 The **length rule** is the owner's accuracy target (#181, question 9): 0.3 mm for a length under 50 mm, else 0.5 % of it, read
 literally (0.25 mm at 50 mm). The **verdict**, in the report and `extensions["cfcal.validate"].verdict`: `fail` if any check
@@ -1013,7 +1073,7 @@ The work directory, and what each step is given:
 | intrinsics | `intrinsics apply NAME WORK/detect.json -o WORK/intrinsics.json` (only with `--profile`) | `WORK/intrinsics.json` |
 | solve | `solve WORK/(intrinsics\|detect).json -o WORK/solve.json [--anchor] [--ground-anchor] [--refine-intrinsics]` | `WORK/solve.json` |
 | dense | `dense WORK/solve.json --images WORK/photos -o WORK/dense [the dense flags]` | `WORK/dense/` |
-| mesh-clean | `mesh-clean WORK/dense/session.json -o WORK/dense/cleaned.json --stl WORK/dense/object.stl --remove-markers`, plus `--remove-support --cap-support` when the session was solved with `--ground-anchor` (`solution.gauge.ground`) or with `--support-z`, and `--crop=…` | `WORK/dense/cleaned.json`, `object.stl` |
+| mesh-clean | `mesh-clean WORK/dense/session.json -o WORK/dense/cleaned.json --stl WORK/dense/object.stl --remove-markers`, plus `--remove-support --remove-skirt --cap-support` when the session was solved with `--ground-anchor` (`solution.gauge.ground`) or with `--support-z`, and `--crop=…` | `WORK/dense/cleaned.json`, `object.stl` |
 | validate | `validate WORK/dense/cleaned.json -o WORK/dense/validated.json --model WORK/dense/<validateModel> [--expect …]` | `validated.json`, `validated.validation.md` |
 | bundle | `bundle WORK/dense/validated.json --name NAME --out DIR` (only with `--name`) | the bundle |
 
@@ -1049,23 +1109,31 @@ has no feature tracks). The gates are tested too: a 1 % scale error stops at val
 INCOMPLETE, the camera must be chosen, outputs are not overwritten without `--force`, and `run` calls only the subcommands.
 About two minutes on two threads.
 
-`tests/test_run_integration.py` is the same chain with the real engines, opt-in: #190's integration scene (`ring`, seed 7, 24
-cameras at 960 × 720), from the handover to the bundle in one `cfcal run`, with the box's true 60 × 45 × 50 mm as `--expect`:
+`tests/test_run_integration.py` is the same chain with the real engines, opt-in: #190's integration scene (`ring`, seed 7,
+24 cameras), from the handover to the bundle in one `cfcal run`, with the object's true 60 × 45 × 50 mm as `--expect`:
 
 ```sh
 CFCAL_DENSE_INTEGRATION=1 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m pytest -m integration \
-  tools/calibration/tests/test_run_integration.py -s
+  tools/calibration/tests/test_run_integration.py -s [-k phone | -k stepped | -k rehearsal]
 ```
 
-It pins the honest result (owner decision on #194), measured twice on the NUC's two threads (21.0 and 21.3 minutes, DensifyPointCloud
-about 880 s): `cfcal run` stops at validate, **FAIL**, nothing bundled. Every scale and integrity check passes: marker edges
-−0.045 %, worst edge 0.081 mm, held-out markers 0.10 mm, reprojection 0.064 px, `reprojection-dense` 0.355 px, alignment
-0.116 mm over 24 of 24 cameras, mesh gate, completeness 0.99. The bounding-box checks fail: the cleaned mesh measures
-63.5 × 48.4 × 50.6 mm (run 1: 64.0 × 50.0 × 50.7) against 60 × 45 × 50. mesh-clean's ±1 mm support band leaves a 3–5 mm skirt
-where the dense surface meets the table, and above it the sides read 0.5–1.4 mm large (about 0.35 mm/px on the object). A wider
-`--support-tolerance` (2–3 mm) only shrinks the error to 1–2 mm and makes `completeness` fail. The test requires every bbox
-check to fail and every other check to pass; a change that makes the size pass updates it and docs/calibration-workflow.md's
-"Expected" together.
+It pins #209's result, measured on the NUC's two threads (about 2 hours for the four, so run them in two halves under the
+2-hour limit of a background job). Every scale and integrity check passes in each; the size is validate's `bbox`, measured
+from planes fitted to the faces:
+
+| Test | Scene | bbox (mm) against 60 × 45 × 50 | Verdict | Time |
+| --- | --- | --- | --- | --- |
+| `test_phone_resolution_unrefined_measures_the_box` | box, 4032 × 3024, f = 3030 px, `--max-image-size 2000 --dense-max-image-size 2000` | 59.948 × 44.929 × 50.042 | PASS, bundled | 21.2 min + 9 min render |
+| `test_phone_resolution_refined_mesh_is_biased` | the same, `--refine --from dense` | 60.703 × 46.182 × 50.533 | FAIL on bbox (pinned) | 24.4 min |
+| `test_phone_resolution_stepped` | `stepped` block, as the first | 59.921 × 44.940 × 50.073 | PASS, bundled | about 30 min |
+| `test_rehearsal_at_960x720` | box, 960 × 720, f = 960 px (the workflow doc's rehearsal) | 59.928 × 44.928 × 49.990 | PASS, bundled | 17.8 min + 40 s render |
+
+The tolerances are the owner's (0.3, 0.3 and 0.25 mm), never loosened. Before #209 the rehearsal stopped at validate with
+the cleaned mesh 63.5–64.0 × 48.4–50.1 × 50.6 mm: a 3–5 mm skirt where the dense surface meets the table, left by the ±1 mm
+support band, and the raw bounding box reading 0.5–1.4 mm of surface noise. `--remove-skirt` (mesh-clean) and the fitted
+faces (validate) fixed those; RefineMesh, opt-in since, was the error left at phone resolution ([RefineMesh](#refinemesh-opt-in)).
+The raw extremes of the vertices still read 0.3–1.0 mm large and stay in the details. A change that moves a result updates the
+test and docs/calibration-workflow.md's "Expected" together.
 
 ## Notes
 
