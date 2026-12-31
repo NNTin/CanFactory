@@ -340,8 +340,7 @@ class Problem:
 
             def jac(x):
                 return rows @ self.jacobian(x)
-        return least_squares(fun, x0, jac=jac, method='trf', x_scale='jac', tr_solver='lsmr', tr_options=LSMR_OPTIONS,
-                             max_nfev=max_nfev, ftol=1e-12, xtol=1e-12, gtol=1e-12)
+        return trf(fun, jac, x0, max_nfev)
 
     def scale_derivatives(self) -> np.ndarray:
         """(n, 4, 2): d(whitened residual)/dλ of each observation, were its own marker's scale free (the scale diagnostic)."""
@@ -401,3 +400,18 @@ def diagonal_blocks(lu, n: int, spans: list[tuple[int, int]], batch: int = 600) 
             out.append(X[start:start + w, c:c + w])
             c += w
     return out
+
+
+def trf(fun, jac, x0, max_nfev: int):
+    """scipy's trust-region reflective least squares on a sparse Jacobian (LSMR). With a single parameter (a held anchor
+    marker's free scale in the size test) scipy's LSMR path builds a 2-D subspace in a 1-D space and raises IndexError
+    (scipy 1.18), so one parameter goes to the exact solver on the dense Jacobian (#209 found it in the holdout re-solve)."""
+    x0 = np.asarray(x0, dtype=float)
+    if x0.size == 1:
+        def dense(x):
+            j = jac(x)
+            return j.toarray() if sparse.issparse(j) else np.asarray(j)
+        return least_squares(fun, x0, jac=dense, method='trf', x_scale='jac', tr_solver='exact',
+                             max_nfev=max_nfev, ftol=1e-12, xtol=1e-12, gtol=1e-12)
+    return least_squares(fun, x0, jac=jac, method='trf', x_scale='jac', tr_solver='lsmr', tr_options=LSMR_OPTIONS,
+                         max_nfev=max_nfev, ftol=1e-12, xtol=1e-12, gtol=1e-12)

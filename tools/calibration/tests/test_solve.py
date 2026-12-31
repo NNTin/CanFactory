@@ -513,3 +513,15 @@ def test_end_to_end_from_rendered_photos(tmp_path):
     bad = subprocess.run([sys.executable, '-m', 'cfcal', 'solve', str(tmp_path / 'solved.json'), '-o', str(tmp_path / 'x.json'),
                           '--anchor', '586'], capture_output=True, text=True, cwd=ROOT)
     assert bad.returncode == 2 and 'anchor' in bad.stderr and not (tmp_path / 'x.json').exists()
+
+
+def test_a_single_parameter_least_squares_does_not_crash():
+    """#209: scipy's LSMR trust region raises IndexError on most one-parameter problems with a sparse Jacobian (the size test
+    of a held anchor marker frees only its scale); `ba.trf` sends those to the exact solver."""
+    from scipy import sparse
+    from cfcal.solve.ba import trf
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        a, b = rng.normal(size=40), rng.normal(size=40)
+        fit = trf(lambda x: np.sin(a * x[0]) + b, lambda x: sparse.csr_matrix((a * np.cos(a * x[0]))[:, None]), [0.3], 60)
+        assert np.isfinite(fit.x).all() and fit.cost <= 0.5 * np.sum((np.sin(a * 0.3) + b) ** 2) + 1e-12
