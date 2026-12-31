@@ -8,6 +8,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -15,8 +16,8 @@ import pytest
 
 from cfcal.camera import Camera
 from cfcal.colmap import camera_to_colmap, pose_to_colmap
-from cfcal.dense import DenseError, Options, default_threshold, reconstruct
-from cfcal.dense.engines import DockerRunner, EngineError, LocalRunner, conda_engine
+from cfcal.dense import PIPELINE_LIMIT, DenseError, Options, default_threshold, pipeline_record, reconstruct
+from cfcal.dense.engines import DockerRunner, Engine, EngineError, LocalRunner, Step, conda_engine
 from cfcal.dense.model import Database, read_database, read_model, write_fixed_model
 from cfcal.dense.sim3 import AlignmentError, Sim3, ransac_sim3, umeyama
 from cfcal.dense.triangulate import marker_check
@@ -289,6 +290,88 @@ def test_dense_refuses_photos_inside_the_work_directory(tmp_path):
     with pytest.raises(DenseError, match='inside the work directory'):
         reconstruct(doc, photos, tmp_path / 'work', Options(), force=True)
     assert len(list(photos.glob('*.png'))) == 6
+
+
+def _steps(tools: list[str]) -> list[Step]:
+    return [Step(tool, ['--x', str(i)], Engine('colmap', '4.2.1'), 1.0, f'logs/{i:02d}.log') for i, tool in enumerate(tools)]
+
+
+DENSE_TAIL = ['colmap image_undistorter', 'InterfaceCOLMAP', 'DensifyPointCloud', 'ReconstructMesh', 'RefineMesh']
+
+
+def test_pipeline_record_is_complete_when_it_fits():
+    steps = _steps(['colmap feature_extractor', 'colmap exhaustive_matcher', 'colmap mapper', 'colmap model_converter', *DENSE_TAIL])
+    pipeline, full = pipeline_record(steps)
+    assert full is None and [p['tool'] for p in pipeline] == [s.tool for s in steps]
+
+
+def test_pipeline_record_drops_conversions_first_and_says_so():
+    """16 cameras and 8 SfM models: 34 steps, 24 without the model_converter runs."""
+    tools = ['colmap feature_extractor'] * 16 + ['colmap exhaustive_matcher', 'colmap mapper'] + ['colmap model_converter'] * 8 + \
+        ['colmap model_transformer'] + ['colmap model_converter'] * 2 + DENSE_TAIL
+    pipeline, full = pipeline_record(_steps(tools))
+    names = [p['tool'] for p in pipeline]
+    assert len(pipeline) <= PIPELINE_LIMIT and 'colmap model_converter' not in names
+    assert len(tools) == 34 and names[:16] == ['colmap feature_extractor'] * 16
+    assert names[-len(DENSE_TAIL) - 1:] == [*DENSE_TAIL, 'cfcal dense (pipeline truncated)']
+    assert full['omitted'] == 10 and len(full['entries']) == 34
+    assert pipeline[-1]['args'][0] == '10 of 34 steps omitted to fit the schema’s 32'
+
+
+def test_pipeline_record_keeps_the_dense_steps_when_even_that_overflows():
+    tools = ['colmap feature_extractor'] * 40 + ['colmap exhaustive_matcher', 'colmap mapper', 'colmap model_transformer', *DENSE_TAIL]
+    pipeline, full = pipeline_record(_steps(tools))
+    names = [p['tool'] for p in pipeline]
+    assert len(pipeline) == PIPELINE_LIMIT and names[-len(DENSE_TAIL):] == DENSE_TAIL
+    assert names[-len(DENSE_TAIL) - 1] == 'cfcal dense (pipeline truncated)' and names[0] == 'colmap feature_extractor'
+    assert full['omitted'] == len(tools) - (PIPELINE_LIMIT - 1)
+
+
+def _fake_heavy(tmp_path: Path, wait: float, monkeypatch) -> None:
+    """An ao-heavy that holds the step back `wait` s (the queue), then execs it, as the real one does."""
+    bin_dir = tmp_path / 'heavy-bin'
+    bin_dir.mkdir()
+    script = bin_dir / 'ao-heavy'
+    script.write_text(f'#!/bin/sh\nsleep {wait}\nexec "$@"\n')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv('PATH', f'{bin_dir}{os.pathsep}{os.environ["PATH"]}')
+    monkeypatch.delenv('AO_HEAVY_ACTIVE', raising=False)
+
+
+def _sleeping_colmap(prefix: Path, seconds: float) -> None:
+    script = prefix / 'bin' / 'colmap'
+    script.write_text(f'#!/bin/sh\nsleep {seconds}\n')
+
+
+def test_timeout_does_not_count_the_wait_for_the_heavy_slot(tmp_path, monkeypatch):
+    prefix = _fake_prefix(tmp_path)
+    _sleeping_colmap(prefix, 0.2)
+    _fake_heavy(tmp_path, 2.5, monkeypatch)
+    work = tmp_path / 'work'
+    work.mkdir()
+    runner = LocalRunner(prefix=prefix, heavy=True, timeout=1.5)
+    step = runner.run('colmap', ['mapper'], work)
+    assert step.queue_seconds >= 2.0 and step.seconds < 1.5
+    assert not list((work / 'logs').glob('.*-started'))
+
+
+def test_timeout_stops_an_engine_that_runs_too_long(tmp_path, monkeypatch):
+    prefix = _fake_prefix(tmp_path)
+    _sleeping_colmap(prefix, 30)
+    _fake_heavy(tmp_path, 0.5, monkeypatch)
+    work = tmp_path / 'work'
+    work.mkdir()
+    start = time.monotonic()
+    with pytest.raises(EngineError, match='ran over 1.0 s .not counting the wait'):
+        LocalRunner(prefix=prefix, heavy=True, timeout=1.0).run('colmap', ['mapper'], work)
+    assert time.monotonic() - start < 10
+
+
+def test_dense_fails_loudly_when_colmap_reads_no_photos(tmp_path):
+    """An extractor that reads nothing (here a fake that writes no database) stops the run with the missing photos named."""
+    doc = read_session(FIXTURE / 'session.json')
+    with pytest.raises(DenseError, match='COLMAP read 0 of the 6 photos'):
+        reconstruct(doc, FIXTURE / 'images', tmp_path / 'work', Options(), runner=LocalRunner(prefix=_fake_prefix(tmp_path), heavy=False))
 
 
 def test_cli_without_engines_exits_2_and_writes_nothing(tmp_path):

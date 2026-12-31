@@ -52,7 +52,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
                         help='the engines\' conda prefix (default $CFCAL_ENGINES_PREFIX or ~/.local/opt/calibration-engines/env)')
     runner.add_argument('--colmap-image', help='with --runner docker: the COLMAP image, repo@sha256:…')
     runner.add_argument('--openmvs-image', help='with --runner docker: the OpenMVS image, repo@sha256:…')
-    runner.add_argument('--timeout', type=float, help='seconds any one engine step may take (default: no limit)')
+    runner.add_argument('--timeout', type=float,
+                        help='seconds any one engine step may run (default: no limit); time spent waiting for the '
+                             'ao-heavy slot does not count')
 
 
 def run(args: argparse.Namespace, argv: list[str]) -> int:

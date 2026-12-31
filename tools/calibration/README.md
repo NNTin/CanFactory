@@ -647,7 +647,12 @@ it builds, since there is no container runtime here.
 **The NUC budget.** Every engine step runs on at most `cfcal.THREADS` (two) threads: `--FeatureExtraction.num_threads`,
 `--FeatureMatching.num_threads`, `--Mapper.num_threads` and `--num_threads` for COLMAP, `--max-threads` for OpenMVS, and
 `OMP_NUM_THREADS` for both. Start `cfcal dense` itself through `ao-heavy`; then the steps run inside its slot. Started
-without it, the local runner wraps each step in `ao-heavy` when that is on PATH. Run one at a time, in the foreground.
+without it, the local runner wraps each step in `ao-heavy` when that is on PATH. Run one at a time, in the foreground. `--timeout S` stops any one engine step that runs more than S seconds. Waiting for the
+heavy-job slot does not count: the step marks its own start once `ao-heavy` lets it run.
+
+**Rerunning.** `cfcal dense work/session.json --images work/images -o work --force` reruns on dense's own output. Its
+`work/images` is the link to the photos: the directory is resolved before `--force` clears the work directory, and the link is
+made again to the real photos.
 
 ## cfcal dense
 
@@ -709,7 +714,11 @@ The agents' guide is the skill `.claude/skills/photo-reconstruction/SKILL.md`. T
 - `reconstruction` (the schema is unchanged):
   - `componentId`: the solution component (`--component`, default the one with most posed images);
   - `pipeline`: every engine command in order, `{ tool: "colmap mapper", version: "<version> <channel> <build> sha256:<…>",
-    args }`, with paths relative to the work directory;
+    args }`, with paths relative to the work directory. The schema allows 32 entries, and nothing is cut silently. If a run
+    has more steps (many cameras, many SfM models), the `colmap model_converter` text conversions are left out first. If it
+    still doesn't fit, the first steps and the dense and mesh steps (from `image_undistorter` on) are kept. Either way, one
+    `cfcal dense (pipeline truncated)` entry says how many steps were left out, and `extensions["cfcal.dense"].pipeline`
+    holds the full list;
   - `alignment`:
     - A: `method: sim3-camera-centres`, `worldFromModel` (`scale`, `q`, `tMm`), `rmsMm` (the inlier camera centres) and
       `count` (the inliers);
@@ -728,7 +737,8 @@ The agents' guide is the skill `.claude/skills/photo-reconstruction/SKILL.md`. T
   - `validateModel`: the COLMAP text model to give `cfcal validate --model` (#192), relative to the work directory. For A
     it is the model **before** the Sim3 (`colmap/sparse-txt/N`), because validate applies `worldFromModel` itself. For B it
     is `colmap/aligned-txt` (identity);
-  - `mesh` (its source PLY and vertex count) and `runtime` (the total and each step's seconds and log).
+  - `mesh` (its source PLY and vertex count) and `runtime` (the total, each step's seconds and log, and `queueSeconds`:
+    the time spent waiting for the `ao-heavy` slot, which the step's own seconds leave out).
 
 **Next:** `cfcal mesh-clean work/session.json -o work/cleaned.json --stl work/object.stl --remove-support --remove-markers
 --cap-support`, then `cfcal validate work/cleaned.json -o work/validated.json --model work/<validateModel>`
@@ -741,7 +751,8 @@ and the markers around the object; `cfcal mesh-clean` crops and cleans it. Judge
 per-image residuals, the marker check), not by the solve's σ, which is a lower bound ([above](#the-error-budget)).
 
 Refusals (exit 2, nothing written): no `solution.cameraPoses`; fewer than 2 posed images in the directory; a missing photo;
-two photos with one name; the engines not installed; SfM registering nothing, or fewer than 3 images shared with the
+two photos with one name; a photo directory inside the work directory, which `--force` would clear; COLMAP reading fewer
+photos than were selected (the missing ones are named); the engines not installed; SfM registering nothing, or fewer than 3 images shared with the
 solution (try `--fixed-poses`); an alignment without 3 agreeing cameras; an engine failing (its log's tail is printed).
 
 ### Downscaling

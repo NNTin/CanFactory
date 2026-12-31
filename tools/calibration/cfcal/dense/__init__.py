@@ -35,6 +35,10 @@ MESH_FILE = 'mesh.stl'
 SESSION_FILE = 'session.json'
 #: The largest |coordinate| the schema allows (mm).
 LENGTH_LIMIT_MM = 10_000
+#: reconstruction.pipeline holds at most this many steps (the schema's bound).
+PIPELINE_LIMIT = 32
+#: Steps that only convert a model to text for cfcal to read; left out of the pipeline record when it would overflow.
+BOOKKEEPING = ('colmap model_converter',)
 
 
 class DenseError(ValueError):
@@ -242,6 +246,29 @@ def densify_and_mesh(runner: Runner, workdir: Path, options: Options) -> Path:
     return mesh
 
 
+def pipeline_record(steps: list) -> tuple[list[dict], dict | None]:
+    """`reconstruction.pipeline` within the schema's PIPELINE_LIMIT, never cut silently. When the steps overflow it (many
+    cameras, many SfM models), the bookkeeping conversions go first; if that is not enough, the dense and mesh steps (from
+    the undistorter on) and the first steps are kept and one marker entry says how many were left out. The full list is
+    then returned too, for extensions["cfcal.dense"].pipeline."""
+    entries = [step.pipeline_entry() for step in steps]
+    if len(entries) <= PIPELINE_LIMIT:
+        return entries, None
+    kept = [e for e in entries if e['tool'] not in BOOKKEEPING]
+    room = PIPELINE_LIMIT - 1  # one entry is the marker
+    at = len(kept)  # where the marker goes: between the kept first steps and the dense tail
+    if len(kept) > room:
+        tail_from = next((i for i, e in enumerate(kept) if e['tool'] == 'colmap image_undistorter'), len(kept))
+        tail = kept[tail_from:][-room:]
+        at = room - len(tail)
+        kept = kept[:at] + tail
+    omitted = len(entries) - len(kept)
+    marker = {'tool': 'cfcal dense (pipeline truncated)', 'version': __version__,
+              'args': [f'{omitted} of {len(entries)} steps omitted to fit the schema’s {PIPELINE_LIMIT}',
+                       'the full list is extensions["cfcal.dense"].pipeline']}
+    return kept[:at] + [marker] + kept[at:], {'steps': len(entries), 'omitted': omitted, 'entries': entries}
+
+
 def write_stl(ply: Path, target: Path) -> tuple[dict, int]:
     import trimesh
     mesh = trimesh.load(ply, force='mesh', process=False)
@@ -293,6 +320,12 @@ def reconstruct(doc: dict, images_dir: Path, workdir: Path, options: Options, ru
     runner.prepare(workdir, images_dir)
     started = time.monotonic()
     extract_and_match(runner, workdir, selected, cameras, options)
+    database = workdir / 'colmap' / 'database.db'
+    extracted = set(read_database(database).images) if database.is_file() else set()
+    missing = sorted({i['name'] for i in selected} - extracted)
+    if missing:
+        raise DenseError(f'COLMAP read {len(extracted)} of the {len(selected)} photos from {images_dir}; missing: '
+                         f'{", ".join(missing[:5])}{" …" if len(missing) > 5 else ""} (see logs/).')
     sparse_info: dict = {}
     if options.fixed_poses:
         alignment_report = fixed_poses_option_b(runner, workdir, poses, names, cameras,
@@ -332,9 +365,10 @@ def reconstruct(doc: dict, images_dir: Path, workdir: Path, options: Options, ru
                  'worldFromModel': {'q': [_clean(float(v), 12) for v in q / np.linalg.norm(q)],
                                     'tMm': [_clean(float(v), 6) for v in sim3.t], 'scale': float(sim3.scale)}}
 
+    pipeline, full_pipeline = pipeline_record(runner.steps)
     doc['reconstruction'] = {
         'componentId': component,
-        'pipeline': [step.pipeline_entry() for step in runner.steps][:32],
+        'pipeline': pipeline,
         'alignment': alignment,
         'mesh': mesh,
     }
@@ -355,7 +389,10 @@ def reconstruct(doc: dict, images_dir: Path, workdir: Path, options: Options, ru
         'markerCheck': check,
         'validateModel': validate_model,
         'mesh': {'source': str(mesh_ply.relative_to(workdir)), 'vertices': int(vertices), 'triangles': mesh['triangles']},
-        'runtime': {'totalSeconds': seconds, 'steps': [{'tool': s.tool, 'seconds': s.seconds, 'log': s.log} for s in runner.steps]},
+        'runtime': {'totalSeconds': seconds, 'queueSeconds': round(sum(s.queue_seconds for s in runner.steps), 3),
+                    'steps': [{'tool': s.tool, 'seconds': s.seconds, 'queueSeconds': s.queue_seconds, 'log': s.log}
+                              for s in runner.steps]},
+        **({'pipeline': full_pipeline} if full_pipeline else {}),
         'note': 'Images were registered by file name. Validation (#192) judges these numbers; cfcal dense only reports them.',
     }
     return {'component': component, 'mode': doc['extensions']['cfcal.dense']['mode'], 'registered': len(registered),

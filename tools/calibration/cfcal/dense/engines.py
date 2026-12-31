@@ -77,6 +77,7 @@ class Step:
     engine: Engine
     seconds: float
     log: str
+    queue_seconds: float = 0.0
 
     def pipeline_entry(self) -> dict:
         return {'tool': self.tool[:128], 'version': self.engine.label(), 'args': [a[:256] for a in self.args][:64]}
@@ -86,6 +87,7 @@ class Step:
 class Runner:
     """Runs one engine program in the work directory. Paths in `args` are relative to it, or `IMAGES` for the photos."""
     threads: int = THREADS
+    #: Seconds one engine step may run, counted from when it starts: time waiting for the ao-heavy slot is not counted.
     timeout: float | None = None
     steps: list[Step] = field(default_factory=list)
 
@@ -96,8 +98,12 @@ class Runner:
     def engine(self, package: str) -> Engine:
         raise NotImplementedError
 
-    def command(self, program: str, args: list[str], workdir: Path) -> list[str]:
+    def command(self, program: str, args: list[str], workdir: Path, started: Path | None = None) -> list[str]:
+        """The command line. A runner that queues the step (ao-heavy) makes it create `started` when the queue lets it run."""
         raise NotImplementedError
+
+    def queues(self) -> bool:
+        return False
 
     def prepare(self, workdir: Path, images: Path) -> None:
         """Make the photos reachable from the work directory as `images/` (the session's image files point there)."""
@@ -126,25 +132,44 @@ class Runner:
         logs.mkdir(exist_ok=True)
         name = label or (program if program != 'colmap' else f'colmap-{args[0]}')
         log = logs / f'{len(self.steps):02d}-{name}.log'
-        command = self.command(program, args, workdir)
-        start = time.monotonic()
+        started = logs / f'.{len(self.steps):02d}-started'
+        started.unlink(missing_ok=True)
+        queued = self.queues()
+        command = self.command(program, args, workdir, started if queued else None)
+        submitted, submitted_wall = time.monotonic(), time.time()
+        began = None if queued else submitted
         with open(log, 'w', encoding='utf-8') as out:
             out.write('$ ' + ' '.join(command) + '\n')
             out.flush()
             try:
-                done = subprocess.run(command, cwd=workdir, stdout=out, stderr=subprocess.STDOUT, env=self.environment(),
-                                      timeout=self.timeout, check=False)
-            except subprocess.TimeoutExpired:
-                raise EngineError(f'{name} ran over {self.timeout} s; see {log}.') from None
+                process = subprocess.Popen(command, cwd=workdir, stdout=out, stderr=subprocess.STDOUT, env=self.environment())
             except FileNotFoundError as error:
                 raise EngineError(f'{name}: {error}') from None
-        seconds = time.monotonic() - start
+            while True:
+                try:
+                    returncode = process.wait(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if began is None and started.exists():
+                    began = time.monotonic()
+                if self.timeout is not None and began is not None and time.monotonic() - began > self.timeout:
+                    process.kill()
+                    process.wait()
+                    raise EngineError(f'{name} ran over {self.timeout} s (not counting the wait for the heavy-job slot); '
+                                      f'see {log}.')
+        finished = time.monotonic()
+        if began is None:  # it finished within one poll of starting: the marker's own time says when
+            began = submitted + max(0.0, started.stat().st_mtime - submitted_wall) if started.exists() else submitted
+        started.unlink(missing_ok=True)
+        seconds, done_returncode = finished - began, returncode
         tool = f'colmap {args[0]}' if program == 'colmap' else program
-        step = Step(tool, args[1:] if program == 'colmap' else list(args), engine, round(seconds, 3), str(log.relative_to(workdir)))
+        step = Step(tool, args[1:] if program == 'colmap' else list(args), engine, round(seconds, 3), str(log.relative_to(workdir)),
+                    round(began - submitted, 3))
         self.steps.append(step)
-        if done.returncode != 0:
+        if done_returncode != 0:
             tail = log.read_text(encoding='utf-8', errors='replace').splitlines()[-15:]
-            raise EngineError(f'{tool} failed (exit {done.returncode}); see {log}:\n' + '\n'.join(tail))
+            raise EngineError(f'{tool} failed (exit {done_returncode}); see {log}:\n' + '\n'.join(tail))
         return step
 
     def describe(self) -> dict:
@@ -178,9 +203,17 @@ class LocalRunner(Runner):
             return self.heavy
         return os.environ.get('AO_HEAVY_ACTIVE') != '1' and shutil.which('ao-heavy') is not None
 
-    def command(self, program: str, args: list[str], workdir: Path) -> list[str]:
+    def queues(self) -> bool:
+        return self.use_heavy()
+
+    def command(self, program: str, args: list[str], workdir: Path, started: Path | None = None) -> list[str]:
         command = [str(self.binary(program)), *args]
-        return ['ao-heavy', *command] if self.use_heavy() else command
+        if not self.use_heavy():
+            return command
+        if started is None:
+            return ['ao-heavy', *command]
+        # ao-heavy waits for the slot, then execs this shell, which marks the start and execs the engine (same process).
+        return ['ao-heavy', 'sh', '-c', ': > "$0"; exec "$@"', str(started), *command]
 
     def describe(self) -> dict:
         return {**super().describe(), 'prefix': str(self.prefix), 'heavyQueue': self.use_heavy()}
@@ -225,7 +258,7 @@ class DockerRunner(Runner):
         super().prepare(workdir, images)
         self._photos = images.resolve()
 
-    def command(self, program: str, args: list[str], workdir: Path) -> list[str]:
+    def command(self, program: str, args: list[str], workdir: Path, started: Path | None = None) -> list[str]:
         if self._photos is None:
             raise EngineError('DockerRunner.prepare was not called.')
         command = [self.docker, 'run', '--rm', '--cpus', str(self.threads), '--user', f'{os.getuid()}:{os.getgid()}',
