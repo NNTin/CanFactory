@@ -16,7 +16,7 @@ Full reference: `tools/calibration/README.md`, sections "cfcal mesh-clean" and "
 
 ```sh
 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal mesh-clean session.json -o session.json \
-  --stl object.stl --remove-support --remove-markers --cap-support
+  --stl object.stl --remove-support --remove-skirt --remove-markers --cap-support
 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal validate session.json -o session.json \
   --model dense/sparse --expect x=34±0.3 --expect z=21
 ```
@@ -24,6 +24,10 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 - `mesh-clean` logs every operation in `provenance` and `extensions["cfcal.mesh-clean"]`. It judges nothing; holes over
   `--max-hole-mm` (20 mm of perimeter) stay open and are listed. `--remove-support` and `--cap-support` need the support
   plane: z = 0 only if the solve declared the anchor flat on the support (`--ground-anchor`), else `--support-z`.
+  `--remove-skirt` (with `--remove-support`) cuts off the skirt where the dense surface blends into the table: at the
+  height where the cross-section stops shrinking, the cut carried straight down to the support plane. Read its line
+  (`cut the mesh H mm above the support plane …, the skirt reaching W mm out`); "no base edge found … nothing cut" means
+  the object tapers all the way up (report it: the base skirt, if any, is still there).
   The support plane goes first, so marker cards flat on the table go with it: `removed 0 faces on 0 marker card(s);
   N of the N markers lie on the support plane` is then expected (`onSupport` lists them).
 - `validate -o` needs `npm ci` done in the repository (the mesh gate is CanFactory's own, run through Node). Exit codes:
@@ -61,7 +65,10 @@ when the user asks, and tell them.
   whose `bbox-*` check passed may be marked `measured` (#193; `measured.ts` enforces it). **A PASS is not dimensional accuracy
   by itself**: the required checks cover the scale, the alignment and the mesh's integrity, not its size. Without `--expect`
   (or with it failing) the report and the CLI say **DIMENSIONS UNVERIFIED** (`extensions["cfcal.validate"].dimensions`), and
-  `cfcal bundle` repeats it: say so to the user, and mark nothing measured.
+  `cfcal bundle` repeats it: say so to the user, and mark nothing measured. `bbox-*` measures each side from planes fitted
+  to its outermost faces (a trimmed percentile where a side has none); the message and `extensions["cfcal.validate"].bbox`
+  also give the raw extremes of the vertices (`rawSizeMm`), which read about 1 px of noise large: quote the checked size,
+  never the raw one.
 - **FAIL**: a check failed. Report which, with its value and tolerance, and do not use the mesh as measured.
 - **INCOMPLETE**: nothing failed but a required check is `not_checked` (no dense step yet, no `--model`, no Node). It is
   **not** validated. Say what is missing.
