@@ -213,7 +213,8 @@ class LocalRunner(Runner):
         if started is None:
             return ['ao-heavy', *command]
         # ao-heavy waits for the slot, then execs this shell, which marks the start and execs the engine (same process).
-        return ['ao-heavy', 'sh', '-c', ': > "$0"; exec "$@"', str(started), *command]
+        # Absolute: the command runs with the work directory as its cwd.
+        return ['ao-heavy', 'sh', '-c', ': > "$0"; exec "$@"', str(started.resolve()), *command]
 
     def describe(self) -> dict:
         return {**super().describe(), 'prefix': str(self.prefix), 'heavyQueue': self.use_heavy()}

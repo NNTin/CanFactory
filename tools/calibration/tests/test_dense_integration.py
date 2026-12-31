@@ -46,7 +46,8 @@ EDGE_TOLERANCE = 0.005
 
 
 def _cfcal(*args, cwd=ROOT) -> subprocess.CompletedProcess:
-    run = subprocess.run([sys.executable, '-m', 'cfcal', *map(str, args)], capture_output=True, text=True, cwd=cwd)
+    env = {**os.environ, 'PYTHONPATH': os.pathsep.join(filter(None, [str(ROOT), os.environ.get('PYTHONPATH')]))}
+    run = subprocess.run([sys.executable, '-m', 'cfcal', *map(str, args)], capture_output=True, text=True, cwd=cwd, env=env)
     assert run.returncode == 0, run.stdout + run.stderr
     return run
 
@@ -76,7 +77,9 @@ def scene(tmp_path_factory):
 def _dense(base: Path, name: str, *extra) -> tuple[Path, dict, float]:
     work = base / name
     start = time.monotonic()
-    run = _cfcal('dense', base / 'solved.json', '--images', base / 'scene' / 'images', '-o', work, *extra)
+    # Relative paths from the scene's directory, as a user types them (review of #206: the engines run with the work
+    # directory as their cwd, so nothing derived from it may stay relative).
+    run = _cfcal('dense', 'solved.json', '--images', 'scene/images', '-o', name, *extra, cwd=base)
     print(run.stdout)
     return work, read_session(work / 'session.json'), time.monotonic() - start
 

@@ -293,6 +293,9 @@ def reconstruct(doc: dict, images_dir: Path, workdir: Path, options: Options, ru
     # Resolved before the work directory is cleared: a rerun on dense's own output passes `work/images`, the link to the
     # photos, which `--force` removes; the real directory is what the new link must point at.
     images_dir = Path(images_dir).resolve()
+    # Every path derived from the work directory is absolute: the engines run with it as their cwd, so a relative path
+    # such as the ao-heavy start marker would otherwise be resolved against itself.
+    workdir = Path(workdir).resolve()
     if not images_dir.is_dir():
         raise FileNotFoundError(f'{images_dir} is not a directory.')
     if images_dir.is_relative_to(Path(workdir).resolve()):

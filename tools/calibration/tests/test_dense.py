@@ -367,6 +367,40 @@ def test_timeout_stops_an_engine_that_runs_too_long(tmp_path, monkeypatch):
     assert time.monotonic() - start < 10
 
 
+def test_wrapped_steps_work_from_a_relative_work_directory(tmp_path, monkeypatch):
+    """Review of #206 (P1): with a relative work directory the start marker must still be absolute, since the step runs with
+    the work directory as its cwd. /bin/sh (dash on the NUC and in CI) exits on the failed redirection otherwise."""
+    prefix = _fake_prefix(tmp_path)
+    _sleeping_colmap(prefix, 0.2)
+    _fake_heavy(tmp_path, 1.0, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    work = Path('work')
+    work.mkdir()
+    runner = LocalRunner(prefix=prefix, heavy=True, timeout=5)
+    step = runner.run('colmap', ['mapper'], work)
+    assert step.queue_seconds >= 0.8 and step.seconds < 1.0
+    _sleeping_colmap(prefix, 30)
+    with pytest.raises(EngineError, match='ran over 1.0 s'):
+        LocalRunner(prefix=prefix, heavy=True, timeout=1.0).run('colmap', ['mapper'], work)
+
+
+def test_dense_runs_wrapped_with_relative_paths(tmp_path, monkeypatch):
+    """`cfcal dense session.json --images photos -o work` from the photos' parent, each step queued through ao-heavy: the
+    wrapped first step runs (the fake extractor reads nothing, so the run stops at the photo check, not at the shell)."""
+    prefix = _fake_prefix(tmp_path)
+    _fake_heavy(tmp_path, 0.1, monkeypatch)
+    (tmp_path / 'photos').mkdir()
+    for image in (FIXTURE / 'images').glob('*.png'):
+        (tmp_path / 'photos' / image.name).write_bytes(image.read_bytes())
+    monkeypatch.chdir(tmp_path)
+    doc = read_session(FIXTURE / 'session.json')
+    with pytest.raises(DenseError, match='COLMAP read 0 of the 6 photos'):
+        reconstruct(doc, Path('photos'), Path('work'), Options(), runner=LocalRunner(prefix=prefix, heavy=True))
+    assert Path('work/images').resolve() == (tmp_path / 'photos').resolve()
+    log = next(Path('work/logs').glob('00-*.log')).read_text()
+    assert f'{tmp_path.resolve()}/work/logs/.00-started' in log
+
+
 def test_dense_fails_loudly_when_colmap_reads_no_photos(tmp_path):
     """An extractor that reads nothing (here a fake that writes no database) stops the run with the missing photos named."""
     doc = read_session(FIXTURE / 'session.json')
