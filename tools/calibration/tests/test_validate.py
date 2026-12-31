@@ -277,3 +277,112 @@ def test_completeness_sees_through_nothing():
     assert alone['seen2'] == pytest.approx(1 / 6, abs=0.03)  # its front face
     both = completeness(trimesh.util.concatenate([near, far]), views, None, None)
     assert both['seen2'] == pytest.approx(1600 / 12000, abs=0.02)  # the near box's front face only
+
+
+# --- review of #205: no silent loosening, report directory, the holdout's solve options ---------------------------
+
+
+@pytest.mark.parametrize('scale_error, override, axis_status, looser', [
+    (0.01, 1.0, 'pass', True),   # +0.6 mm on 60 mm passes only because ±1 mm is looser than the rule's ±0.3 mm
+    (0.0, 0.1, 'pass', False),   # tighter: recorded as an override, not flagged looser
+])
+def test_a_bbox_tolerance_override_is_judged_against_the_rule(tmp_path, scale_error, override, axis_status, looser):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path), scale_error=scale_error)
+    code, checks, doc = run(session, tmp_path / 'out.json', '--model', str(model), '--no-mesh-gate', '--bbox-frame', 'upright',
+                            '--expect', 'x=60', '--tolerance', f'bbox={override:g}')
+    x = checks['bbox-x']
+    assert x['status'] == axis_status and x['tolerance'] == override
+    assert ('LOOSER THAN THE DEFAULT' in x['message']) is looser
+    assert ('LOOSER THAN THE DEFAULT' in checks['bbox']['message']) is looser
+    assert f'by --tolerance bbox' in x['message'] and 'by the default rule' not in x['message']
+    if not looser:
+        assert 'TOLERANCE OVERRIDDEN to 0.1 mm (the default is 0.3 mm)' in x['message']
+    expect = doc['extensions']['cfcal.validate']['bbox']['expect'][0]
+    assert expect['looser'] is looser and expect['defaultToleranceMm'] == 0.3 and expect['toleranceMm'] == override
+    report = (tmp_path / 'out.validation.md').read_text()
+    assert ('Looser than the default tolerance:** `bbox`, `bbox-x`' in report) is looser
+    assert '`bbox` = ' in report  # listed among the overrides either way
+
+
+def test_a_tighter_bbox_override_fails_what_the_rule_passes(tmp_path):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    args = ('--model', str(model), '--no-mesh-gate', '--bbox-frame', 'upright', '--expect', 'x=60.2')
+    _, checks, _ = run(session, tmp_path / 'a.json', *args)
+    assert checks['bbox-x']['status'] == 'pass'  # −0.2 mm against the rule's ±0.3 mm
+    _, checks, _ = run(session, tmp_path / 'b.json', *args, '--tolerance', 'bbox=0.1')
+    assert checks['bbox-x']['status'] == 'fail' and 'LOOSER' not in checks['bbox-x']['message']
+
+
+def test_an_expect_tolerance_wins_over_tolerance_bbox_and_is_flagged_against_the_rule(tmp_path):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path), scale_error=0.01)
+    _, checks, _ = run(session, tmp_path / 'out.json', '--model', str(model), '--no-mesh-gate', '--bbox-frame', 'upright',
+                       '--expect', 'x=60±0.8', '--tolerance', 'bbox=0.1')
+    assert checks['bbox-x']['tolerance'] == 0.8 and 'as given in --expect' in checks['bbox-x']['message']
+    assert 'IS LOOSER THAN THE DEFAULT 0.3 mm' in checks['bbox-x']['message']
+
+
+@pytest.mark.parametrize('check, value, looser', [
+    ('marker-edge-length', 2, True), ('marker-edge-length', 0.1, False),
+    ('marker-edge-length-max', 5, True), ('marker-edge-length-max', 0.01, False),
+    ('holdout-marker-distance', 50, True), ('holdout-marker-distance', 0.01, False),
+    ('reprojection', 3, True), ('reprojection', 0.5, False),
+    ('alignment', 100, True), ('alignment', 0.01, False),
+    ('completeness', 0.5, True), ('completeness', 0.95, False),
+])
+def test_every_override_path_says_when_it_is_looser(tmp_path, check, value, looser):
+    session, model = fake_dense(fixture('ring-seed-1', tmp_path))
+    _, checks, doc = run(session, tmp_path / 'out.json', '--model', str(model), '--no-mesh-gate', '--holdout', '1',
+                         '--tolerance', f'{check}={value:g}')
+    message = checks[check]['message']
+    assert 'TOLERANCE OVERRIDDEN' in message
+    assert ('LOOSER THAN THE DEFAULT' in message) is looser
+    assert checks[check]['tolerance'] == value
+    assert doc['extensions']['cfcal.validate']['tolerances']['overrides'] == {check: value}
+    if check in ('marker-edge-length-max', 'holdout-marker-distance'):
+        assert f'--tolerance {check}={value:g} replaces the rule' in message
+    assert ('`' + check + '`' in (tmp_path / 'out.validation.md').read_text().split('| Check |')[0]) is True
+
+
+def test_the_report_directory_is_created_before_anything_is_written(tmp_path):
+    session = fixture('ring-seed-1', tmp_path)
+    report = tmp_path / 'reports' / 'deep' / 'r.md'
+    assert main(['validate', str(session), '-o', str(tmp_path / 'out.json'), '--holdout', '0', '--no-mesh-gate',
+                 '--report', str(report)]) == 3
+    assert report.read_text().startswith('# Validation')
+    (tmp_path / 'a-file').write_text('')
+    assert main(['validate', str(session), '-o', str(tmp_path / 'out2.json'), '--holdout', '0', '--no-mesh-gate',
+                 '--report', str(tmp_path / 'a-file' / 'r.md')]) == 2
+    assert not (tmp_path / 'out2.json').exists()  # no session without its report
+
+
+@pytest.mark.parametrize('flags, refine, ground', [
+    (['--refine-intrinsics', '--ground-anchor'], True, True),
+    ([], False, False),
+])
+def test_the_holdout_resolves_with_the_original_solve_options(tmp_path, monkeypatch, flags, refine, ground):
+    import cfcal.validation as validation
+
+    session = fixture('ring-seed-1', tmp_path)
+    assert main(['solve', str(session), '-o', str(session), *flags]) == 0
+    seen = []
+    real = validation.solve
+
+    def spy(doc, options):
+        seen.append(options)
+        return real(doc, options)
+
+    monkeypatch.setattr(validation, 'solve', spy)
+    _, checks, doc = run(session, tmp_path / 'out.json', '--no-mesh-gate')
+    assert len(seen) == 2
+    assert all(o.refine_intrinsics is refine and o.ground is ground for o in seen)
+    used = doc['extensions']['cfcal.validate']['holdout']['solveOptions']
+    assert used['refineIntrinsics'] is refine and used['groundAnchor'] is ground and 'provenance' in used['source']
+    assert f'intrinsics refined {"yes" if refine else "no"}' in checks['holdout-marker-distance']['message']
+
+
+def test_a_solution_from_another_solver_is_noted():
+    from cfcal.validation import original_solve_options
+    doc = json.loads((REPO_ROOT / 'tools/calibration/fixtures/ring-seed-1/session.json').read_text())
+    used = original_solve_options(doc)  # cfcal synth's ground truth
+    assert used['groundAnchor'] is True and used['refineIntrinsics'] is False
+    assert "not cfcal solve" in used['note']

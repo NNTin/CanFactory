@@ -60,6 +60,12 @@ class Tolerances:
             return value, value > default
         return default, False
 
+    def rule_text(self, check: str) -> str:
+        """How a length check's tolerance was set: the rule, or the override that replaced it."""
+        if check in self.overrides:
+            return f'--tolerance {check}={self.overrides[check]:g} replaces the rule of 0.3 mm under 50 mm, else 0.5 %'
+        return '0.3 mm under 50 mm, else 0.5 %'
+
     def note(self, check: str, looser: bool) -> str:
         if check not in self.overrides:
             return ''

@@ -96,13 +96,23 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
     except ValidateError as error:
         print(f'cfcal validate: {error}', file=sys.stderr)
         return 2
+    # Both outputs' directories must exist before either is written: never a session without its report.
+    report = args.report or _report_path(args.out)
+    for target, flag in ((args.out, '-o'), (report, '--report')):
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            print(f'cfcal validate: {flag} {target}: cannot create its directory ({error.strerror}).', file=sys.stderr)
+            return 2
+        if target.is_dir():
+            print(f'cfcal validate: {flag} {target} is a directory; give a file.', file=sys.stderr)
+            return 2
     doc['validation'] = {'checks': result.checks}
     doc.setdefault('extensions', {})[EXTENSION] = result.details
     counts = {s: sum(c['status'] == s for c in result.checks) for s in ('pass', 'fail', 'not_checked')}
     append_provenance(doc, provenance_entry('validate', argv, notes=f'verdict {result.verdict}: {counts["pass"]} pass, '
                                                                     f'{counts["fail"]} fail, {counts["not_checked"]} not checked'))
     write_session(args.out, doc)
-    report = args.report or _report_path(args.out)
     report.write_text(markdown(doc, result.checks, result.details), encoding='utf-8')
     width = max(len(c['id']) for c in result.checks)
     for c in result.checks:

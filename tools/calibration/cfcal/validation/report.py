@@ -28,6 +28,10 @@ def markdown(doc: dict, checks: list[dict], details: dict) -> str:
     if overrides:
         lines += ['> **Tolerances overridden:** ' + ', '.join(f'`{k}` = {v:g}' for k, v in sorted(overrides.items()))
                   + '. Each check says whether that is looser than the default.', '']
+    looser = [c['id'] for c in checks if 'LOOSER THAN THE DEFAULT' in c.get('message', '')]
+    if looser:
+        lines += ['> **Looser than the default tolerance:** ' + ', '.join(f'`{c}`' for c in looser)
+                  + '. A pass there is weaker than the owner’s target (±0.3 mm under 50 mm, ±0.5 % overall).', '']
     lines += ['| Check | Status | Value | Tolerance | Unit | Required |', '| --- | --- | ---: | ---: | --- | --- |']
     for c in checks:
         lines.append(f'| `{c["id"]}` | {ICON[c["status"]]} | {c.get("value", "")} | {c.get("tolerance", "")} | {c.get("unit", "")} '

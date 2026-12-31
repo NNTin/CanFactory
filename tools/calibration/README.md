@@ -660,7 +660,7 @@ The checks that measure in the mesh's frame need its cameras:
 | --- | --- | --- | --- |
 | `marker-edge-length` | yes | Every marker seen in ≥ 2 views (rays ≥ 2° apart): its four corners triangulated with the frame's cameras held fixed (least-squares ray intersection, then the pixel residual); the mean relative error of all edges against the known sizes (`measuredSizeMm`, else `sizeMm`): the scale error. | ±0.5 % |
 | `marker-edge-length-max` | yes | The single edge worst against its own tolerance. | the length rule |
-| `holdout-marker-distance` | yes | The `--holdout` (5) non-anchor markers seen most, each in turn: its observations dropped, `cfcal solve` re-run (same anchor and ground), its pose fitted to its corners with the re-solved cameras fixed (a rigid square of the known edge), and its corners compared with the solution's. | the length rule on its distance from the anchor |
+| `holdout-marker-distance` | yes | The `--holdout` (5) non-anchor markers seen most, each in turn: its observations dropped, `cfcal solve` re-run with the original solve's options (the same anchor and ground, and `--refine-intrinsics` if the last `cfcal solve` in the provenance asked for it or `solution.solver.refinedIntrinsics` says it was kept; the loss is always Huber; recorded in `extensions["cfcal.validate"].holdout.solveOptions`), its pose fitted to its corners with the re-solved cameras fixed (a rigid square of the known edge), and its corners compared with the solution's. | the length rule on its distance from the anchor |
 | `reprojection` | yes | The solution's corner reprojection, recomputed from its poses and cameras over the used observations: RMS (p95 and max in the message). | 1 px |
 | `reprojection-dense` | no | The dense model's own reprojection. `not_checked` until #190 records one. | |
 | `alignment` | yes | The Sim3's RMS against #189's camera centres: recomputed from `--model`, else as recorded; at least 3 points. `not_checked` without an alignment. | 0.5 % of the cameras' spread (RMS distance from their centroid) |
@@ -675,7 +675,12 @@ fails; `pass` only if every required check passed; else `incomplete`, which is n
 **Tolerances are never loosened silently.** `--tolerance ID=VALUE` (for `marker-edge-length` %, `marker-edge-length-max` mm,
 `holdout-marker-distance` mm, `reprojection` px, `alignment` mm, `completeness` ratio, `bbox` mm) and a tolerance given in
 `--expect` are recorded in `extensions["cfcal.validate"].tolerances`, flagged `LOOSER THAN THE DEFAULT` in the check's message
-when they are, and listed at the top of the report.
+when they are, and listed at the top of the report. "Looser" is always judged against the default (the length rule or the
+fixed value), never against another override. For `bbox`, a tolerance in `--expect` wins over `--tolerance bbox`, and each
+`bbox-*` records its `defaultToleranceMm`.
+
+The directories of `-o` and `--report` are created before anything is written; if one cannot be, `validate` exits 2 and writes
+neither.
 
 The mesh validated must be the one the session records: when `reconstruction.mesh.sha256` is set and `--mesh` gives another
 file, `validate` refuses (exit 2).

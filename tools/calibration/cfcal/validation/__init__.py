@@ -28,7 +28,8 @@ from cfcal.transforms import Pose
 from cfcal.validation import gate, visibility
 from cfcal.validation.frames import Frame, FrameError, View, component_images, model_frame, solution_frame
 from cfcal.validation.geometry import bbox_upright, bbox_world, fit_marker_pose, triangulate
-from cfcal.validation.tolerances import ALIGNMENT_MIN_COUNT, ALIGNMENT_SPREAD_PERCENT, OVERRIDABLE, Tolerances
+from cfcal.validation.tolerances import (ALIGNMENT_MIN_COUNT, ALIGNMENT_SPREAD_PERCENT, OVERRIDABLE, Tolerances,
+                                         length_tolerance_mm)
 
 EXTENSION = 'cfcal.validate'
 REQUIRED = ('marker-edge-length', 'marker-edge-length-max', 'holdout-marker-distance', 'reprojection', 'alignment',
@@ -154,12 +155,37 @@ def marker_edges(doc: dict, frame: Frame, component: int, tol: Tolerances) -> tu
     ratio, key, e, err, limit, loose, known = worst
     worst_check = _check('marker-edge-length-max', 'pass' if ratio <= 1 else 'fail',
                          f'{tol.note("marker-edge-length-max", loose)}The worst single edge, relative to its tolerance: {key} '
-                         f'({known:g} mm) measures {e:g} mm, {err:+.3f} mm against ±{limit:.3g} mm (0.3 mm under 50 mm, else '
-                         f'0.5 %). {where}.', abs(err), limit, 'mm')
+                         f'({known:g} mm) measures {e:g} mm, {err:+.3f} mm against ±{limit:.3g} mm '
+                         f'({tol.rule_text("marker-edge-length-max")}). {where}.', abs(err), limit, 'mm')
     return [scale, worst_check], details
 
 
 # --- holdout-marker-distance ---------------------------------------------------------------------------------------
+
+
+def original_solve_options(doc: dict) -> dict:
+    """How the session's solution was solved, so that a held-out re-solve repeats it: the gauge's ground, and whether the
+    intrinsics were refined (asked for in the last `cfcal solve`'s provenance args, or kept per `solution.solver`). cfcal solve
+    has no other options: its loss is always Huber, with its scale derived from the data, as it is in the re-solve."""
+    sol = doc['solution']
+    solver = sol.get('solver') or {}
+    ground = sol['gauge'].get('ground') == 'anchor-on-support'
+    refine = bool(solver.get('refinedIntrinsics'))
+    source = 'solution.solver and solution.gauge'
+    for entry in reversed(doc.get('provenance') or []):
+        if entry.get('tool') == 'cfcal' and entry.get('step') == 'solve':
+            args = entry.get('args') or []
+            refine = refine or '--refine-intrinsics' in args
+            ground = ground or '--ground-anchor' in args
+            source = 'the last cfcal solve (its provenance args), solution.solver and solution.gauge'
+            break
+    out = {'groundAnchor': ground, 'refineIntrinsics': refine, 'source': source}
+    if solver.get('tool') != 'cfcal solve':
+        out['note'] = (f'The solution is from {solver.get("tool", "an unknown solver")!r}, not cfcal solve: the re-solves use '
+                       'cfcal solve with these options.')
+    if solver.get('loss') not in (None, 'huber'):
+        out['note'] = (out.get('note', '') + f' Its loss was {solver["loss"]!r}; cfcal solve always uses Huber.').strip()
+    return out
 
 
 def holdout(doc: dict, component: int, count: int, tol: Tolerances) -> tuple[dict, dict]:
@@ -176,14 +202,16 @@ def holdout(doc: dict, component: int, count: int, tol: Tolerances) -> tuple[dic
     candidates = sorted((k for k in poses if k != anchor and len(seen.get(k, ())) >= 2),
                         key=lambda k: (-len(seen[k]), int(k.split(':')[1])))[:max(0, count)]
     rows, skipped = [], []
-    ground = sol['gauge'].get('ground') == 'anchor-on-support'
+    used = original_solve_options(doc)
+    options = SolveOptions(anchor=int(anchor.split(':')[1]), ground=used['groundAnchor'],
+                           refine_intrinsics=used['refineIntrinsics'])
     for key in candidates:
         trial = copy.deepcopy(doc)
         for name in ('solution', 'reconstruction', 'validation'):
             trial.pop(name, None)
         trial['observations'] = [o for o in trial['observations'] if marker_key(o) != key]
         try:
-            solve(trial, SolveOptions(anchor=int(anchor.split(':')[1]), ground=ground))
+            solve(trial, options)
         except SolveError as error:
             skipped.append({'marker': key, 'reason': f'the re-solve failed: {error}'})
             continue
@@ -204,7 +232,7 @@ def holdout(doc: dict, component: int, count: int, tol: Tolerances) -> tuple[dic
         rows.append({'marker': key, 'views': len(views), 'errorMm': _num(error), 'distanceToAnchorMm': _num(distance),
                      'toleranceMm': _num(limit), 'looser': loose,
                      **({'solverSigmaMmLowerBound': _num(float(np.linalg.norm(sigma)))} if sigma else {})})
-    details = {'anchor': anchor, 'heldOut': rows, 'skipped': skipped}
+    details = {'anchor': anchor, 'solveOptions': used, 'heldOut': rows, 'skipped': skipped}
     if not rows:
         why = '; '.join(f"{s['marker']}: {s['reason']}" for s in skipped) or 'no marker besides the anchor is seen in two images'
         return _check('holdout-marker-distance', 'not_checked', f'No marker could be held out ({why}).'), details
@@ -214,10 +242,12 @@ def holdout(doc: dict, component: int, count: int, tol: Tolerances) -> tuple[dic
         sigma_note = (f' The solver’s reported σ for it is {worst["solverSigmaMmLowerBound"]:g} mm: a lower bound (#189), '
                       'quoted only for comparison, deciding nothing.')
     message = (f'{tol.note("holdout-marker-distance", worst["looser"])}{len(rows)} marker(s) held out in turn: each re-solved '
-               f'without its observations (anchor {anchor} kept), then its pose predicted from its own corners with those '
+               f'without its observations (anchor {anchor} kept, and the original solve’s options: ground anchor '
+               f'{"yes" if used["groundAnchor"] else "no"}, intrinsics refined {"yes" if used["refineIntrinsics"] else "no"}), '
+               f'then its pose predicted from its own corners with those '
                f'cameras fixed, and compared with the solution. Worst: {worst["marker"]}, its corners up to {worst["errorMm"]:g} '
                f'mm off, against ±{worst["toleranceMm"]:g} mm for its {worst["distanceToAnchorMm"]:g} mm from the anchor '
-               f'(0.3 mm under 50 mm, else 0.5 %).{sigma_note}')
+               f'({tol.rule_text("holdout-marker-distance")}).{sigma_note}')
     if skipped:
         message += ' Not held out: ' + '; '.join(f"{s['marker']} ({s['reason']})" for s in skipped) + '.'
     status = 'pass' if all(r['errorMm'] <= r['toleranceMm'] for r in rows) else 'fail'
@@ -351,13 +381,23 @@ def bbox(mesh: trimesh.Trimesh, options: Options, tol: Tolerances) -> tuple[list
             raise ValidateError(f'--expect gives {e.axis} twice.')
         seen.add(e.axis)
         measured = float(size[AXES.index(e.axis)])
-        default = tol.length('bbox', e.value)[0]
-        limit = e.tolerance if e.tolerance is not None else default
-        looser = limit > default
+        # Judged against the owner's rule, never against an override: an override is the tolerance, not the default.
+        rule = length_tolerance_mm(e.value)
+        if e.tolerance is not None:
+            limit, source = e.tolerance, f'±{e.tolerance:g} mm as given in --expect'
+        elif 'bbox' in tol.overrides:
+            limit, source = tol.overrides['bbox'], f'±{tol.overrides["bbox"]:g} mm by --tolerance bbox'
+        else:
+            limit, source = rule, f'±{rule:.3g} mm by the default rule'
+        looser = limit > rule
         error = measured - e.value
         status = 'pass' if abs(error) <= limit else 'fail'
-        source = f'±{limit:g} mm as given' if e.tolerance is not None else f'±{limit:.3g} mm by the default rule'
-        note = (f'TOLERANCE {limit:g} mm IS LOOSER THAN THE DEFAULT {default:.3g} mm. ' if looser else '')
+        if looser:
+            note = f'TOLERANCE {limit:g} mm IS LOOSER THAN THE DEFAULT {rule:.3g} mm. '
+        elif limit != rule:
+            note = f'TOLERANCE OVERRIDDEN to {limit:g} mm (the default is {rule:.3g} mm). '
+        else:
+            note = ''
         checks.append(_check(f'bbox-{e.axis}', status, f'{note}The mesh’s {e.axis} extent along {frame}: {measured:.3f} mm against '
                                                        f'the reference {e.value:g} mm, {error:+.3f} mm, {source}.',
                              error, limit, 'mm'))
@@ -365,9 +405,12 @@ def bbox(mesh: trimesh.Trimesh, options: Options, tol: Tolerances) -> tuple[list
         if worst is None or ratio > worst[0]:
             worst = (ratio, e.axis, error, limit)
         details.setdefault('expect', []).append({'axis': e.axis, 'referenceMm': e.value, 'measuredMm': _num(measured),
-                                                 'errorMm': _num(error), 'toleranceMm': _num(limit), 'looser': looser})
+                                                 'errorMm': _num(error), 'toleranceMm': _num(limit),
+                                                 'defaultToleranceMm': _num(rule), 'looser': looser})
     failed = [c['id'] for c in checks if c['status'] == 'fail']
+    loose_axes = [x['axis'] for x in details['expect'] if x['looser']]
     summary = _check('bbox', 'fail' if failed else 'pass',
+                     (f'TOLERANCE LOOSER THAN THE DEFAULT on {", ".join(loose_axes)}. ' if loose_axes else '') +
                      f'{len(checks)} reference dimension(s) along {frame}: ' + (f'{", ".join(failed)} outside tolerance; '
                                                                                 if failed else 'all within tolerance; ')
                      + f'the worst, {worst[1]}, {worst[2]:+.3f} mm against ±{worst[3]:g} mm.', abs(worst[2]), worst[3], 'mm')

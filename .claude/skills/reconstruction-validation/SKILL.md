@@ -36,7 +36,7 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | --- | --- | --- | --- |
 | `marker-edge-length` | yes | Marker corners **triangulated** with the cameras of the mesh's frame; the mean relative error of their edges against the known sizes: the scale error of the mesh. | ±0.5 % |
 | `marker-edge-length-max` | yes | The worst single edge of the same. Catches one mis-sized or mis-printed marker. | 0.3 mm under 50 mm, else 0.5 % |
-| `holdout-marker-distance` | yes | Each of `--holdout` markers (5) left out of a re-solve, its pose predicted from the other markers' cameras; how far its corners land from the solution. | the length rule on its distance to the anchor |
+| `holdout-marker-distance` | yes | Each of `--holdout` markers (5) left out of a re-solve (with the original solve's options: anchor, ground, intrinsics refinement), its pose predicted from the other markers' cameras; how far its corners land from the solution. | the length rule on its distance to the anchor |
 | `reprojection` | yes | The solution's corner reprojection, recomputed. A consistency check of the solve, not of the mesh. | 1 px RMS |
 | `reprojection-dense` | no | The dense model's own reprojection (#190). | `not_checked` until #190 records it |
 | `alignment` | yes | The Sim3's RMS against #189's camera centres (recomputed with `--model`, else as recorded), and ≥ 3 points. | 0.5 % of the cameras' spread |
@@ -48,7 +48,8 @@ The **length rule** is the owner's accuracy target (#181, question 9): ±0.3 mm 
 read literally (from 50 mm on, 0.5 % applies even where it is tighter than 0.3 mm).
 
 **Never loosen a tolerance silently** (as in `stl-to-scad`). `--tolerance ID=VALUE` and an `--expect` tolerance are recorded,
-flagged `LOOSER THAN THE DEFAULT` in the check's message when they are, and listed at the top of the report. Only loosen one
+flagged `LOOSER THAN THE DEFAULT` in the check's message when they are (always judged against the default, never against
+another override), and listed at the top of the report. Only loosen one
 when the user asks, and tell them.
 
 ## Read the verdict
