@@ -89,7 +89,7 @@ detector failures, and the detector's settings.
 
 Cameras: without `--camera`, each image size gets an `exif-estimate` camera: fx from EXIF's focal length and sensor width,
 else its 35 mm-equivalent focal length (else 26 mm, a phone's main lens), principal point at the centre, no distortion. It
-is rough, a guess. A folder of mixed sizes gets one camera per size (the summary's `cameras:` line lists them; detect warns), and a camera in fewer than 5 images is
+is rough, a guess. A folder of mixed sizes gets one camera per size (the summary's `cameras:` line lists them, `cameras[]` in the session; detect warns), and a camera in fewer than 5 images is
 never self-calibrated: downscale to one size or drop the minority (workflow doc, "Mixed resolutions"). With a profile as
 `--camera`, every photo must match its fingerprint. For real intrinsics see the
 `camera-calibration` skill (`cfcal intrinsics`).

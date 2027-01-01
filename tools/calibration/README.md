@@ -297,7 +297,7 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 
 writes a new `canfactory.calibration-session`: the inventory's `markers`, a camera per image size, `images` (with
 `sha256`, `quality.sharpness` and `meanLuma`, `capturedAt` when EXIF has a time with its UTC offset) and `observations`,
-and the inventory's provenance plus a `detect` step. It prints the cameras (`cameras: N (id: W×H, K images, …)`, with a warning when N > 1), markers per image and images per marker (used / detected)
+and the inventory's provenance plus a `detect` step. It prints the cameras (`cameras: N (id: W×H, K images, …)`, with a warning when N > 1 or a camera is in fewer than 5 images, `MIN_INTRINSICS_IMAGES`; `cameras[]` is the machine-readable list), markers per image and images per marker (used / detected)
 and flag counts, and warns about images with no usable marker, markers in no image, unknown ids and ids seen twice in one
 image. "Images per marker" counts the images a marker was detected in, a rejected detection (`duplicate-in-image`)
 included; the warning counts detections. A marker that was detected but never used is not "in no image": the warning says how often it was detected and

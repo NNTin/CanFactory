@@ -154,8 +154,8 @@ marker "detected N times, none used" is in the photos but was set aside each tim
 marker" counts images, a rejected detection (`duplicate-in-image`) included; the warning counts detections, so a marker
 twice in one photo reads `0 / 1` and "detected 2 times". A marker `occluded` in **every** photo is usually its print: a
 white border cut inside the 2-cell quiet zone (the first trial's 100 mm marker: `occludedFraction` 4.9–10.6 % in 21 of 21
-detections). Reprint it with the full quiet zone and cut outside it. Check the summary's `cameras:` line too: more than one
-camera (detect warns) means [mixed resolutions](#mixed-resolutions). Ids not in the
+detections). Reprint it with the full quiet zone and cut outside it. Check the summary's `cameras:` line too (or `cameras[]` in the
+session): more than one camera (detect warns) means [mixed resolutions](#mixed-resolutions). Ids not in the
 inventory are rejected, never invented. Details: the `apriltag-detection` skill.
 
 ### 2. Intrinsics
@@ -299,7 +299,9 @@ WhatsApp, Signal and the like re-encode photos. Ask for the originals first.
 
 ### Mixed resolutions
 
-`cfcal detect` makes **one camera per image size** (and focal length); the summary's `cameras: N (id: W×H, K images, …)` line lists them, and detect warns when N > 1. A camera in fewer
+`cfcal detect` makes **one camera per image size** (and focal length); the summary's `cameras: N (id: W×H, K images, …)` line lists them, and detect warns when N > 1
+and for any camera in fewer than 5 images. `cameras[]` in the written session (and `images[].cameraId`) is the
+machine-readable source. A camera in fewer
 than 5 images (`MIN_INTRINSICS_IMAGES`) is never self-calibrated (`intrinsics-not-refined`) and keeps a guess.
 `cfcal run` has no option for it: fix the folder first.
 
