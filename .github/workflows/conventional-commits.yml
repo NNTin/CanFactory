@@ -16,9 +16,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: conventional-commits-${{ github.event.pull_request.number || github.ref }}
-  # A new PR run supersedes the old one; a push run always completes, or its before..after would go unchecked when
-  # several PRs are merged to develop in quick succession.
+  # A new PR run supersedes the old one. Each push gets its own group (its pushed commit), so its run always completes:
+  # in a shared group a queued run is cancelled when the next one joins, and when several PRs are merged to develop in
+  # quick succession a push's before..after would go unchecked.
+  group: conventional-commits-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
