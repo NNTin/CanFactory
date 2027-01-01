@@ -516,13 +516,15 @@
                 "edge-of-image",
                 "low-margin",
                 "hamming",
-                "outlier"
+                "outlier",
+                "occluded",
+                "cross-check-disagrees"
               ],
               "description": "A flag."
             },
-            "maxItems": 8,
+            "maxItems": 9,
             "uniqueItems": true,
-            "description": "Why the observation is doubtful."
+            "description": "Why the observation is doubtful, or (`occluded`) why it is not used."
           },
           "used": {
             "type": "boolean",

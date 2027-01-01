@@ -148,7 +148,8 @@ ao-heavy $PY -m cfcal detect $W/photos/* --inventory shoot/inventory.json -o $W/
 ```
 
 The session must be in the photos' folder or above it (`images[].file` is relative); the link makes that so. Read the
-summary: markers per photo, photos per marker, flags. Photos with no usable marker contribute nothing. Ids not in the
+summary: markers per photo, photos per marker (used / detected), flags. Photos with no usable marker contribute nothing; a
+marker "detected N times, none used" is in the photos but was set aside each time (the flag counts say why). Ids not in the
 inventory are rejected, never invented. Details: the `apriltag-detection` skill.
 
 ### 2. Intrinsics

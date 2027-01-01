@@ -286,8 +286,11 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 
 writes a new `canfactory.calibration-session`: the inventory's `markers`, a camera per image size, `images` (with
 `sha256`, `quality.sharpness` and `meanLuma`, `capturedAt` when EXIF has a time with its UTC offset) and `observations`,
-and the inventory's provenance plus a `detect` step. It prints markers per image, images per marker and flag counts, and
-warns about images with no usable marker, markers in no image, unknown ids and ids seen twice in one image. The agents'
+and the inventory's provenance plus a `detect` step. It prints markers per image and images per marker (used / detected)
+and flag counts, and warns about images with no usable marker, markers in no image, unknown ids and ids seen twice in one
+image. A marker that was detected but never used is not "in no image": the warning says how often it was detected and
+counts the flags of those detections (`Marker tag36h11:1 was detected 21 times, none used: occluded 21, hamming 4.`), and an
+image whose detections were all set aside says the same. The agents'
 guide is the skill `.claude/skills/apriltag-detection/SKILL.md`.
 
 - **Sizes come from the inventory only.** A detected id that is not in it goes to `extensions["cfcal.detect"].rejected`
@@ -355,8 +358,9 @@ image pixels (the fit's σ / `fitScale`), and `blurry` judges it in the fit's pi
 resolution as downscaled. The fit also reads the code **cell by cell** (the mean of each cell's middle half against the
 fitted mid-level): `codeMismatchCells` is the number of the square's 8 × 8 cells that disagree with the id.
 
-**Flags.** The schema has `blurry`, `small`, `oblique`, `edge-of-image`, `low-margin`, `hamming` (and `outlier`, for the solve);
-the others live in the extension.
+**Flags.** The schema has `blurry`, `small`, `oblique`, `edge-of-image`, `low-margin`, `hamming`, `occluded`,
+`cross-check-disagrees` (and `outlier`, for the solve), so an observation set aside as `occluded` says so itself (#215).
+`unknown-id` and `duplicate-in-image` never make an observation: they are the `reason` of the extension's `rejected[]`.
 
 | Flag | When (default) | Effect |
 | --- | --- | --- |
@@ -366,10 +370,10 @@ the others live in the extension.
 | `oblique` | the shorter pair of opposite edges < 0.5 × the longer, or a corner > 30° from square | warning |
 | `low-margin` | decision margin < 40 | warning |
 | `hamming` | bits corrected > 0 | warning; `used: false` above 1, unless the tag was fitted shrunk (`fitScale` < 1) and every cell of its code reads right (`codeMismatchCells` 0): AprilTag reads a bit from one sample, which at full resolution can land on a halftone dot, while a wrong tag36h11 id differs in at least 11 cells |
-| `occluded` (extension) | occluded fraction > 1.5 %: on test scenes every covered tag scored ≥ 2.1 %, every clear one ≤ 0.7 %. Covered tags' corners were 1–7 px off. | `used: false` |
+| `occluded` | occluded fraction > 1.5 %: on test scenes every covered tag scored ≥ 2.1 %, every clear one ≤ 0.7 %. Covered tags' corners were 1–7 px off. | `used: false` |
 | `unknown-id` (extension) | the id is not in the inventory | rejected |
 | `duplicate-in-image` (extension) | the id appears more than once in the image: two physical markers share it | all of them rejected |
-| `cross-check-disagrees` (extension) | `crossCheckPx` > 0.5 px | warning |
+| `cross-check-disagrees` | `crossCheckPx` > 0.5 px | warning |
 
 **Corner σ.** `cornerSigmaPx` is a per-axis 1σ:
 σ = 0.016 px · √(30 / edgePx) · √(1 + (blurσ / 0.55)²) · (1 + 50 / decisionMargin), at least 0.02 px (`SIGMA_MODEL`).

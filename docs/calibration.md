@@ -340,7 +340,7 @@ an `exif-estimate` is a low-confidence fallback, never a calibration.
 | `decisionMargin` | optional | AprilTag's decision margin. |
 | `hamming` | integer 0–5, optional | Bits the detector corrected. |
 | `edgePx` | px, optional | Mean edge of the detected square. |
-| `flags` | optional | Any of `blurry`, `small`, `oblique`, `edge-of-image`, `low-margin`, `hamming`, `outlier`. |
+| `flags` | optional | Any of `blurry`, `small`, `oblique`, `edge-of-image`, `low-margin`, `hamming`, `outlier`, `occluded`, `cross-check-disagrees`, each at most once. With `used: false`, `occluded` (detect) or `outlier` (solve) says why; a `hamming` observation with more than 1 corrected bit may be set aside too. |
 | `used` | boolean | Whether the solve uses it. |
 
 ### `solution`
@@ -497,7 +497,7 @@ The epic (#181) proposed the document's shape; this is v1 as built. The changes:
   must be positive (the epic's sample had placeholder zeros). `stddev` has named fields instead of a free object, and `device`
   is added for display.
 - **Images:** `sha256` is optional, since an agent may not hash every photo; `used` and `quality.meanLuma` are added.
-- **Observations:** `flags` is a fixed set.
+- **Observations:** `flags` is a fixed set. `occluded` and `cross-check-disagrees` were added (#215), so the reason an observation is unused is on it, not only in `extensions["cfcal.detect"]`; readers of older documents are unaffected.
 - **Solution:** `solver` has named fields (`tool`, `version`, `loss`, …); `sigma` is `rotationRad` and `translationMm`;
   `issues` are `{ code, severity, message, imageId?, marker? }`; `residuals` gained optional `maxPx` and `count`.
 - **Reconstruction:** gained `componentId`. `pipeline` entries are `{ tool, version?, args? }`. `alignment.method` is one of

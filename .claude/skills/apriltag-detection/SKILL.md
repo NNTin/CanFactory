@@ -49,9 +49,11 @@ $PY -m cfcal validate shoot/session.json
 | `--small-px`, `--border-px`, `--blur-px` | Flag thresholds (defaults 20 px, 10 px, 1.2 px). |
 | `--force` | Replace an existing `-o`. |
 
-Exit codes (tested): 0 written, 1 the inventory is not a valid document, 2 bad arguments or files. It prints markers per photo,
-photos per marker and flag counts, and warns about any photo with **no usable marker**, any marker seen in no photo, ids
-that are not in the inventory, and ids that appear twice in one photo.
+Exit codes (tested): 0 written, 1 the inventory is not a valid document, 2 bad arguments or files. It prints markers per photo
+and photos per marker (used / detected) and flag counts, and warns about any photo with **no usable marker**, any marker
+never detected ("is in no image"), any marker detected but never used ("was detected 21 times, none used: occluded 21"), ids
+that are not in the inventory, and ids that appear twice in one photo. A marker set aside every time is in the photos: look
+at why (usually `occluded`: a shadow, a finger, a fold), don't reprint it.
 
 ## What the output means
 
@@ -64,9 +66,10 @@ that are not in the inventory, and ids that appear twice in one photo.
   residuals.
 - `decisionMargin`, `hamming` (bits corrected), `edgePx` (mean edge of the square).
 - `flags`: `small` (edge < 20 px), `edge-of-image` (a corner < 10 px from the border, possibly truncated), `blurry`
-  (fitted blur σ > 1.2 px, in the fit's pixels of at most 8 px a cell), `oblique` (aspect < 0.5 or a corner > 30° from square), `low-margin` (< 40), `hamming` (> 0).
-  Flags are warnings: these observations are still `used: true`.
-- `used: false` when the tag looks **occluded** (more than 1.5 % of it does not match its code: a finger, a shadow edge, a
+  (fitted blur σ > 1.2 px, in the fit's pixels of at most 8 px a cell), `oblique` (aspect < 0.5 or a corner > 30° from square), `low-margin` (< 40), `hamming` (> 0),
+  `cross-check-disagrees` (with `--cross-check`: ArUco's corners differ by > 0.5 px). These flags are warnings: the
+  observations are still `used: true`. `occluded` (below) is the flag that sets one aside.
+- `used: false` when the tag looks **occluded** (flag `occluded`; more than 1.5 % of it does not match its code: a finger, a shadow edge, a
   fold; its corners can be pixels off) or more than 1 bit was corrected, unless the tag is large and the template fit reads
   every cell of its code right (`codeMismatchCells` 0). The fit shrinks a tag to at most 8 px a cell first (`fitScale`), so
   print grain, halftone and JPEG texture at full phone resolution are not counted as occlusion or blur: send photos at
@@ -74,8 +77,8 @@ that are not in the inventory, and ids that appear twice in one photo.
 
 `extensions["cfcal.detect"]` holds what the schema has no field for: per observation the refinement used, the local
 sharpness (variance of the Laplacian over the tag), fitted blur σ, occluded fraction, contrast, aspect, skew,
-`crossCheckPx`, and the full flag list, which adds `occluded`, `unknown-id`, `duplicate-in-image` and
-`cross-check-disagrees`. Also `rejected[]`: detections with no observation, either an **unknown id** (not in the inventory)
+`crossCheckPx`, and the full flag list, which adds `unknown-id` and `duplicate-in-image` (the session's observations carry
+`occluded` and `cross-check-disagrees` themselves). Also `rejected[]`: detections with no observation, either an **unknown id** (not in the inventory)
 or a **duplicate in one photo** (two physical markers share an id: reprint one). Plus each photo's EXIF and orientation,
 detector failures, and the detector's settings.
 
