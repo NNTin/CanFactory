@@ -31,6 +31,8 @@ FAMILY = 'tag36h11'
 CAMERA_ID = 'synth'
 SESSION_FILE = 'session.json'
 MESH_FILE = 'object.stl'
+#: The dense stand-in (spec.sceneMesh.write): the whole scene as one mesh in the object's world frame.
+SCENE_MESH_FILE = 'scene.stl'
 IMAGE_DIR = 'images'
 
 #: Observation rules: a marker counts as observed when it faces the camera, its four corners are in the image, at least
@@ -48,6 +50,7 @@ class Result:
     session: dict
     images: dict[str, bytes] = field(default_factory=dict)  # relative path → PNG
     mesh: bytes = b''
+    scene_mesh: bytes = b''
 
 
 def generate(spec: dict, seed: int, preset: str = 'custom', args: list[str] | None = None) -> Result:
@@ -145,6 +148,18 @@ def generate(spec: dict, seed: int, preset: str = 'custom', args: list[str] | No
     result.session = _session(spec, seed, preset, args, scene, camera, images, observations, synth_images, synth_observations, result,
                               cards)
     result.session['extensions']['cfcal.synth']['layoutAttempt'] = attempt
+    settings = option(spec, 'sceneMesh')
+    if settings['write']:
+        from cfcal import meshes
+        from cfcal.synth.scenemesh import scene_mesh
+        synth = result.session['extensions']['cfcal.synth']
+        component = synth['object']['componentId']
+        w_from_s = Pose.from_json(next(w['worldFromScene'] for w in synth['worldFromScene'] if w['componentId'] == component))
+        mesh = scene_mesh(scene, settings, np.random.default_rng([seed, 226]), spec['render']['quietCells'])
+        mesh.vertices = w_from_s.apply(mesh.vertices)
+        result.scene_mesh = meshes.to_stl(mesh, 'cfcal synth dense stand-in, mm, world frame')
+        synth['sceneMesh'] = {'file': SCENE_MESH_FILE, 'sha256': hashlib.sha256(result.scene_mesh).hexdigest(),
+                              'triangles': int(len(mesh.faces))}
     issues = validate(result.session)
     if issues:
         raise SessionError('The generated ground truth', issues)
@@ -163,6 +178,8 @@ def write(result: Result, out: Path, force: bool = False) -> None:
     for file, data in result.images.items():
         (out / file).write_bytes(data)
     (out / MESH_FILE).write_bytes(result.mesh)
+    if result.scene_mesh:
+        (out / SCENE_MESH_FILE).write_bytes(result.scene_mesh)
     (out / SESSION_FILE).write_text(dumps(result.session), encoding='utf-8')
 
 

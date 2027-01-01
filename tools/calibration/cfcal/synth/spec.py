@@ -17,6 +17,12 @@ LAYOUT_KEYS = {
     'box': {'layout', 'count', 'sizesMm', 'radiusMm', 'boxMm'},
     # Markers on cards at random heights and tilts, as on stands.
     'scattered': {'layout', 'count', 'sizesMm', 'radiusMm', 'heightMm', 'maxTiltDeg'},
+    # Cards propped up on the support (#226): the card's lower edge on the surface, its plane tiltDeg [min, max] from the
+    # surface (0 flat, 90 upright), facing outwards within ±30°. None of them lies flat on the support.
+    'propped': {'layout', 'count', 'sizesMm', 'radiusMm', 'tiltDeg'},
+    # Cards raised on blocks (#226): a block of heightMm [min, max] as wide as the card, the card on its top, tilted up to
+    # maxTiltDeg (a wedge). Parallel to the support at most, never on it.
+    'raised': {'layout', 'count', 'sizesMm', 'radiusMm', 'heightMm', 'maxTiltDeg'},
 }
 
 _RING = {
@@ -93,6 +99,12 @@ OPTIONAL: dict[str, object] = {
         # also twists it.
         'bendMm': 0,
     },
+    # A stand-in for the dense step's mesh (#226), written as scene.stl in the object's world frame when `write` is true: the
+    # support and the object fused into one surface (a height field, in cellMm cells, over the markers' ring and marginMm
+    # beyond), the blocks and the marker cards (0.5 mm thick) as their own bodies. The support is a hard table by default;
+    # pileMm (σ of a random grain per cell) and waveMm (a smooth undulation of that amplitude) make it a carpet, and sunkMm
+    # sinks the object into it. Only this mesh is uneven: the rendered images keep a flat ground.
+    'sceneMesh': {'write': False, 'cellMm': 2.0, 'marginMm': 80.0, 'pileMm': 0, 'waveMm': 0, 'sunkMm': 0},
 }
 
 #: The reference edge (px) of the 'detect' σ model: a tag of this edge gets cornerNoisePx (cfcal.detect.quality.SIGMA_MODEL).
@@ -272,6 +284,8 @@ def check_spec(spec: dict) -> None:
             _range(group['heightMm'], f'{where}.heightMm', 0, 2000)
         if 'maxTiltDeg' in group:
             _number(group['maxTiltDeg'], f'{where}.maxTiltDeg', 0, 85)
+        if 'tiltDeg' in group:
+            _range(group['tiltDeg'], f'{where}.tiltDeg', 5, 85)
     obj = spec['object']
     if obj['shape'] not in ('box', 'cylinder', 'stepped'):
         raise SpecError("object.shape must be 'box', 'cylinder' or 'stepped'.")
@@ -363,6 +377,16 @@ def check_spec(spec: dict) -> None:
     _number(errors['bendMm'], 'cornerErrors.bendMm', 0, 50)
     if obs['render'] and errors != OPTIONAL['cornerErrors']:
         raise SpecError('cornerErrors applies to the observations-only mode (observations.render false).')
+    mesh = option(spec, 'sceneMesh')
+    if not isinstance(mesh, dict) or set(mesh) != set(OPTIONAL['sceneMesh']):
+        raise SpecError(f"sceneMesh takes exactly {sorted(OPTIONAL['sceneMesh'])}.")
+    if not isinstance(mesh['write'], bool):
+        raise SpecError('sceneMesh.write must be true or false.')
+    _number(mesh['cellMm'], 'sceneMesh.cellMm', 0.5, 20)
+    _number(mesh['marginMm'], 'sceneMesh.marginMm', 0, 1000)
+    _number(mesh['pileMm'], 'sceneMesh.pileMm', 0, 10)
+    _number(mesh['waveMm'], 'sceneMesh.waveMm', 0, 20)
+    _number(mesh['sunkMm'], 'sceneMesh.sunkMm', 0, 50)
     ids = spec['ids']
     if ids != 'random':
         if not isinstance(ids, list) or len(ids) != total or len(set(ids)) != total:

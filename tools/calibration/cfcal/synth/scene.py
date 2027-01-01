@@ -93,6 +93,7 @@ class Scene:
     mesh_vertices: np.ndarray | None = None  # the object proxy, scene frame
     mesh_triangles: np.ndarray | None = None
     object: dict = field(default_factory=dict)
+    blocks: list[tuple[Pose, list[float]]] = field(default_factory=list)  # support boxes: (pose of the base's centre, size)
 
 
 def rect(half_a: float, half_b: float):
@@ -313,6 +314,7 @@ def build_scene(spec: dict, rng: np.random.Generator) -> Scene:
                 x, y = placer.place(rng, (0, 0), group['radiusMm'], side * math.sqrt(2) / 2, f'a {side:.0f} mm support box')
                 box = Pose(rz(rng.uniform(0, 2 * math.pi)), [x, y, 0])
                 scene.surfaces += box_surfaces(box, [side] * 3, texture(0.6, 0.9, [(5.0, 1.0), (1.5, 0.4)]), 'support')
+                scene.blocks.append((box, [side] * 3))
                 sizes = [size] + [float(rng.choice(group['sizesMm'])) for _ in range(2)]
                 for s in sizes:
                     # Turned any way on its face, the card spans up to its diagonal.
@@ -324,6 +326,35 @@ def build_scene(spec: dict, rng: np.random.Generator) -> Scene:
                 for k, s in zip(rng.choice(4, size=2, replace=False), sizes[1:]):
                     n = normals[int(k)]
                     add_marker(s, box @ face_frame([n[0] * side / 2, n[1] * side / 2, side / 2], n, rng.uniform(0, 2 * math.pi)), layout, 0, g)
+            elif layout == 'propped':
+                half = card_half_diagonal(size, quiet)
+                x, y = placer.place(rng, (0, 0), group['radiusMm'], half, f'a {size:g} mm propped marker')
+                tilt = math.radians(rng.uniform(*group['tiltDeg']))
+                azimuth = math.atan2(y, x) + math.radians(rng.uniform(-30, 30))
+                normal = [math.sin(tilt) * math.cos(azimuth), math.sin(tilt) * math.sin(azimuth), math.cos(tilt)]
+                pose = face_frame([x, y, 0.0], normal, rng.uniform(0, 2 * math.pi))
+                # The card's lowest corner rests on the support (0.2 mm above it, the paper's edge).
+                edge = half / math.sqrt(2)
+                corners = pose.apply([[-edge, -edge, 0], [edge, -edge, 0], [edge, edge, 0], [-edge, edge, 0]])
+                pose = Pose(pose.R, [x, y, 0.2 - float(corners[:, 2].min())])
+                add_marker(size, pose, layout, 0, g)
+            elif layout == 'raised':
+                edge = card_half_diagonal(size, quiet) / math.sqrt(2)
+                side = 2 * edge + 2
+                x, y = placer.place(rng, (0, 0), group['radiusMm'], side * math.sqrt(2) / 2, f'a {size:g} mm raised marker')
+                height = rng.uniform(*group['heightMm'])
+                block = Pose(rz(rng.uniform(0, 2 * math.pi)), [x, y, 0])
+                scene.surfaces += box_surfaces(block, [side, side, height], texture(0.6, 0.9, [(5.0, 1.0), (1.5, 0.4)]), 'support')
+                scene.blocks.append((block, [side, side, height]))
+                tilt = math.radians(rng.uniform(0, group['maxTiltDeg']))
+                turn = float(rng.integers(4)) * math.pi / 2  # tilted about one of the block's sides
+                normal = [math.sin(tilt) * math.cos(turn), math.sin(tilt) * math.sin(turn), math.cos(tilt)]
+                # On a wedge on the block's top, square to the block (so the card does not overhang it), its lowest corner
+                # just above the top.
+                local = face_frame([0.0, 0.0, 0.0], normal)
+                corners = local.apply([[-edge, -edge, 0], [edge, -edge, 0], [edge, edge, 0], [-edge, edge, 0]])
+                pose = block @ Pose(local.R, [0.0, 0.0, height + 0.2 - float(corners[:, 2].min())])
+                add_marker(size, pose, layout, 0, g)
             else:
                 half = card_half_diagonal(size, quiet)
                 x, y = placer.place(rng, (0, 0), group['radiusMm'], half, f'a {size:g} mm scattered marker')
