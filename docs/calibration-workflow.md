@@ -271,12 +271,16 @@ say so). What each failure usually means:
 | `holdout-marker-distance` | A marker moved during the shoot, or a weak marker | Re-shoot with the markers still; more views of it |
 | `reprojection`, `reprojection-dense` | Bad intrinsics or bad photos | Calibrate; drop blurred photos |
 | `alignment` | A wrong camera in SfM or in the solve | Find it in `extensions["cfcal.dense"].alignment.residualsMm`; try fallback B |
+| `alignment`: SOLVE POSE UNCERTAINTY EXCEEDS THE ALIGNMENT TOLERANCE | The median camera σ\|t\| of the solve is above 0.5 % of the cameras' spread: the poses cannot place the mesh that well | Improve the poses: calibrate the camera (`cfcal intrinsics board`), bigger or closer markers, more markers per photo, higher resolution. The tolerance is not loosened |
 | `mesh-integrity` | Holes or pieces left after cleaning | `--crop`, `--max-hole-mm`, better coverage |
 | `completeness` | Surface seen from fewer than two cameras | More photos of the hidden sides |
 | `bbox-*` | The mesh's size disagrees with the user's reference: a skirt mesh-clean did not cut (no `--remove-skirt`, or "nothing cut"), surface noise on a side without a flat face (about 1 px on the object), or a wrong reference | Report both numbers and the measured size per axis (`extensions["cfcal.validate"].bbox`: `sizeMm`, how each side was measured, and the raw `rawSizeMm`); never mark those dimensions measured. Shoot closer or at higher resolution; check the reference |
 
 INCOMPLETE names the required checks that could not run: no dense step (`alignment`), no `npm ci` (`mesh-integrity`), no
 `--model`. Supply what is missing and validate again.
+
+Cameras whose solve pose is weak (a photo seen on one tag: σ|t| far above the others) are left out of the Sim3 fit and of the
+`alignment` RMS, and named in its message with their σ and error (`details.alignment.poseSigma`).
 
 ### Fallback B
 
@@ -285,6 +289,8 @@ re-run the dense step once with **`--fixed-poses`** (fallback B). It triangulate
 needs no SfM registration. It still needs texture for the dense matching: a plain, shiny or transparent object fails both
 ways. Then ask for matte spray or a patterned surface. With `cfcal run`: `--from dense --force --fixed-poses`. Report which
 mode the mesh came from (`reconstruction.alignment.method`: `sim3-camera-centres` is A, `fixed-marker-triangulation` is B).
+Under B, `alignment` is `not_checked` (the model's cameras are the solve's: it would compare them with themselves), and
+`reprojection-dense` is required in its place.
 
 ### Other stops
 
@@ -300,7 +306,9 @@ does not cover systematic errors. On the rendered fixture through the real detec
 0.25 mm) but 7–10 σ out. **Pass and fail come only from `cfcal validate`'s empirical checks**: marker edges triangulated in
 the mesh's frame against the printed sizes, held-out markers predicted by a solve that did not see them, the dense model's
 measured alignment, CanFactory's own mesh gate, coverage, and the user's reference dimensions. `validate` quotes σ only
-beside the held-out errors, labelled as a lower bound, and nothing depends on it. Never report σ as the accuracy.
+beside the held-out errors, labelled as a lower bound, and no pass depends on it. It only makes `alignment` stricter: a
+camera whose σ already exceeds the tolerance is left out of it, and a median camera σ above the tolerance fails it. Never
+report σ as the accuracy.
 
 **Scale is not size.** The scale checks (`marker-edge-length`, `-max`, `holdout-marker-distance`, `alignment`) show the frame is
 metric; they say nothing about whether the mesh's surface is where the object's is. Only a direct dimension check, `bbox-x`,

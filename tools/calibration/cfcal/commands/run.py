@@ -319,6 +319,25 @@ def _mesh_clean(args, paths: Paths, log: Log) -> None:
         raise Stop('mesh-clean', code, 'cfcal mesh-clean failed (its message is above).', 'See the reconstruction-validation skill.')
 
 
+#: What each required check needs when it could not run, for the INCOMPLETE stop's hint.
+MISSING_HINTS = {
+    'alignment': 'a dense step (cfcal dense, option A) for alignment',
+    # Required in alignment's place under fallback B (#213): the dense step must record its feature tracks' reprojection.
+    'reprojection-dense': ('a dense step that records its feature tracks\' reprojection error for reprojection-dense '
+                           '(required under fallback B; extensions["cfcal.dense"].sparse.meanReprojectionErrorPx: re-run '
+                           'from dense)'),
+    'mesh-integrity': 'npm ci for mesh-integrity',
+    'completeness': 'a dense model (--model) for completeness',
+}
+
+
+def incomplete_hint(missing: list[str]) -> str:
+    """The INCOMPLETE stop's advice, naming what only the missing required checks need."""
+    needs = [MISSING_HINTS.get(c, f'what {c} needs (its message in the report)') for c in missing]
+    return ('It is not validated. Supply what is missing (' + ('; '.join(needs) or 'see the report') +
+            ') and run again from the step that provides it.')
+
+
 def _validate(args, paths: Paths, log: Log) -> None:
     doc = _session(paths.cleaned, 'validate')
     argv = ['validate', str(paths.cleaned), '-o', str(paths.validated)]
@@ -341,18 +360,18 @@ def _validate(args, paths: Paths, log: Log) -> None:
         stale.unlink(missing_ok=True)
     code = _call(log, 'validate', argv)
     if code in (1, 3) and paths.validated.is_file():
-        checks = _session(paths.validated, 'validate').get('validation', {}).get('checks', [])
-        from cfcal.validation import REQUIRED
+        validated = _session(paths.validated, 'validate')
+        checks = validated.get('validation', {}).get('checks', [])
+        from cfcal.validation import required_checks
         if code == 1:
             failed = [f"{c['id']} ({c.get('value', '?')} {c.get('unit', '')} against {c.get('tolerance', '?')})".replace(' )', ')')
                       for c in checks if c['status'] == 'fail']
             raise Stop('validate', 1, 'Validation FAILED: ' + ', '.join(failed) + f'. Report: {paths.report}',
                        'Do not use the mesh as measured. Report the failed checks (reconstruction-validation skill, '
                        '"When a result must not be used").')
-        missing = [c['id'] for c in checks if c['status'] == 'not_checked' and c['id'] in REQUIRED]
+        missing = [c['id'] for c in checks if c['status'] == 'not_checked' and c['id'] in required_checks(validated)]
         raise Stop('validate', 3, 'Validation INCOMPLETE: required checks not_checked: ' + ', '.join(missing) +
-                   f'. Report: {paths.report}', 'It is not validated. Supply what is missing (a dense step for alignment, '
-                   'npm ci for mesh-integrity) and run again from the step that provides it.')
+                   f'. Report: {paths.report}', incomplete_hint(missing))
     if code:
         raise Stop('validate', code, 'cfcal validate could not run (its message is above).', '')
 

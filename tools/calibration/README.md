@@ -754,8 +754,14 @@ The agents' guide is the skill `.claude/skills/dense-reconstruction/SKILL.md`. T
 - `extensions["cfcal.dense"]`:
   - `mode`, `settings`, `runner`, `engines` (package, version, build, channel, SHA-256 and licence);
   - `alignment`:
-    - A: `scale`, `rmsMm`, `inliers`, `sharedImages`, `outlierImages`, `thresholdMm`, `samples`, `maxInlierMm` and each
-      image's `residualsMm`;
+    - A: `scale`, `rmsMm`, `inliers`, `sharedImages`, `fittedImages`, `outlierImages`, `thresholdMm`, `samples`,
+      `maxInlierMm`, each shared image's `residualsMm` (the weak-pose ones included), and `poseSigma`: the cameras whose solve
+      pose is too uncertain to fit (#213; `weakPoseImages` with each one's σ|t| and residual, `medianSigmaMm`, `toleranceMm`,
+      `exceedsTolerance`, `weights`). A camera whose σ|t| (the norm of `cameraPoses[].sigma.translationMm`) is above the
+      alignment tolerance `cfcal validate` applies (0.5 % of the cameras' spread) is left out of the Sim3 fit, as long as 3
+      others remain; when the median σ|t| is itself above it, only those above 3 × the median are. A camera without σ when
+      the others have one (the solve left it undetermined) is weak too. The RANSAC refits weight each camera by 1/σ|t|² (one
+      without σ, fitted only when fewer than 3 others remain, by 1/(3 × the largest σ|t|)²: less than any placed camera);
     - B: `poseDriftMm`;
   - `sparse`: the models found, `registeredImages` of `images`, `unregistered`, `points`, `meanReprojectionErrorPx`;
   - `markerCheck`: per marker its `views`, `cornersMm` (c0..c3, world), `edgesMm`, `meanEdgeMm`, `edgeRelError`,
@@ -774,7 +780,8 @@ The agents' guide is the skill `.claude/skills/dense-reconstruction/SKILL.md`. T
 
 Validation is #192's (`cfcal validate`): `cfcal dense` reports numbers and judges nothing. The mesh still holds the support
 and the markers around the object; `cfcal mesh-clean` crops and cleans it. Judge the alignment by its **measured** residuals (`rmsMm`, the
-per-image residuals, the marker check), not by the solve's σ, which is a lower bound ([above](#the-error-budget)).
+per-image residuals, the marker check), not by the solve's σ, which is a lower bound ([above](#the-error-budget)). The σ
+only keeps a camera the solve barely placed (one seen on a single tag) out of the fit; it never makes the alignment pass.
 
 Refusals (exit 2, nothing written): no `solution.cameraPoses`; fewer than 2 posed images in the directory; a missing photo;
 two photos with one name; a photo directory inside the work directory, which `--force` would clear; COLMAP reading fewer
@@ -943,7 +950,7 @@ The checks that measure in the mesh's frame need its cameras:
 | `holdout-marker-distance` | yes | The `--holdout` (5) non-anchor markers seen most, each in turn: its observations dropped, `cfcal solve` re-run with the original solve's options (the same anchor and ground, and `--refine-intrinsics` if the last `cfcal solve` in the provenance asked for it or `solution.solver.refinedIntrinsics` says it was kept; the loss is always Huber; recorded in `extensions["cfcal.validate"].holdout.solveOptions`), its pose fitted to its corners with the re-solved cameras fixed (a rigid square of the known edge), and its corners compared with the solution's. | the length rule on its distance from the anchor |
 | `reprojection` | yes | The solution's corner reprojection, recomputed from its poses and cameras over the used observations: RMS (p95 and max in the message). | 1 px |
 | `reprojection-dense` | no | The dense model's own fit: the mean reprojection error of its feature tracks, as `cfcal dense` recorded it (`extensions["cfcal.dense"].sparse.meanReprojectionErrorPx`, COLMAP's figure, not recomputed). `not_checked` without a dense step (or with no triangulated point). Optional, but like every check that runs, a fail fails the verdict: a dense model that does not fit its own photos to 1 px is the frame `marker-edge-length` and `alignment` are measured in, so their passes would not mean much. | 1 px |
-| `alignment` | yes | The Sim3's RMS against #189's camera centres: recomputed from `--model`, else as recorded; at least 3 points. `not_checked` without an alignment. | 0.5 % of the cameras' spread (RMS distance from their centroid) |
+| `alignment` | yes (A) | The Sim3's RMS against #189's camera centres: recomputed from `--model`, else as recorded; at least 3 points. The cameras whose solve pose is weak (σ\|t\| above the tolerance, or above 3 × the median when the median is; no σ when others have one) are left out of the RMS and named, with their error, in the message and `details.alignment.poseSigma`; the all-camera RMS is in `allCamerasRmsMm` (#213). A median camera σ\|t\| above the tolerance **fails** the check, saying so (SOLVE POSE UNCERTAINTY EXCEEDS THE ALIGNMENT TOLERANCE: improve the poses with calibrated intrinsics, bigger or closer markers, more markers per photo, a higher resolution): the solve cannot place the mesh to within it. `not_checked` without an alignment, and under fallback B (`fixed-marker-triangulation`: the model's cameras are the solve's, so it would compare them with themselves); `reprojection-dense` is then required in its place. | 0.5 % of the cameras' spread (RMS distance from their centroid) |
 | `mesh-integrity` | yes | CanFactory's mesh gate (below). | must pass |
 | `bbox` and `bbox-x`, `-y`, `-z` | no | The mesh's size, along the world axes or the smallest upright box (`--bbox-frame upright`: x the longer horizontal side), against `--expect AXIS=MM[±MM]`, measured robustly ([below](#the-size-measured-from-the-faces)); the raw extremes of the vertices are in the message and the details. `not_checked` without reference dimensions. | as given, else the length rule |
 | `completeness` | yes | The share of the surface inside `--crop` (default: all), less the faces lying on the support plane, seen from two or more cameras (in front, inside the image, within 80° of facing, not hidden: a face buffer at 800 px and the exact depth of the face in front along the ray; 4000 seeded samples). The open boundary loops are reported in its message. | ≥ 0.9 |

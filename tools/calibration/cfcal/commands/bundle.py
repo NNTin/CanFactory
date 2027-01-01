@@ -20,7 +20,7 @@ from pathlib import Path
 
 from cfcal import meshes
 from cfcal.session import SessionError, append_provenance, dumps, provenance_entry, read_session, write_session
-from cfcal.validation import REQUIRED, dimensions, verdict
+from cfcal.validation import dimensions, required_checks, verdict
 from cfcal.validation.report import markdown
 
 NAME = 'bundle'
@@ -74,10 +74,11 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
               'reconstruction.mesh: run cfcal validate -o first.', file=sys.stderr)
         return 1
     # The verdict again from the checks, not only as recorded: a session edited after validate must not slip through.
-    result = verdict(checks)
+    required = required_checks(doc)
+    result = verdict(checks, required)
     if result != 'pass' or details.get('verdict') != 'pass':
         status = {c['id']: c['status'] for c in checks}
-        missing = [r for r in REQUIRED if status.get(r) != 'pass']
+        missing = [r for r in required if status.get(r) != 'pass']
         print(f'cfcal bundle: the verdict is {result.upper()}, not PASS; only a validated reconstruction is bundled. '
               f'Not passed: {", ".join(f"{r} ({status.get(r, "absent")})" for r in missing) or "none required"}; '
               f'failed: {", ".join(k for k, s in status.items() if s == "fail") or "none"}.', file=sys.stderr)

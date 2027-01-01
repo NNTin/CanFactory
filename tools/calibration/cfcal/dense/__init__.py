@@ -5,7 +5,8 @@
 2. Metric frame:
    - A (default, `sim3-camera-centres`): the COLMAP mapper (intrinsics held), then a Sim3 from COLMAP's camera centres to the
      camera centres of `cfcal solve`'s worldFromCamera (Umeyama inside RANSAC, cfcal.dense.sim3), applied with
-     `colmap model_transformer` and checked by reading the model back;
+     `colmap model_transformer` and checked by reading the model back. Cameras whose solve pose is weak (σ|t| above the
+     alignment tolerance, cfcal.posesigma; #213) stay out of the fit, which is weighted by 1/σ²; they are named in the report;
    - B (`--fixed-poses`, `fixed-marker-triangulation`): the solve's poses and the session's intrinsics as a COLMAP model,
      completed by `colmap point_triangulator`. For scenes SfM cannot register (textureless objects).
 3. The independent scale check: every marker's corners triangulated in that model (cfcal.dense.triangulate), for #192.
@@ -29,7 +30,9 @@ from cfcal.dense.engines import LICENCES, EngineError, LocalRunner, Runner
 from cfcal.dense.model import read_database, read_model, write_fixed_model
 from cfcal.dense.sim3 import AlignmentError, Sim3, ransac_sim3
 from cfcal.dense.triangulate import marker_check
+from cfcal.posesigma import Screen, camera_sigmas, screen, spread_mm
 from cfcal.transforms import Pose, _clean, matrix_to_quat
+from cfcal.validation.tolerances import ALIGNMENT_SPREAD_PERCENT
 
 MESH_FILE = 'mesh.stl'
 SESSION_FILE = 'session.json'
@@ -158,37 +161,79 @@ def default_threshold(world_centres: np.ndarray) -> float:
     return max(2.0, 0.01 * spread)
 
 
-def align_option_a(runner: Runner, workdir: Path, model_path: str, poses: dict, names: dict, options: Options) -> tuple[Sim3, dict]:
-    """Fit worldFromModel on the shared images' camera centres, apply it with `colmap model_transformer`, check it."""
+def pose_screen(doc: dict, component: int, poses: dict) -> Screen:
+    """The solve's weak-pose cameras (#213), against the alignment tolerance `cfcal validate` judges: 0.5 % of the spread of the
+    component's camera centres. The same screen leaves them out of the alignment RMS there."""
+    tolerance = ALIGNMENT_SPREAD_PERCENT / 100 * spread_mm([p.t for p in poses.values()])
+    return screen(camera_sigmas(doc, component), tolerance)
+
+
+def fit_world_from_model(model_centres: dict, poses: dict, weak_screen: Screen | None, options: Options):
+    """The Sim3 worldFromModel from the shared cameras' centres (image id → model centre; `poses`: image id → the solve's
+    worldFromCamera): (fit, the image ids fitted in order, whether the weak ones had to be fitted too, the inlier threshold).
+
+    The weak-pose cameras of `weak_screen` stay out unless fewer than 3 others remain; the refits weigh each camera by 1/σ²."""
+    ids = sorted(model_centres)
+    weak = set(weak_screen.weak) if weak_screen else set()
+    fitted = [i for i in ids if i not in weak]
+    weak_fallback = len(fitted) < 3
+    if weak_fallback:
+        fitted = ids
+    src = np.array([model_centres[i] for i in fitted])
+    dst = np.array([poses[i].t for i in fitted])
+    weights = np.array([weak_screen.weight(i) for i in fitted]) if weak_screen else None
+    threshold = options.align_threshold_mm or default_threshold(dst)
+    try:
+        fit = ransac_sim3(src, dst, threshold, seed=options.seed, weights=weights)
+    except AlignmentError as error:
+        raise DenseError(f'Alignment failed: {error}') from None
+    return fit, fitted, weak_fallback, threshold
+
+
+def align_option_a(runner: Runner, workdir: Path, model_path: str, poses: dict, names: dict, options: Options,
+                   weak_screen: Screen | None = None) -> tuple[Sim3, dict]:
+    """Fit worldFromModel on the shared images' camera centres, apply it with `colmap model_transformer`, check it.
+
+    With `weak_screen`, its weak-pose cameras stay out of the fit (as long as 3 others remain) and the fit is weighted by 1/σ²
+    of the solve's camera centres: a camera the solve barely placed must not pull the Sim3 (#213)."""
     model = read_model(workdir / model_path.replace('colmap/sparse/', 'colmap/sparse-txt/'))
     shared = [(image_id, name) for image_id, name in sorted(names.items()) if name in model.images and image_id in poses]
     if len(shared) < 3:
         raise DenseError(f'Only {len(shared)} images are both in the SfM model and the marker solution; the alignment needs 3. '
                          'Try --fixed-poses.')
-    src = np.array([model.images[name].centre for _, name in shared])
-    dst = np.array([poses[image_id].t for image_id, _ in shared])
-    threshold = options.align_threshold_mm or default_threshold(dst)
-    try:
-        fit = ransac_sim3(src, dst, threshold, seed=options.seed)
-    except AlignmentError as error:
-        raise DenseError(f'Alignment failed: {error}') from None
+    model_centres = {image_id: model.images[name].centre for image_id, name in shared}
+    fit, fitted_ids, weak_fallback, threshold = fit_world_from_model(model_centres, poses, weak_screen, options)
+    fitted = [(image_id, name) for image_id, name in shared if image_id in fitted_ids]
     (workdir / 'colmap' / 'world_from_model.txt').write_text(fit.sim3.colmap_line() + '\n', encoding='utf-8')
     (workdir / 'colmap' / 'aligned').mkdir(parents=True, exist_ok=True)
     runner.run('colmap', ['model_transformer', '--input_path', model_path, '--output_path', 'colmap/aligned', '--transform_path',
                           'colmap/world_from_model.txt'], workdir)
     aligned = read_model(_to_text(runner, workdir, 'colmap/aligned', 'colmap/aligned-txt'))
-    expected = fit.sim3.apply(src)
+    all_src = np.array([model.images[name].centre for _, name in shared])
+    expected = fit.sim3.apply(all_src)
     got = np.array([aligned.images[name].centre for _, name in shared])
     drift = float(np.abs(got - expected).max())
     if drift > 1e-3:
         raise DenseError(f'colmap model_transformer moved the cameras {drift:.3g} mm from the fitted Sim3: its transform format '
                          'differs from the one cfcal writes.')
-    residual = {image_id: _clean(float(r), 4) for (image_id, _), r in zip(shared, fit.residuals)}
-    report = {'method': 'sim3-camera-centres', 'estimator': 'umeyama-ransac', 'sharedImages': len(shared),
-              'inliers': int(fit.inliers.sum()), 'outlierImages': [image_id for (image_id, _), ok in zip(shared, fit.inliers) if not ok],
+    # Every shared camera's residual, the weak ones' included: they are reported, not hidden.
+    all_residuals = np.linalg.norm(np.array([poses[image_id].t for image_id, _ in shared]) - expected, axis=1)
+    residual = {image_id: _clean(float(r), 4) for (image_id, _), r in zip(shared, all_residuals)}
+    report = {'method': 'sim3-camera-centres', 'estimator': 'umeyama-ransac' + ('-weighted' if weak_screen and weak_screen.screened else ''),
+              'sharedImages': len(shared), 'fittedImages': len(fitted),
+              'inliers': int(fit.inliers.sum()), 'outlierImages': [image_id for (image_id, _), ok in zip(fitted, fit.inliers) if not ok],
               'thresholdMm': _clean(threshold, 4), 'samples': fit.samples, 'scale': float(fit.sim3.scale),
               'rmsMm': _clean(fit.rms, 4), 'maxInlierMm': _clean(float(fit.residuals[fit.inliers].max()), 4),
               'residualsMm': residual}
+    if weak_screen is not None:
+        record = weak_screen.to_json()
+        record['weakPoseImages'] = {i: {**v, 'residualMm': residual.get(i)} for i, v in record['weakPoseImages'].items()
+                                    if i in residual}
+        record['weights'] = '1/σ|t|²' if weak_screen.screened else 'equal'
+        if weak_fallback and weak_screen.weak:
+            record['note'] = ('Fewer than 3 shared cameras have a well-determined pose, so the weak ones were fitted too '
+                              '(weighted by 1/σ²).')
+        report['poseSigma'] = record
     return fit.sim3, report
 
 
@@ -341,7 +386,8 @@ def reconstruct(doc: dict, images_dir: Path, workdir: Path, options: Options, ru
         validate_model = 'colmap/aligned-txt'
     else:
         model_path, sparse_info = sparse_sfm(runner, workdir, options)
-        sim3, alignment_report = align_option_a(runner, workdir, model_path, poses, names, options)
+        sim3, alignment_report = align_option_a(runner, workdir, model_path, poses, names, options,
+                                                 pose_screen(doc, component, poses))
         # `cfcal validate --model` takes the model before the Sim3 and applies worldFromModel itself (#192).
         validate_model = model_path.replace('colmap/sparse/', 'colmap/sparse-txt/')
     aligned = read_model(workdir / 'colmap' / 'aligned-txt')

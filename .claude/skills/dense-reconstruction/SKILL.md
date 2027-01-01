@@ -58,6 +58,9 @@ downscale:
    `outlierImages`, `thresholdMm` and each image's residual. **Judge it by these measured residuals, not by the solve's σ.**
    The solve's σ is a lower bound (marker-reconstruction skill). RMS below about 1 mm with nearly every image an inlier is
    good. Outlier images or an RMS of several mm mean that SfM or the solve has a wrong camera: find it in `residualsMm`.
+   Cameras whose solve pose is weak (σ|t| above 0.5 % of the camera spread, e.g. a photo seen on one tag) are kept out of
+   the fit and listed in `alignment.poseSigma.weakPoseImages` with their σ and residual; `exceedsTolerance: true` means the
+   solve's poses as a whole are too uncertain for the alignment tolerance (improve the poses, do not loosen it).
 2. **The independent scale check.** `extensions["cfcal.dense"].markerCheck` triangulates every marker's four corners in the
    aligned model, from the observations and the model's own cameras. Its `edgeRelErrorMedian` and `edgeRelErrorMaxAbs`
    compare the triangulated edges with the printed sizes. Over 0.5 % fails the epic's target, so do not report the mesh as
