@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from cfcal import __version__, meshes
+from cfcal import __version__, meshes, support as supports
 from cfcal.meshclean import (MARKER_MARGIN, MARKER_THICKNESS_MM, MAX_HOLE_MM, SKIRT_MAX_MM, SUPPORT_TOLERANCE_MM, CleanError,
                              Options, clean)
 from cfcal.session import append_provenance, provenance_entry, read_session, write_session
@@ -42,8 +42,13 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--crop', type=_box, help='keep only faces inside this world-frame box: xmin,ymin,zmin,xmax,ymax,zmax (mm)')
     parser.add_argument('--above-support', action='store_true', help='keep only faces above the support plane')
     parser.add_argument('--remove-support', action='store_true', help='remove the faces in or below the support plane')
-    parser.add_argument('--support-z', type=float, help='the support plane’s height in world mm (default: 0 when the anchor is '
-                                                        'declared flat on the support)')
+    parser.add_argument('--support-z', type=float, help='the support plane z = this in world mm: an override (default: fitted '
+                                                        'to the mesh, or z = 0 when the anchor was declared flat on the support)')
+    parser.add_argument('--fit-support', action='store_true',
+                        help='fit the support plane to the mesh even when the anchor was declared flat on the support')
+    parser.add_argument('--support-radius', type=float, default=supports.RADIUS_MM, metavar='MM',
+                        help=f'fit the support plane to the surface within this of where the cameras look (default '
+                             f'{supports.RADIUS_MM:g} mm)')
     parser.add_argument('--support-tolerance', type=float, default=SUPPORT_TOLERANCE_MM, metavar='MM',
                         help=f'how close to the support plane a face counts as on it (default {SUPPORT_TOLERANCE_MM:g} mm)')
     parser.add_argument('--remove-skirt', action='store_true',
@@ -92,6 +97,12 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
             print('cfcal mesh-clean: the session has no reconstruction; name the mesh’s component with --component '
                   f'(the solution has {ids or "none"}).', file=sys.stderr)
             return 2
+    if args.fit_support and args.support_z is not None:
+        print('cfcal mesh-clean: --fit-support and --support-z contradict each other: give one.', file=sys.stderr)
+        return 2
+    if args.support_radius <= 0:
+        print('cfcal mesh-clean: --support-radius must be positive.', file=sys.stderr)
+        return 2
     for name in ('support_tolerance', 'marker_thickness', 'max_hole_mm', 'skirt_max_mm'):
         if getattr(args, name) < 0:
             print(f'cfcal mesh-clean: --{name.replace("_", "-")} cannot be negative.', file=sys.stderr)
@@ -100,7 +111,7 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
                       support_z=args.support_z, support_tolerance_mm=args.support_tolerance, remove_markers=args.remove_markers,
                       marker_margin=args.marker_margin, marker_thickness_mm=args.marker_thickness, keep=args.keep,
                       max_hole_mm=args.max_hole_mm, cap_support=args.cap_support, remove_skirt=args.remove_skirt,
-                      skirt_max_mm=args.skirt_max_mm)
+                      skirt_max_mm=args.skirt_max_mm, fit_support=args.fit_support, support_radius_mm=args.support_radius)
     try:
         source_bytes = Path(mesh_path).read_bytes()
         mesh = meshes.load(mesh_path)
@@ -119,6 +130,21 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
         pipeline.append({'tool': 'cfcal mesh-clean', 'version': __version__, 'args': [str(a)[:256] for a in argv][:64]})
     recon['mesh'] = {'file': relative.as_posix(), 'sha256': meshes.sha256(data), 'frame': 'world', 'units': 'mm',
                      'triangles': int(len(result.mesh.faces)), 'bboxMm': meshes.bbox(result.mesh)}
+    found = result.support
+    if found is not None and found.method == 'fitted-support-plane':
+        # The world's up and the support frame, from the geometry (#226): recorded in the gauge, where validate reads it.
+        gauge = doc['solution']['gauge']
+        solve_ground = supports.solve_ground(doc)
+        gauge['ground'] = 'fitted-support-plane'
+        gauge['support'] = {**found.gauge(component), 'solveGround': solve_ground}
+    elif found is not None and doc['solution']['gauge'].get('ground') == 'fitted-support-plane':
+        # An earlier fit is replaced by an explicit plane: the gauge goes back to what the solve declared.
+        gauge = doc['solution']['gauge']
+        gauge['ground'] = supports.solve_ground(doc)
+        gauge.pop('support', None)
+    if found is not None:
+        issues = doc['solution']['issues']
+        issues[:] = [i for i in issues if i.get('code') not in ('support-not-planar', 'support-small')] + found.warnings
     extensions = doc.setdefault('extensions', {})
     extensions[EXTENSION] = {'source': {'file': str(Path(mesh_path).name), 'sha256': meshes.sha256(source_bytes)},
                              'operations': result.operations}
@@ -128,5 +154,8 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
           f'{recon["mesh"]["bboxMm"]["max"]} mm')
     for op in result.operations:
         print(f'  {op["op"]}: {op["summary"]}')
+    if found is not None:
+        for warning in found.warnings:
+            print(f'cfcal mesh-clean: WARNING ({warning["code"]}): {warning["message"]}', file=sys.stderr)
     print('Not validated: run cfcal validate on the output session before using the STL.')
     return 0

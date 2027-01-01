@@ -51,21 +51,26 @@ def _face_buffer(view: View, mesh: trimesh.Trimesh, scale: float, size: tuple[in
     return buffer
 
 
-def support_faces(mesh: trimesh.Trimesh, support_z: float | None, tolerance_mm: float = 1.0) -> np.ndarray:
-    if support_z is None:
+def support_faces(mesh: trimesh.Trimesh, support, tolerance_mm: float = 1.0) -> np.ndarray:
+    """The faces lying on the support plane and facing down into it (the footprint's cap). `support` is a cfcal.support.Support,
+    a world height z (the plane z = that), or None."""
+    if support is None:
         return np.zeros(len(mesh.faces), dtype=bool)
-    z = mesh.vertices[mesh.faces][:, :, 2]
-    return np.all(np.abs(z - support_z) <= tolerance_mm, axis=1) & (mesh.face_normals[:, 2] < -0.9)
+    if isinstance(support, (int, float)):
+        from cfcal.support import from_world_z
+        support = from_world_z(float(support), 'support-z')
+    height = support.height(mesh.vertices)[mesh.faces]
+    return np.all(np.abs(height) <= tolerance_mm, axis=1) & (mesh.face_normals @ support.normal < -0.9)
 
 
 def completeness(mesh: trimesh.Trimesh, views: list[View], crop: tuple[np.ndarray, np.ndarray] | None,
-                 support_z: float | None, samples: int = SAMPLES) -> dict:
+                 support, samples: int = SAMPLES) -> dict:
     """The share of the surface (inside `crop`, without faces on the support) seen from ≥ 2 and ≥ 1 cameras."""
     centres = mesh.triangles_center
     considered = np.ones(len(mesh.faces), dtype=bool)
     if crop is not None:
         considered &= np.all((centres >= crop[0]) & (centres <= crop[1]), axis=1)
-    on_support = support_faces(mesh, support_z) & considered
+    on_support = support_faces(mesh, support) & considered
     considered &= ~on_support
     area = mesh.area_faces
     total = float(area[considered].sum())

@@ -5,8 +5,13 @@ into the session's provenance and `extensions["cfcal.mesh-clean"]`:
 
 1. `crop`: keep the faces whose centroid is inside a box given in the world frame (`--crop`), or above the support plane
    (`--above-support`);
-2. `remove-support`: cut the mesh with the plane `--support-tolerance` above the support plane (z = 0 when the anchor is
-   declared flat on the support, else `--support-z`): the faces in or below it go, those crossing it are cut, and the cut
+0. `support-plane` (whenever a step below needs it): where the support plane is. By default it is fitted to the mesh itself
+   (cfcal.support, #226): no marker is assumed to lie on the support, and the plane may be tilted in the world frame (the
+   anchor's). The explicit overrides: `--support-z` (the plane z = that in the world frame), or the anchor declared flat on
+   the support (`cfcal solve --ground-anchor`, z = 0) unless `--fit-support` asks for the fit anyway. With a fitted plane every
+   step below works in the support frame (z up from the plane) and the cleaned mesh is put back into the world frame;
+2. `remove-support`: cut the mesh with the plane `--support-tolerance` above the support plane: the faces in or below it go,
+   those crossing it are cut, and the cut
    outline is carried straight down to the support plane, so the footprint is a flat loop on it even where the support is
    uneven or soft and the object sunk into it (#218; dropping whole faces left a jagged boundary off the plane that no cap
    closed);
@@ -32,7 +37,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import trimesh
 
-from cfcal import meshes
+from cfcal import meshes, support as supports
 from cfcal.markers import edge_mm, marker_key
 from cfcal.transforms import Pose
 
@@ -53,6 +58,8 @@ SKIRT_STEP_MM = 0.25
 #: SKIRT_SPAN_MM of height (a wall within about 6° of vertical): the skirt ends there.
 SKIRT_RATE = 0.1
 SKIRT_SPAN_MM = 1.0
+#: Vertices this close to a cut plane (mm) are put on it before the cut (see cut_and_wall).
+CUT_SNAP_MM = 0.01
 
 
 class CleanError(ValueError):
@@ -74,24 +81,46 @@ class Options:
     cap_support: bool = False
     remove_skirt: bool = False
     skirt_max_mm: float = SKIRT_MAX_MM
+    fit_support: bool = False
+    support_radius_mm: float = supports.RADIUS_MM
 
 
 @dataclass
 class Result:
     mesh: trimesh.Trimesh
     operations: list[dict] = field(default_factory=list)
+    support: supports.Support | None = None
 
     def summary(self) -> str:
         return '; '.join(op['summary'] for op in self.operations)
 
 
-def support_z(doc: dict, options: Options) -> float:
+def find_support(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) -> supports.Support:
+    """The support plane: --support-z, else the anchor declared on the support (unless --fit-support), else fitted."""
     if options.support_z is not None:
-        return float(options.support_z)
-    if ((doc.get('solution') or {}).get('gauge') or {}).get('ground') == 'anchor-on-support':
-        return 0.0
-    raise CleanError('The support plane is unknown: the solve did not declare the anchor flat on the support (cfcal solve '
-                     '--ground-anchor), so give its height with --support-z.')
+        return supports.from_world_z(options.support_z, 'support-z')
+    declared = supports.solve_ground(doc) == 'anchor-on-support'
+    if declared and not options.fit_support:
+        return supports.from_world_z(0.0, 'anchor-on-support')
+    try:
+        return supports.fit(mesh, doc, component, options.support_radius_mm)
+    except supports.SupportError as error:
+        raise CleanError(f'The support plane could not be found in the mesh: {error}') from None
+
+
+def support_summary(found: supports.Support) -> str:
+    if found.method == 'support-z':
+        return f'the support plane z = {_num(found.details["supportZMm"])} mm in the world frame, as given by --support-z'
+    if found.method == 'anchor-on-support':
+        return 'the support plane z = 0: the anchor was declared flat on the support (cfcal solve --ground-anchor)'
+    d = found.details
+    on = [m['marker'] for m in d['markers'] if m['onPlane']]
+    return (f'fitted the support plane to the mesh (RANSAC, then a trimmed least-squares fit on {d["points"]} points within '
+            f'{_num(d["radiusMm"])} mm of where the cameras look): RMS {d["rmsMm"]:.3f} mm, {d["inlierFraction"]:.0%} of the '
+            f'surface near the object on it, {d["tiltFromWorldZDeg"]:.2f}° from world z, its quarters within '
+            f'{d["spreadMm"]:.3f} mm and {d["spreadDeg"]:.2f}°; ' +
+            (f'{len(on)} marker card(s) lie on it ({", ".join(on)})' if on else 'no marker card lies on it')
+            + ''.join(f'. WARNING: {w["message"]}' for w in found.warnings))
 
 
 def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) -> Result:
@@ -100,7 +129,12 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
         raise CleanError('--remove-skirt follows the surface up from the support plane once the plane is removed: give '
                          '--remove-support as well.')
     needs_support = options.above_support or options.remove_support or options.cap_support
-    z0 = support_z(doc, options) if needs_support else None
+    found = find_support(mesh, doc, component, options) if needs_support else None
+    result.support = found
+    # A fitted plane: every step works in the support frame (z up from the plane, z0 = 0); the world crop box is applied in
+    # the world frame first. A world-z plane (--support-z, the anchor) keeps the world frame, z0 its height.
+    frame = found.world_from_support if found is not None and found.method == 'fitted-support-plane' else None
+    z0 = None if found is None else (0.0 if frame is not None else found.details['supportZMm'])
 
     def log(op: str, summary: str, **details):
         result.operations.append({'op': op, 'summary': summary, **details})
@@ -108,20 +142,36 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
     def faces_before() -> int:
         return len(result.mesh.faces)
 
+    if found is not None:
+        d = found.details
+        log('support-plane', support_summary(found), method=found.method,
+            **({'supportZMm': _num(z0)} if frame is None else
+               {'worldFromSupport': frame.to_json(), 'rmsMm': _num(d['rmsMm']), 'robustSigmaMm': _num(d['robustSigmaMm']),
+                'inlierFraction': _num(d['inlierFraction']), 'radiusMm': _num(d['radiusMm']), 'points': d['points'],
+                'tiltFromWorldZDeg': _num(d['tiltFromWorldZDeg']), 'spreadMm': _num(d['spreadMm']),
+                'spreadDeg': _num(d['spreadDeg']), 'planar': d['planar'], 'markers': d['markers'],
+                'warnings': [w['code'] for w in found.warnings]}))
+
     # 1. crop
     if options.crop is not None or options.above_support:
         lo = np.full(3, -np.inf) if options.crop is None else np.asarray(options.crop[0], float)
         hi = np.full(3, np.inf) if options.crop is None else np.asarray(options.crop[1], float)
-        if options.above_support:
+        if options.above_support and frame is None:
             lo[2] = max(lo[2], z0 - options.support_tolerance_mm)
         centroids = result.mesh.triangles_center
         inside = np.all((centroids >= lo) & (centroids <= hi), axis=1)
+        if options.above_support and frame is not None:
+            # The box is in the world frame; "above the support" is along the fitted plane's normal.
+            inside &= found.height(centroids) >= -options.support_tolerance_mm
         before = faces_before()
         result.mesh = meshes.keep_faces(result.mesh, inside)
         box = [[_num(v) for v in lo], [_num(v) for v in hi]]
         log('crop', f'crop to {box} (world mm): {before - len(result.mesh.faces)} of {before} faces outside',
             boxMm=box, removed=before - len(result.mesh.faces))
         _require_faces(result.mesh, 'the crop')
+
+    if frame is not None:
+        result.mesh = trimesh.Trimesh(frame.inverse().apply(result.mesh.vertices), result.mesh.faces, process=False)
 
     # 2. support plane
     if options.remove_support:
@@ -144,12 +194,17 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
         if not poses:
             raise CleanError('--remove-markers needs the solution’s marker poses (cfcal solve) in the reconstruction’s component.')
         sizes = {marker_key(m): edge_mm(m) for m in doc['markers']}
+
+        def placed(p) -> Pose:  # the marker in the frame the mesh is in now
+            pose = Pose.from_json(p['worldFromMarker'])
+            return frame.inverse() @ pose if frame is not None else pose
+
         removed_total, per_marker = np.zeros(len(result.mesh.faces), dtype=bool), {}
         tri = result.mesh.vertices[result.mesh.faces]
         for p in poses:
             key = marker_key(p)
             half = sizes[key] / 2 * (1 + 2 * options.marker_margin)
-            local = Pose.from_json(p['worldFromMarker']).inverse().apply(tri.reshape(-1, 3)).reshape(-1, 3, 3)
+            local = placed(p).inverse().apply(tri.reshape(-1, 3)).reshape(-1, 3, 3)
             on = np.all((np.abs(local[..., 0]) <= half) & (np.abs(local[..., 1]) <= half)
                         & (np.abs(local[..., 2]) <= options.marker_thickness_mm), axis=1)
             if on.any():
@@ -158,7 +213,7 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
         result.mesh = meshes.keep_faces(result.mesh, ~removed_total)
         # Cards lying on the support plane went with it (step 2): none of their faces is left to remove here.
         on_support = sorted(marker_key(p) for p in poses if options.remove_support
-                            and abs(Pose.from_json(p['worldFromMarker']).t[2] - z0) <= options.support_tolerance_mm)
+                            and abs(placed(p).t[2] - z0) <= options.support_tolerance_mm)
         note = (f'; {len(on_support)} of the {len(poses)} markers lie on the support plane and were removed with it'
                 if on_support else '')
         log('remove-markers', f'removed {int(removed_total.sum())} faces on {len(per_marker)} marker card(s) (the square + '
@@ -232,6 +287,12 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
         footprintPerimetersMm=[_num(meshes.loop_perimeter(result.mesh, loop), 3) for loop in footprint],
         footprintPoints=[len(loop) for loop in footprint],  # the ear clipping is about O(n²) in these
         leftOpen=[_num(p, 3) for p in sorted(left)], maxHoleMm=_num(options.max_hole_mm), strayBoundaryEdges=stray)
+
+    if frame is not None:
+        # Back into the world frame, as the STL holds it (float32): the turn moves vertices a hair, and two that were apart
+        # in the support frame can merge there, so the last two steps see the mesh as it will be written.
+        world = frame.apply(result.mesh.vertices).astype(np.float32).astype(np.float64)
+        result.mesh = trimesh.Trimesh(world, result.mesh.faces, process=False)
 
     # 7. degenerate triangles
     result.mesh, dropped = meshes.drop_degenerate(meshes.merged(result.mesh))
@@ -310,8 +371,14 @@ def skirt_height(profile: list[dict], step_mm: float = SKIRT_STEP_MM) -> tuple[f
 def cut_and_wall(mesh: trimesh.Trimesh, z0: float, z_cut: float) -> tuple[trimesh.Trimesh, int]:
     """The mesh above the plane z = z_cut, the outline of the cut carried straight down to the support plane z0 as vertical
     walls (their open bottom is the footprint, which --cap-support closes). Returns the mesh and the number of cut loops."""
+    # A vertex a hair off the plane makes two cut points on its edges closer than meshes.MERGE_MM, which merge into a pinch
+    # that no wall or cap closes (a carpet's pile rising to just above the cut at the object's wall, #226): such vertices are
+    # put on the plane first, a move of at most CUT_SNAP_MM.
+    vertices = mesh.vertices.copy()
+    near = np.abs(vertices[:, 2] - z_cut) < CUT_SNAP_MM
+    vertices[near, 2] = z_cut
     # trimesh's slice_faces_plane needs nothing beyond numpy (slice_mesh_plane imports shapely, not an approved dependency).
-    vertices, faces = trimesh.intersections.slice_faces_plane(mesh.vertices, mesh.faces, np.array([0.0, 0, 1]),
+    vertices, faces = trimesh.intersections.slice_faces_plane(vertices, mesh.faces, np.array([0.0, 0, 1]),
                                                              np.array([0.0, 0, z_cut]))[:2]
     if len(faces) == 0:
         return trimesh.Trimesh(np.zeros((0, 3)), np.zeros((0, 3), int), process=False), 0

@@ -71,7 +71,8 @@ def test_mesh_clean_leaves_the_object_closed_and_logs_every_operation(tmp_path):
     assert record['file'] == 'object.clean.stl' and record['units'] == 'mm' and record['frame'] == 'world'
     assert record['sha256'] == meshes.sha256((tmp_path / 'object.clean.stl').read_bytes())
     ops = {op['op']: op for op in out['extensions']['cfcal.mesh-clean']['operations']}
-    assert list(ops) == ['remove-support', 'remove-markers', 'keep', 'fill-holes', 'degenerate', 'winding']
+    assert list(ops) == ['support-plane', 'remove-support', 'remove-markers', 'keep', 'fill-holes', 'degenerate', 'winding']
+    assert ops['support-plane']['method'] == 'anchor-on-support' and out['solution']['gauge']['ground'] == 'anchor-on-support'
     assert ops['remove-markers']['markers'] == {f'tag36h11:{marker}': 12}
     # The other markers lie flat on the table: the support plane took them, and the log says so rather than a bare count.
     poses = [p for p in out['solution']['markerPoses'] if p['componentId'] == 0]
@@ -128,12 +129,15 @@ def test_mesh_clean_refuses_what_it_cannot_do_honestly(tmp_path):
     # The STL must sit in the output session's directory (sessions hold relative paths without "..").
     assert main(['mesh-clean', str(session), '-o', str(tmp_path / 'clean.json'), '--stl', str(tmp_path.parent / 'x.stl'),
                  '--mesh', str(tmp_path / 'dense.stl')]) == 2
-    # Without a declared ground, the support plane is unknown.
+    # Without a declared ground, the support plane is fitted to the mesh (#226), and --support-z overrides the fit.
     doc = json.loads(session.read_text())
     doc['solution']['gauge']['ground'] = 'none'
     session.write_text(json.dumps(doc))
-    assert clean(tmp_path, session, '--remove-support') == 2
+    assert clean(tmp_path, session, '--remove-support') == 0
+    assert read_session(tmp_path / 'clean.json')['solution']['gauge']['ground'] == 'fitted-support-plane'
     assert clean(tmp_path, session, '--remove-support', '--support-z', '0') == 0
+    assert read_session(tmp_path / 'clean.json')['solution']['gauge']['ground'] == 'none'
+    assert clean(tmp_path, session, '--remove-support', '--support-z', '0', '--fit-support') == 2
 
 
 def test_fix_winding_turns_an_inside_out_solid_outwards():
