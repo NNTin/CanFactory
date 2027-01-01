@@ -16,6 +16,7 @@ import pytest
 from cfcal.cli import main
 from cfcal.dense import Options as DenseOptions
 from cfcal.dense import fit_world_from_model, pose_screen
+from cfcal.dense.sim3 import ransac_sim3
 from cfcal.posesigma import camera_sigmas, screen
 from cfcal.session import read_session
 from cfcal.solve import solve
@@ -192,3 +193,34 @@ def test_fallback_b_through_the_cli(tmp_path):
     assert 'reprojection-dense' in details['required'] and 'alignment' not in details['required']
     report = (tmp_path / 'out.validation.md').read_text()
     assert '| `alignment` | *not checked* |' in report and report.count('| yes |') == len(details['required'])
+
+
+def test_an_undetermined_camera_cannot_pull_the_fit():
+    # The weak fallback: fewer than 3 cameras are well placed, so every camera is fitted, weighted by 1/σ². Cameras a and b
+    # (σ|t| 2 and 3 mm) and c (40 mm: weak, far above 3 × the median) sit exactly where the model puts them; d, covariance
+    # singular (no σ, weak), is 1.5 mm off, inside the RANSAC threshold (2 mm). Before #219's review fix d weighed 1, far
+    # above a's 0.25, and pulled the Sim3; now it weighs less than any placed camera.
+    rng = np.random.default_rng(3)
+    world = {i: rng.uniform(-300, 300, 3) for i in 'abcd'}
+    model = {i: (c - MODEL_T) * MODEL_SCALE for i, c in world.items()}
+    poses = {i: Pose(np.eye(3), world[i] + (np.array([1.5, 0, 0]) if i == 'd' else 0)) for i in world}
+    weak_screen = screen({'a': 2.0, 'b': 3.0, 'c': 40.0, 'd': None}, tolerance_mm=1.0)
+    assert set(weak_screen.weak) == {'c', 'd'}
+    assert weak_screen.weight('d') < min(weak_screen.weight(i) for i in 'abc')
+    fit, fitted, fallback, _ = fit_world_from_model(model, poses, weak_screen, DenseOptions(align_threshold_mm=2.0))
+    assert fallback and fitted == list('abcd') and fit.inliers.all()
+
+    def worst(sim3):
+        return max(float(np.linalg.norm(sim3.apply(model[i][None])[0] - world[i])) for i in 'abc')
+
+    # d at weight 1 (the old behaviour) against the others' 1/σ².
+    old = ransac_sim3([model[i] for i in 'abcd'], [poses[i].t for i in 'abcd'], 2.0,
+                      weights=[0.25, 1 / 9, 1 / 1600, 1.0])
+    assert worst(fit.sim3) < 0.2 * worst(old.sim3), (worst(fit.sim3), worst(old.sim3))
+
+
+def test_the_incomplete_hint_under_fallback_b_names_reprojection_dense():
+    from cfcal.commands.run import incomplete_hint
+    hint = incomplete_hint(['reprojection-dense'])
+    assert 'reprojection-dense' in hint and 'fallback B' in hint and 'for alignment' not in hint
+    assert 'for alignment' in incomplete_hint(['alignment']) and 'npm ci' in incomplete_hint(['alignment', 'mesh-integrity'])

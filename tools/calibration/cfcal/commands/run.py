@@ -319,6 +319,25 @@ def _mesh_clean(args, paths: Paths, log: Log) -> None:
         raise Stop('mesh-clean', code, 'cfcal mesh-clean failed (its message is above).', 'See the reconstruction-validation skill.')
 
 
+#: What each required check needs when it could not run, for the INCOMPLETE stop's hint.
+MISSING_HINTS = {
+    'alignment': 'a dense step (cfcal dense, option A) for alignment',
+    # Required in alignment's place under fallback B (#213): the dense step must record its feature tracks' reprojection.
+    'reprojection-dense': ('a dense step that records its feature tracks\' reprojection error for reprojection-dense '
+                           '(required under fallback B; extensions["cfcal.dense"].sparse.meanReprojectionErrorPx: re-run '
+                           'from dense)'),
+    'mesh-integrity': 'npm ci for mesh-integrity',
+    'completeness': 'a dense model (--model) for completeness',
+}
+
+
+def incomplete_hint(missing: list[str]) -> str:
+    """The INCOMPLETE stop's advice, naming what only the missing required checks need."""
+    needs = [MISSING_HINTS.get(c, f'what {c} needs (its message in the report)') for c in missing]
+    return ('It is not validated. Supply what is missing (' + ('; '.join(needs) or 'see the report') +
+            ') and run again from the step that provides it.')
+
+
 def _validate(args, paths: Paths, log: Log) -> None:
     doc = _session(paths.cleaned, 'validate')
     argv = ['validate', str(paths.cleaned), '-o', str(paths.validated)]
@@ -352,8 +371,7 @@ def _validate(args, paths: Paths, log: Log) -> None:
                        '"When a result must not be used").')
         missing = [c['id'] for c in checks if c['status'] == 'not_checked' and c['id'] in required_checks(validated)]
         raise Stop('validate', 3, 'Validation INCOMPLETE: required checks not_checked: ' + ', '.join(missing) +
-                   f'. Report: {paths.report}', 'It is not validated. Supply what is missing (a dense step for alignment, '
-                   'npm ci for mesh-integrity) and run again from the step that provides it.')
+                   f'. Report: {paths.report}', incomplete_hint(missing))
     if code:
         raise Stop('validate', code, 'cfcal validate could not run (its message is above).', '')
 
