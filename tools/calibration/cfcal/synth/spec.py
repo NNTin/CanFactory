@@ -75,7 +75,23 @@ OPTIONAL: dict[str, object] = {
     # sharpenSigmaPx (the halo a phone's sharpening leaves at edges), then a JPEG round trip at jpegQuality (0: none).
     'realism': {'printGrain': 0, 'grainMm': 0.08, 'halftonePitchMm': 0, 'inkCoverage': 1, 'sharpenAmount': 0,
                 'sharpenSigmaPx': 1.0, 'jpegQuality': 0},
+    # A real shoot's corner errors (#212), for the observations-only mode: what makes its corners fit worse than their stated
+    # σ, and worse on the large tags than on the small ones (the rendered mode's print and phone effects are `realism`).
+    'cornerErrors': {
+        # How the observations state their corner σ: 'noise' (cornerSigmaPx = cornerNoisePx for every tag) or 'detect' (cfcal
+        # detect's model: σ ∝ 1/√edge, cornerNoisePx at a 30 px edge). With 'detect' each tag's corner noise is its stated σ.
+        'statedSigma': 'noise',
+        # Unmodelled corner error (px per axis), not in cornerSigmaPx: JPEG blocking, print grain, halftone. It does not shrink
+        # with the tag's size, so it is many × the stated σ of a large tag.
+        'floorPx': 0,
+        # Cards that are not flat (soft or uneven supports, paper lifting off the card): each marker's corners are moved out of
+        # its plane by a twist, c0 and c2 by +h, c1 and c3 by −h, h uniform in ±warpMm per marker. No plane absorbs it.
+        'warpMm': 0,
+    },
 }
+
+#: The reference edge (px) of the 'detect' σ model: a tag of this edge gets cornerNoisePx (cfcal.detect.quality.SIGMA_MODEL).
+DETECT_REF_EDGE_PX = 30.0
 
 PRESETS: dict[str, dict] = {
     'ring': _RING,
@@ -332,6 +348,15 @@ def check_spec(spec: dict) -> None:
         if entry['marker'] in seen:
             raise SpecError(f"misprinted lists marker {entry['marker']} twice.")
         seen.add(entry['marker'])
+    errors = option(spec, 'cornerErrors')
+    if not isinstance(errors, dict) or set(errors) != set(OPTIONAL['cornerErrors']):
+        raise SpecError(f"cornerErrors takes exactly {sorted(OPTIONAL['cornerErrors'])}.")
+    if errors['statedSigma'] not in ('noise', 'detect'):
+        raise SpecError("cornerErrors.statedSigma must be 'noise' or 'detect'.")
+    _number(errors['floorPx'], 'cornerErrors.floorPx', 0, 20)
+    _number(errors['warpMm'], 'cornerErrors.warpMm', 0, 50)
+    if obs['render'] and errors != OPTIONAL['cornerErrors']:
+        raise SpecError('cornerErrors applies to the observations-only mode (observations.render false).')
     ids = spec['ids']
     if ids != 'random':
         if not isinstance(ids, list) or len(ids) != total or len(set(ids)) != total:

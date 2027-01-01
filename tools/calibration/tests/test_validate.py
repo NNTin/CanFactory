@@ -377,11 +377,12 @@ def test_the_report_directory_is_created_before_anything_is_written(tmp_path):
     assert not (tmp_path / 'out2.json').exists()  # no session without its report
 
 
-@pytest.mark.parametrize('flags, refine, ground', [
-    (['--refine-intrinsics', '--ground-anchor'], True, True),
-    ([], False, False),
+@pytest.mark.parametrize('flags, refine, ground, square', [
+    (['--refine-intrinsics', '--ground-anchor'], True, True, True),
+    (['--refine-intrinsics', '--free-aspect'], True, False, False),
+    ([], False, False, True),
 ])
-def test_the_holdout_resolves_with_the_original_solve_options(tmp_path, monkeypatch, flags, refine, ground):
+def test_the_holdout_resolves_with_the_original_solve_options(tmp_path, monkeypatch, flags, refine, ground, square):
     import cfcal.validation as validation
 
     session = fixture('ring-seed-1', tmp_path)
@@ -396,9 +397,10 @@ def test_the_holdout_resolves_with_the_original_solve_options(tmp_path, monkeypa
     monkeypatch.setattr(validation, 'solve', spy)
     _, checks, doc = run(session, tmp_path / 'out.json', '--no-mesh-gate')
     assert len(seen) == 2
-    assert all(o.refine_intrinsics is refine and o.ground is ground for o in seen)
+    assert all(o.refine_intrinsics is refine and o.ground is ground and o.square_pixels is square for o in seen)
     used = doc['extensions']['cfcal.validate']['holdout']['solveOptions']
     assert used['refineIntrinsics'] is refine and used['groundAnchor'] is ground and 'provenance' in used['source']
+    assert used['squarePixels'] is square
     assert f'intrinsics refined {"yes" if refine else "no"}' in checks['holdout-marker-distance']['message']
 
 

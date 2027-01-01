@@ -176,15 +176,19 @@ def original_solve_options(doc: dict) -> dict:
     solver = sol.get('solver') or {}
     ground = sol['gauge'].get('ground') == 'anchor-on-support'
     refine = bool(solver.get('refinedIntrinsics'))
+    # A self-calibration records whether it tied fx = fy (#216); one from before that option refined them apart.
+    square = bool(solver.get('squarePixels', False)) if refine else True
     source = 'solution.solver and solution.gauge'
     for entry in reversed(doc.get('provenance') or []):
         if entry.get('tool') == 'cfcal' and entry.get('step') == 'solve':
             args = entry.get('args') or []
             refine = refine or '--refine-intrinsics' in args
+            if '--refine-intrinsics' in args and not solver.get('refinedIntrinsics'):
+                square = '--free-aspect' not in args  # undone, so not recorded: as asked
             ground = ground or '--ground-anchor' in args
             source = 'the last cfcal solve (its provenance args), solution.solver and solution.gauge'
             break
-    out = {'groundAnchor': ground, 'refineIntrinsics': refine, 'source': source}
+    out = {'groundAnchor': ground, 'refineIntrinsics': refine, 'squarePixels': square, 'source': source}
     if solver.get('tool') != 'cfcal solve':
         out['note'] = (f'The solution is from {solver.get("tool", "an unknown solver")!r}, not cfcal solve: the re-solves use '
                        'cfcal solve with these options.')
@@ -209,7 +213,7 @@ def holdout(doc: dict, component: int, count: int, tol: Tolerances) -> tuple[dic
     rows, skipped = [], []
     used = original_solve_options(doc)
     options = SolveOptions(anchor=int(anchor.split(':')[1]), ground=used['groundAnchor'],
-                           refine_intrinsics=used['refineIntrinsics'])
+                           refine_intrinsics=used['refineIntrinsics'], square_pixels=used['squarePixels'])
     for key in candidates:
         trial = copy.deepcopy(doc)
         for name in ('solution', 'reconstruction', 'validation'):

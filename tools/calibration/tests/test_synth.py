@@ -372,6 +372,7 @@ def test_the_original_presets_leave_the_optional_keys_out():
         assert not set(OPTIONAL) & set(PRESETS[name])
         spec = resolve_spec(name)
         assert option(spec, 'observations') == OPTIONAL['observations'] and option(spec, 'misprinted') == []
+        assert option(spec, 'realism') == OPTIONAL['realism'] and option(spec, 'cornerErrors') == OPTIONAL['cornerErrors']
     for name in ('metric', 'metric-mixed', 'ippe-trap', 'large'):
         assert resolve_spec(name)['observations']['render'] is False
 
@@ -403,6 +404,48 @@ def test_corner_noise_and_outliers_are_what_the_spec_says():
     assert 0.47 < np.concatenate(inlier_errors).std() < 0.53
     assert 0.2 < len(outlier_max) / len(noisy['observations']) < 0.4
     assert all(1.0 < m < 4 + 4 * 0.5 for m in outlier_max)
+
+
+def test_corner_errors_state_detects_sigma_add_an_unstated_floor_and_twist_the_cards():
+    """spec.cornerErrors (#212): 'detect' states σ ∝ 1/√edge and draws each tag's noise with it; floorPx is noise cornerSigmaPx
+    does not state; warpMm moves c0, c2 out of the card's plane by +h and c1, c3 by −h."""
+    from cfcal.markers import corner_model
+    from cfcal.synth.generate import warped_corners
+    base = {'render': False, 'cornerNoisePx': 0, 'maxDistanceMm': 0, 'outliers': {'fraction': 0, 'shiftPx': [1, 7]}}
+    none = {'statedSigma': 'noise', 'floorPx': 0, 'warpMm': 0}
+
+    def session(obs, errors):
+        return generated(resolve_spec('metric', {'observations': {**base, **obs}, 'cornerErrors': errors}), 3).session
+
+    clean = session({}, none)
+    exact = {(o['imageId'], o['markerId']): np.array(o['corners']) for o in clean['observations']}
+    stated = session({'cornerNoisePx': 0.1}, {**none, 'statedSigma': 'detect'})
+    z = []
+    for o in stated['observations']:
+        assert o['cornerSigmaPx'] == pytest.approx(0.1 * np.sqrt(30 / o['edgePx']), rel=2e-3)
+        z.append((np.array(o['corners']) - exact[(o['imageId'], o['markerId'])]).ravel() / o['cornerSigmaPx'])
+    assert 0.93 < np.concatenate(z).std() < 1.07
+    floor = session({}, {**none, 'floorPx': 0.3})
+    d = np.concatenate([(np.array(o['corners']) - exact[(o['imageId'], o['markerId'])]).ravel() for o in floor['observations']])
+    assert 0.28 < d.std() < 0.32 and all('cornerSigmaPx' not in o for o in floor['observations'])
+    twisted = session({}, {**none, 'warpMm': 2.0})
+    warps = [m['warpMm'] for m in twisted['extensions']['cfcal.synth']['markers']]
+    assert all(abs(w) <= 2.0 for w in warps) and np.std(warps) > 0.3
+    assert 'warpMm' not in clean['extensions']['cfcal.synth']['markers'][0]
+    moved = max(np.abs(np.array(o['corners']) - exact[(o['imageId'], o['markerId'])]).max() for o in twisted['observations'])
+    assert moved > 0.5
+    assert np.allclose(warped_corners(50, 1.5) - corner_model(50), [[0, 0, 1.5], [0, 0, -1.5], [0, 0, 1.5], [0, 0, -1.5]])
+    assert not validate(twisted)
+
+
+def test_corner_errors_are_for_the_observations_only_mode():
+    with pytest.raises(SpecError, match='observations-only'):
+        resolve_spec('ring', {'cornerErrors': {'statedSigma': 'noise', 'floorPx': 0.1, 'warpMm': 0}})
+    with pytest.raises(SpecError, match='statedSigma'):
+        resolve_spec('metric', {'cornerErrors': {'statedSigma': 'exact', 'floorPx': 0, 'warpMm': 0}})
+    with pytest.raises(SpecError, match='cornerErrors.floorPx'):
+        resolve_spec('metric', {'cornerErrors': {'floorPx': -1}})
+    assert resolve_spec('metric', {'cornerErrors': {'floorPx': 0.2}})['cornerErrors'] == {'statedSigma': 'noise', 'floorPx': 0.2, 'warpMm': 0}
 
 
 def test_geometric_visibility_agrees_with_the_renderer():

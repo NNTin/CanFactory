@@ -21,7 +21,7 @@ from cfcal.markers import corner_model, signed_area
 from cfcal.session import dumps, provenance_entry, validate, SessionError
 from cfcal.synth.render import Frame, Rays, render
 from cfcal.synth.scene import Scene, build_scene
-from cfcal.synth.spec import PlacementError, SpecError, option
+from cfcal.synth.spec import DETECT_REF_EDGE_PX, PlacementError, SpecError, option
 from cfcal.transforms import Pose, _clean
 
 limit_opencv_threads()
@@ -58,8 +58,14 @@ def generate(spec: dict, seed: int, preset: str = 'custom', args: list[str] | No
     camera = Camera(width, height, spec['camera']['focalPx'], spec['camera']['focalPx'],
                     (width - 1) / 2 + offset[0], (height - 1) / 2 + offset[1], tuple(spec['camera']['distortion']))
     options = option(spec, 'observations')
+    errors = option(spec, 'cornerErrors')
     rendered = options['render']
-    perturbed = options['cornerNoisePx'] > 0 or options['outliers']['fraction'] > 0
+    perturbed = options['cornerNoisePx'] > 0 or options['outliers']['fraction'] > 0 or errors['floorPx'] > 0
+    # spec.cornerErrors.warpMm: each marker's twist (mm), from its own stream so that the layout's and the noise's draws stay as they were.
+    warp = {}
+    if errors['warpMm'] > 0:
+        warp_rng = np.random.default_rng([seed, 212])
+        warp = {m.id: float(warp_rng.uniform(-errors['warpMm'], errors['warpMm'])) for m in sorted(scene.markers, key=lambda m: m.id)}
     rays = Rays(camera, spec['render']['supersample']) if rendered else None
     deg = spec['degradations']
 
@@ -69,9 +75,9 @@ def generate(spec: dict, seed: int, preset: str = 'custom', args: list[str] | No
         image_id = f'IMG_{i:04d}'
         image_rng = np.random.default_rng([seed, i])
         if not rendered:
-            seen = _observe_geometric(scene, camera, scene_from_camera, image_id, options['maxDistanceMm'])
+            seen = _observe_geometric(scene, camera, scene_from_camera, image_id, options['maxDistanceMm'], warp)
             if perturbed:
-                seen = _perturb(seen, np.random.default_rng([seed, i, 1]), options)
+                seen = _perturb(seen, np.random.default_rng([seed, i, 1]), options, errors)
             images.append({'id': image_id, 'file': f'{IMAGE_DIR}/{image_id}.png', 'cameraId': CAMERA_ID, 'width': width, 'height': height})
             synth_images.append({'imageId': image_id, 'cluster': cluster, 'sceneFromCamera': scene_from_camera.to_json(), 'rendered': False})
             for obs in seen:
@@ -127,7 +133,8 @@ def generate(spec: dict, seed: int, preset: str = 'custom', args: list[str] | No
                 entry['outlierShiftPx'] = _clean(obs['outlierShiftPx'], 6)
             synth_observations.append(entry)
 
-    result.session = _session(spec, seed, preset, args, scene, camera, images, observations, synth_images, synth_observations, result)
+    result.session = _session(spec, seed, preset, args, scene, camera, images, observations, synth_images, synth_observations, result,
+                              warp)
     result.session['extensions']['cfcal.synth']['layoutAttempt'] = attempt
     issues = validate(result.session)
     if issues:
@@ -186,7 +193,8 @@ def _observe(scene: Scene, frame: Frame, camera: Camera, scene_from_camera: Pose
 VISIBILITY_GRID = 6
 
 
-def _observe_geometric(scene: Scene, camera: Camera, scene_from_camera: Pose, image_id: str, max_distance: float = 0) -> list[dict]:
+def _observe_geometric(scene: Scene, camera: Camera, scene_from_camera: Pose, image_id: str, max_distance: float = 0,
+                       warp: dict | None = None) -> list[dict]:
     """The observations of one image without rendering it (spec.observations.render false): the same rules as `_observe`,
     with the visible fraction from rays cast to a grid of points on each black square, through the renderer's own surfaces,
     back faces and coplanar rule."""
@@ -215,7 +223,8 @@ def _observe_geometric(scene: Scene, camera: Camera, scene_from_camera: Pose, im
                 at = e + t[:, None] * (p - e)
                 hit &= other.inside(at[:, 0], at[:, 1])
             hidden |= hit
-        obs = _observation(scene, index, 1 - hidden.mean(), camera, scene_from_camera, image_id, max_distance)
+        obs = _observation(scene, index, 1 - hidden.mean(), camera, scene_from_camera, image_id, max_distance,
+                           (warp or {}).get(marker.id, 0.0))
         if obs:
             out.append(obs)
     out.sort(key=lambda o: o['marker'].id)
@@ -223,13 +232,13 @@ def _observe_geometric(scene: Scene, camera: Camera, scene_from_camera: Pose, im
 
 
 def _observation(scene: Scene, index: int, fraction: float, camera: Camera, scene_from_camera: Pose, image_id: str,
-                 max_distance: float = 0) -> dict | None:
+                 max_distance: float = 0, warp_mm: float = 0.0) -> dict | None:
     """Marker surface `index`'s observation in an image, if the image sees it (MIN_VISIBLE, the corners in the image,
-    MIN_EDGE_PX, facing the camera, and within max_distance when that is > 0)."""
+    MIN_EDGE_PX, facing the camera, and within max_distance when that is > 0). `warp_mm` twists the card (spec.cornerErrors)."""
     marker = scene.markers[scene.surfaces[index].marker]
     if max_distance > 0 and np.linalg.norm(scene_from_camera.t - marker.scene_from_marker.t) > max_distance:
         return None
-    points = scene_from_camera.inverse().apply(marker.scene_from_marker.apply(corner_model(marker.size_mm)))
+    points = scene_from_camera.inverse().apply(marker.scene_from_marker.apply(warped_corners(marker.size_mm, warp_mm)))
     if fraction < MIN_VISIBLE or np.any(points[:, 2] <= 0):
         return None
     corners = camera.project(points)
@@ -252,16 +261,31 @@ def _observation(scene: Scene, index: int, fraction: float, camera: Camera, scen
     return {'session': session, 'marker': marker, 'surface': index, 'corners': corners, 'visible': float(fraction), 'viewAngle': angle}
 
 
-def _perturb(seen: list[dict], rng: np.random.Generator, options: dict) -> list[dict]:
-    """spec.observations: Gaussian noise of cornerNoisePx on every corner, then a fraction made outliers (one corner moved
-    by shiftPx). Recorded per observation; the inlier σ becomes cornerSigmaPx. A nearly edge-on tag whose corners the noise
-    turns anticlockwise is dropped, as no detector would decode it."""
-    sigma = options['cornerNoisePx']
+def warped_corners(size_mm: float, warp_mm: float = 0.0) -> np.ndarray:
+    """The corner model of a card twisted by warp_mm (spec.cornerErrors.warpMm): c0 and c2 lifted by it, c1 and c3 lowered."""
+    X = corner_model(size_mm)
+    if warp_mm:
+        X = X + np.outer([1, -1, 1, -1], [0, 0, warp_mm])
+    return X
+
+
+def _perturb(seen: list[dict], rng: np.random.Generator, options: dict, errors: dict | None = None) -> list[dict]:
+    """spec.observations: Gaussian noise of cornerNoisePx on every corner (spec.cornerErrors 'detect': of cornerNoisePx ×
+    √(30 px / edge), detect's σ model), then a fraction made outliers (one corner moved by shiftPx). Recorded per observation;
+    the inlier σ becomes cornerSigmaPx. spec.cornerErrors.floorPx adds noise that cornerSigmaPx does not state. A nearly edge-on tag
+    whose corners the noise turns anticlockwise is dropped, as no detector would decode it."""
+    errors = errors or {'statedSigma': 'noise', 'floorPx': 0, 'warpMm': 0}
     kept = []
     for obs in seen:
+        sigma = options['cornerNoisePx']
+        if errors['statedSigma'] == 'detect' and sigma > 0:
+            edge = float(np.mean(np.linalg.norm(obs['corners'] - np.roll(obs['corners'], -1, axis=0), axis=1)))
+            sigma = sigma * math.sqrt(DETECT_REF_EDGE_PX / edge)
         corners = obs['corners'].copy()
         if sigma > 0:
             corners = corners + rng.normal(0.0, sigma, corners.shape)
+        if errors['floorPx'] > 0:
+            corners = corners + rng.normal(0.0, errors['floorPx'], corners.shape)
         obs['outlierShiftPx'] = 0.0
         if options['outliers']['fraction'] > 0 and rng.random() < options['outliers']['fraction']:
             shift = rng.uniform(*options['outliers']['shiftPx'])
@@ -274,7 +298,7 @@ def _perturb(seen: list[dict], rng: np.random.Generator, options: dict) -> list[
         kept.append(obs)
         if sigma > 0:
             obs['session'] = {**{k: v for k, v in obs['session'].items() if k not in ('used', 'edgePx', 'flags')},
-                              'cornerSigmaPx': sigma,
+                              'cornerSigmaPx': _clean(sigma, 6),
                               **{k: obs['session'][k] for k in ('edgePx', 'flags', 'used') if k in obs['session']}}
     return kept
 
@@ -361,7 +385,7 @@ def _stl(vertices: np.ndarray, triangles: np.ndarray) -> bytes:
 
 
 def _session(spec, seed, preset, args, scene: Scene, camera: Camera, images, observations, synth_images, synth_observations,
-             result: Result) -> dict:
+             result: Result, warp: dict | None = None) -> dict:
     if not observations:
         raise SpecError('No image observes any marker: move the cameras closer or use larger markers.')
     components = _components(scene, observations)
@@ -392,7 +416,7 @@ def _session(spec, seed, preset, args, scene: Scene, camera: Camera, images, obs
         marker = by_id[o['markerId']]
         world_from_camera = w_from_s @ scene_cameras[o['imageId']]
         world_from_marker = w_from_s @ marker.scene_from_marker
-        projected = camera.project_world(world_from_camera, world_from_marker.apply(corner_model(marker.size_mm)))
+        projected = camera.project_world(world_from_camera, world_from_marker.apply(warped_corners(marker.size_mm, (warp or {}).get(marker.id, 0.0))))
         exact.append(np.linalg.norm(projected - np.asarray(o['corners']), axis=1))
     residuals = np.concatenate(exact)
 
@@ -453,7 +477,8 @@ def _session(spec, seed, preset, args, scene: Scene, camera: Camera, images, obs
             'worldFromScene': world_from_scene,
             'object': {**scene.object, 'componentId': object_component},
             'markers': [{'markerId': m.id, 'layout': m.layout, 'cluster': m.cluster, 'sceneFromMarker': m.scene_from_marker.to_json(),
-                         **({'printedMm': m.size_mm} if m.registered_mm is not None else {})}
+                         **({'printedMm': m.size_mm} if m.registered_mm is not None else {}),
+                         **({'warpMm': _clean(warp[m.id], 6)} if warp else {})}
                         for m in sorted(scene.markers, key=lambda m: m.id)],
             'images': synth_images,
             'observations': synth_observations,

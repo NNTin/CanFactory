@@ -7,7 +7,8 @@ where X_k(s) is the canonical corner model (cfcal.markers.corner_model), s_j the
 gauge freedoms are fixed by holding each component's anchor marker at the identity (it has no parameters).
 
 Parameters, in this order: each free image's [φ, c] (worldFromCamera: R = exp([φ]×)·R₀, c the camera centre, mm), each free
-marker's [φ, t] (worldFromMarker), each refined camera's [fx, fy, cx, cy, k1, k2, p1, p2] (k3 held), and each free λ_j. Rotations are
+marker's [φ, t] (worldFromMarker), each refined camera's [fx, fy, cx, cy, k1, k2, p1, p2] (k3 held; with square pixels, #216,
+[f, cx, cy, k1, k2, p1, p2] and fx = fy = f), and each free λ_j. Rotations are
 rebased (R₀ ← R, φ ← 0) after every optimisation, so the Jacobian at the solution, and the covariance taken from it, are in
 the schema's σ convention: δ about the world axes.
 
@@ -30,6 +31,9 @@ from cfcal.transforms import Pose
 
 #: The intrinsics a self-calibration refines; k3 is held at its value (it is rarely determined by marker views).
 INTRINSICS = ('fx', 'fy', 'cx', 'cy', 'k1', 'k2', 'p1', 'p2')
+#: With square pixels (fx = fy = f, #216): the parameters, and for each of INTRINSICS the one it is.
+SQUARE_INTRINSICS = ('f', 'cx', 'cy', 'k1', 'k2', 'p1', 'p2')
+SQUARE_OF = (0, 0, 1, 2, 3, 4, 5, 6)
 #: LSMR's inner tolerances: its defaults (1e-6) end the inner solves early and the trust region then stalls.
 LSMR_OPTIONS = {'atol': 1e-12, 'btol': 1e-12, 'maxiter': 5000}
 #: Huber by reweighting: at most this many weighted solves, until no weight moves by more than the tolerance.
@@ -60,7 +64,7 @@ class Problem:
 
     def __init__(self, observations: list[Observation], cameras: dict[str, Camera], sizes: dict[str, float],
                  world_from_camera: dict[str, Pose], world_from_marker: dict[str, Pose], free_images, free_markers,
-                 free_intrinsics=(), scale_markers=(), scales: dict[str, float] | None = None):
+                 free_intrinsics=(), scale_markers=(), scales: dict[str, float] | None = None, square_pixels: bool = False):
         self.obs = observations
         self.cameras = dict(cameras)
         self.world_from_camera = dict(world_from_camera)
@@ -68,6 +72,8 @@ class Problem:
         self.free_images = list(free_images)
         self.free_markers = list(free_markers)
         self.free_intrinsics = list(free_intrinsics)
+        self.square_pixels = bool(square_pixels)
+        self.cam_width = len(SQUARE_INTRINSICS) if self.square_pixels else len(INTRINSICS)
         # λ per marker: free for scale_markers; any other marker's λ in `scales` is held (1 by default).
         self.scales = {k: float(v) for k, v in (scales or {}).items()}
 
@@ -103,7 +109,7 @@ class Problem:
         for k in self.free_intrinsics:
             if k in cam_index:
                 self.cam_col[cam_index[k]] = start
-                start += len(INTRINSICS)
+                start += self.cam_width
         self.scale_free = [k for k in marker_ids if k in set(scale_markers)]
         self.mk_scale_col = np.full(len(marker_ids), -1)
         for k in self.scale_free:
@@ -149,8 +155,8 @@ class Problem:
         K = self.k0.copy()
         free = self.cam_col >= 0
         if free.any():
-            cols = self.cam_col[free][:, None] + np.arange(len(INTRINSICS))
-            K[free] = x[cols]
+            cols = self.cam_col[free][:, None] + np.arange(self.cam_width)
+            K[free] = x[cols][:, SQUARE_OF] if self.square_pixels else x[cols]
         lam = self.lambda0.copy()
         free = self.mk_scale_col >= 0
         lam[free] = x[self.mk_scale_col[free]]
@@ -185,7 +191,10 @@ class Problem:
         x = self.x0()
         for n in range(len(self._cams)):
             if self.cam_col[n] >= 0:
-                x[self.cam_col[n]:self.cam_col[n] + len(INTRINSICS)] = self.k0[n]
+                k = self.k0[n]
+                if self.square_pixels:  # a start with fx ≠ fy ties at their mean
+                    k = np.concatenate([[(k[0] + k[1]) / 2], k[2:]])
+                x[self.cam_col[n]:self.cam_col[n] + self.cam_width] = k
         return x
 
     # --- the model ------------------------------------------------------------------------------------------------------
@@ -253,6 +262,8 @@ class Problem:
             ki[..., 0, 5], ki[..., 1, 5] = fx * xn * r2 * r2, fy * yn * r2 * r2
             ki[..., 0, 6], ki[..., 1, 6] = fx * 2 * xn * yn, fy * (r2 + 2 * yn * yn)
             ki[..., 0, 7], ki[..., 1, 7] = fx * (r2 + 2 * xn * xn), fy * 2 * xn * yn
+            if self.square_pixels:
+                ki = np.concatenate([ki[..., :1] + ki[..., 1:2], ki[..., 2:]], axis=-1)
             blocks['cam'] = ki * w
         if self.is_scaled.any() or scale_all:
             RmX0 = np.einsum('nij,nkj->nki', Rm, self.X0)
@@ -373,7 +384,12 @@ class Problem:
             return [(k, int(c), 6) for k, c in zip(self._markers, self.mk_col) if c >= 0]
         if kind == 'scale':
             return [(k, int(c), 1) for k, c in zip(self._markers, self.mk_scale_col) if c >= 0]
-        return [(k, int(c), len(INTRINSICS)) for k, c in zip(self._cams, self.cam_col) if c >= 0]
+        return [(k, int(c), self.cam_width) for k, c in zip(self._cams, self.cam_col) if c >= 0]
+
+    def intrinsics_sigma(self, sd: np.ndarray) -> np.ndarray:
+        """A camera block's σ in INTRINSICS order (fx and fy both σ(f) with square pixels)."""
+        sd = np.asarray(sd, dtype=float)
+        return sd[list(SQUARE_OF)] if self.square_pixels else sd
 
 
 def diagonal_blocks(lu, n: int, spans: list[tuple[int, int]], batch: int = 600) -> list[np.ndarray]:

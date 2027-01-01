@@ -83,7 +83,7 @@ before it writes it, and refuses otherwise. `cfcal validate FILE` checks any of 
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | detect | `cfcal detect PHOTOS… --inventory INV -o detect.json [--camera CAM]` | photos, inventory | `observations`, `images`, `cameras` | `apriltag-detection` | exit ≠ 0; no usable observation |
 | 2 | intrinsics | `cfcal intrinsics apply PROFILE detect.json -o intrinsics.json` (or `board`, or `--camera` in 1, or the EXIF estimate) | detect.json | `cameras` | `camera-calibration` | the profile does not hold (exit 2); no camera decision made |
-| 3 | solve | `cfcal solve SESSION -o solve.json [--anchor ID] [--ground-anchor] [--refine-intrinsics]` | observations, cameras | `solution` (poses, σ, issues) | `marker-reconstruction` | exit ≠ 0; an `error` issue; `disconnected-components` (decide) |
+| 3 | solve | `cfcal solve SESSION -o solve.json [--anchor ID] [--ground-anchor] [--refine-intrinsics [--free-aspect]]` | observations, cameras | `solution` (poses, σ, issues) | `marker-reconstruction` | exit ≠ 0; an `error` issue; `disconnected-components` (decide) |
 | 4 | dense | `cfcal dense solve.json --images PHOTOS -o dense/ [--fixed-poses]` | solution, photos | `reconstruction` (alignment, mesh), `dense/mesh.stl` | `dense-reconstruction` | exit ≠ 0 (try fallback B once) |
 | 5 | mesh-clean | `cfcal mesh-clean dense/session.json -o dense/cleaned.json --stl dense/object.stl --remove-markers [--remove-support --remove-skirt --cap-support]` | reconstruction.mesh | the cleaned `object.stl` in `reconstruction.mesh` | `reconstruction-validation` | exit ≠ 0 |
 | 6 | validate | `cfcal validate dense/cleaned.json -o dense/validated.json --model dense/<validateModel> [--expect …]` | everything above | `validation.checks[]`, `validated.validation.md` | `reconstruction-validation` | exit 1 (FAIL) or 3 (INCOMPLETE) |
@@ -110,7 +110,7 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | Flags | Step |
 | --- | --- |
 | `--camera FILE` \| `--profile NAME` \| `--exif-estimate` (exactly one; required) | 1–2: the camera decision ([No profile](#no-profile)) |
-| `--anchor ID`, `--ground-anchor`, `--refine-intrinsics` | 3 |
+| `--anchor ID`, `--ground-anchor`, `--refine-intrinsics`, `--free-aspect` | 3 |
 | `--allow-disconnected` | 3: go on with one component ([Disconnected components](#disconnected-components)) |
 | `--fixed-poses`, `--component`, `--max-image-size`, `--dense-max-image-size`, `--resolution-level`, `--max-resolution`, `--refine`, `--refine-resolution-level`, `--matcher`, `--timeout` | 4 (passed to `cfcal dense`) |
 | `--mesh STL` | skip 4: clean and validate a mesh already in the solve's world frame (no alignment, so the verdict is at best INCOMPLETE) |
@@ -173,8 +173,14 @@ Read `solution.issues`, `solution.residuals` and `extensions["cfcal.solve"].sigm
 
 - **`residuals-above-sigma`**: the corner residuals are over 2 × the σ the detector states (the variance factor over 4).
   The detector's σ are optimistic (#189), so this is common, also on synthetic renders: the rehearsal below shows 2.26 ×
-  with a corner RMS of 0.064 px. The poses' σ are scaled up by it. It matters when the RMS itself is large (over about
-  0.5 px) or grows towards the image edges: then the intrinsics are wrong (calibrate, or `--refine-intrinsics`).
+  with a corner RMS of 0.064 px, and real photos more (the first trial: 11 ×). The solve then fits an error model to the
+  residuals (`extensions["cfcal.solve"].errorModel`: a floor in px and a part growing with the tag's edge, on top of the
+  stated σ), and the outlier test, the weights and the poses' σ use it, so that the large tags, whose stated σ is the
+  smallest, are not the first rejected. It matters when the RMS itself is large (over about 0.5 px) or grows towards the
+  image edges: then the intrinsics are wrong (calibrate, or `--refine-intrinsics`).
+- **`outliers-correlated`**: the rejected observations concentrate at the image's edge or on the largest tags. Those are
+  the views that pin the distortion, so the intrinsics are likely wrong (or the large cards not flat). Report it; calibrate
+  with a board or a profile, or, with an EXIF estimate, solve with `--refine-intrinsics`.
 - **`not-converged`**: the outlier rounds did not settle, or the final adjustment stopped at its iteration limit, so the
   poses may not be at the minimum. It is not expected on a clean scene (an early round that reaches its limit and is then
   re-solved does not count). Report it; the validate checks still decide, and a weak geometry (views from one side,
@@ -246,7 +252,7 @@ Which camera to use, before the solve. `cfcal run` refuses to start without one 
 | A profile exists for this phone, lens, resolution and orientation | `--profile NAME` (`cfcal intrinsics apply`; it refuses photos it does not hold for) | "calibrated (profile NAME, RMS … px)" |
 | No profile, and accuracy matters | Ask for 15–30 photos of a printed sheet and its layout JSON; `cfcal intrinsics board`, then `intrinsics save`; then `--profile` | "calibrated from N board views" |
 | A known camera file (another session's camera, a synthetic scene's) | `--camera FILE` | as its `source` says |
-| No profile and no board photos | `--exif-estimate --refine-intrinsics`. The solve self-calibrates only where the views constrain it. | "**not calibrated**: EXIF estimate", and any `intrinsics-*` issue |
+| No profile and no board photos | `--exif-estimate --refine-intrinsics`. The solve self-calibrates only where the views constrain it, with fx = fy (square pixels; `--free-aspect` frees them). | "**not calibrated**: EXIF estimate", and any `intrinsics-*` issue |
 
 A refused profile (another resolution, orientation, lens, zoom, missing EXIF) means it does not hold: do not force it. See the
 `camera-calibration` skill, "What invalidates a profile".

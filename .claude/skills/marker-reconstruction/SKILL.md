@@ -22,7 +22,8 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | --- | --- |
 | `--anchor ID` | You want a particular marker as the origin (for example, one fixed to the bench). Default: each component's most-observed marker. |
 | `--ground-anchor` | The user **says** the anchor lies flat on the table. World +z is then up. Never assume it. |
-| `--refine-intrinsics` | The camera is only an `exif-estimate`, or the residuals look like distortion. It is kept only where the views constrain it. |
+| `--refine-intrinsics` | The camera is only an `exif-estimate`, or the residuals look like distortion. It is kept only where the views constrain it, with fx = fy (square pixels, `solution.solver.squarePixels`). |
+| `--free-aspect` | With `--refine-intrinsics`, refine fx and fy apart. Only for a camera whose pixels are not square; a phone's are. |
 
 Use `ao-heavy` on the NUC. A 60-image, 20-marker scene took 11.8 s and 143 MB on two threads (`tests/test_solve.py` records
 it and holds it under 3 minutes and 2 GB). Running it again on its
@@ -38,7 +39,11 @@ own output is safe: the previous outliers are tried again.
    corner σ). A value near 1 is consistent; over 2 is the `residuals-above-sigma` issue (the intrinsics or the σ are wrong).
    The detector's σ are optimistic (#189), so over 2 at a small RMS is common, also on synthetic renders (2.26 × at
    0.064 px on the workflow's rehearsal): report it, but it says the σ are low, not that the poses are bad.
-   The per-image and per-marker statistics in `extensions["cfcal.solve"].residuals` show where it goes wrong.
+   The per-image and per-marker statistics in `extensions["cfcal.solve"].residuals` show where it goes wrong. Above the
+   stated σ, the solve fits an error model (`extensions["cfcal.solve"].errorModel`: `floorPx`, a floor such as JPEG and print
+   grain, and `relativeMisfit` × the tag's edge, such as a card that is not flat). When it is `active`, the outlier test, the
+   weights and the σ use it (`sigmaEffPx` per observation), so the large tags, whose stated σ is the smallest, are not
+   rejected first.
 4. **Uncertainty.** Each pose has `sigma.translationMm` and `sigma.rotationRad` (1σ). The σ covers corner noise only. It does
    **not** cover held intrinsics that are wrong, or a detector's corner bias. On detected (not synthetic) corners, treat it as
    a lower bound: on the rendered fixture through `cfcal detect` the true errors were 7–10σ out (README.md, "The error
@@ -47,7 +52,7 @@ own output is safe: the previous outliers are tried again.
    50 mm and ±0.5 % overall.
 5. **Outliers.** These are observations with `used: false` and the `outlier` flag, listed with a reason in
    `extensions["cfcal.solve"].outliers`. A few percent is normal; many in one image means the image itself is bad (blur, a
-   moved marker).
+   moved marker). Many at the image's edge or on the large tags is `outliers-correlated`: the intrinsics are likely wrong.
 6. **Issues.** Read `solution.issues`, as in the next section.
 
 ## Failure modes and fixes
@@ -61,6 +66,7 @@ own output is safe: the previous outliers are tried again.
 | `marker-scale` (`scaleFactor` ≠ 1) | The printed size is not the inventory's `sizeMm` (printer scaling) | Measure the black square with calipers, set `measuredSizeMm` in the inventory, and solve again. Never "fix" it by editing the scale factor. |
 | `duplicate-marker-id` (error) | Two printed markers share an id | Remove or replace one, then re-shoot or re-detect. The rejected twin's observations are listed. |
 | `residuals-above-sigma`, errors growing towards the edges of the image | Wrong intrinsics or distortion | Use a board calibration or a profile (the `camera-calibration` skill), or `--refine-intrinsics`. |
+| `outliers-correlated` | The rejections concentrate at the image's edge or on the largest tags: the views that pin the distortion are thrown away | Wrong intrinsics (or large cards that are not flat): calibrate a board or use a profile; with an EXIF estimate, `--refine-intrinsics`. |
 | `intrinsics-estimated` | The camera is only an EXIF guess | `--refine-intrinsics` with at least 5 varied images, or calibrate a board. |
 | `intrinsics-unconstrained`, `intrinsics-weakly-constrained` | The views cannot determine K and the distortion | Do a board calibration. Do not quote self-calibrated accuracy as calibrated. |
 | Many outliers in one image | Motion blur, or a marker that moved during the shoot | Re-shoot. Markers must not move between photos. |

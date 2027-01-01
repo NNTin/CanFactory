@@ -111,3 +111,49 @@ def allowance(size_mm: float, distance_mm: float) -> float:
     pixels is f·s/z). A marker gets the reference thresholds × max(1, (100 mm / s) · (z / 1 m)), z its median camera distance;
     bigger or nearer tags are not given tighter thresholds."""
     return max(1.0, (REFERENCE_SIZE_MM / size_mm) * (distance_mm / REFERENCE_DISTANCE_MM))
+
+
+#: The first real-photo trial as a synthetic scene (#212, #216): 25 portrait 1200 × 1600 photos (WhatsApp's size), a 23 mm
+#: equivalent lens (f 1070 px) with the trial's distortion, ten 30 mm cards flat on the support and seven 50 mm cards on soft
+#: supports (up to 25 mm high, tilted up to 12°). The corners' error is a real photo's (spec.cornerErrors): the stated σ is cfcal
+#: detect's model (0.04 px at a 30 px edge, ∝ 1/√edge), the corners also carry an unstated 0.15 px floor (the trial's clean
+#: 30 mm tags fitted to 0.14 px: JPEG q≈61, print grain) and every card is twisted by up to ±0.4 mm (not flat).
+TRIAL_LIKE = {
+    'image': {'width': 1200, 'height': 1600},
+    'camera': {'focalPx': 1070, 'principalOffsetPx': [-10.5, -31.0], 'distortion': [0.066, -0.051, -0.0035, -0.0003, 0.0]},
+    'markers': [{'layout': 'plane', 'count': 10, 'sizesMm': [30], 'radiusMm': [70, 230]},
+                {'layout': 'scattered', 'count': 7, 'sizesMm': [50], 'radiusMm': [120, 300], 'heightMm': [0, 25], 'maxTiltDeg': 12}],
+    'object': {'shape': 'box', 'sizeMm': [60, 50, 120], 'radiusMm': 30, 'heightMm': 60, 'facets': 48},
+    'cameras': {'count': 25, 'radiusMm': [300, 800], 'heightMm': [250, 650], 'jitterMm': 0, 'rollDeg': 15, 'arcDeg': 300,
+                'targetMm': [0, 0, 20]},
+    'observations': {'render': False, 'cornerNoisePx': 0.04, 'outliers': {'fraction': 0.0, 'shiftPx': [1, 7]}, 'maxDistanceMm': 0},
+    'cornerErrors': {'statedSigma': 'detect', 'floorPx': 0.15, 'warpMm': 0.4},
+}
+#: The trial's start: no EXIF, so cfcal detect's 26 mm-equivalent default (12 % off), the centre, no distortion.
+TRIAL_START_FOCAL_PX = 1201.85
+
+
+def trial_like(seed: int) -> tuple[dict, dict]:
+    """The trial-like scene's ground truth and what the solver gets: the camera reset to the trial's start."""
+    truth = scene('ring', seed, **copy.deepcopy(TRIAL_LIKE))
+    doc = strip(truth)
+    cam = doc['cameras'][0]
+    cam.update(fx=TRIAL_START_FOCAL_PX, fy=TRIAL_START_FOCAL_PX, cx=(cam['width'] - 1) / 2, cy=(cam['height'] - 1) / 2,
+               distortion=[0, 0, 0, 0, 0], source='exif-estimate')
+    return truth, doc
+
+
+def rejection_by(doc: dict, camera: dict) -> dict:
+    """The rejection rate of the observations at radius ≥ 0.5 of the half diagonal (from camera's principal point) and of the
+    others, and of the top quarter by edge and the others."""
+    half = float(np.hypot(camera['width'], camera['height'])) / 2
+    rows = []
+    for o in doc['observations']:
+        c = np.asarray(o['corners'], dtype=float)
+        m = c.mean(axis=0)
+        rows.append((float(np.hypot(m[0] - camera['cx'], m[1] - camera['cy'])) / half,
+                     float(np.mean(np.linalg.norm(c - np.roll(c, -1, axis=0), axis=1))), 'outlier' in o.get('flags', [])))
+    r, e, bad = (np.array(v) for v in zip(*rows))
+    big = e >= np.quantile(e, 0.75)
+    return {'outer': float(bad[r >= 0.5].mean()), 'inner': float(bad[r < 0.5].mean()),
+            'large': float(bad[big].mean()), 'small': float(bad[~big].mean()), 'overall': float(bad.mean())}
