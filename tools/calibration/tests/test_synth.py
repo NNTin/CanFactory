@@ -438,14 +438,39 @@ def test_corner_errors_state_detects_sigma_add_an_unstated_floor_and_twist_the_c
     assert not validate(twisted)
 
 
+def test_bent_cards_keep_the_papers_length_and_are_given_in_their_corners_mean_plane():
+    """spec.cornerErrors.bendMm (#227): a card bent as a cylinder. Along an edge the corners stay coplanar and the square draws in
+    across the axis by 8·d²/(3·s²) of s; along a diagonal the corners twist by d / 2; the corners' mean plane is the marker's."""
+    from cfcal.markers import corner_model
+    from cfcal.synth.generate import warped_corners
+    flat = corner_model(50)
+    edge = warped_corners(50, 0, 2.0, 0)  # axis along x: the card curves along y
+    assert np.allclose(edge[:, 2], 0) and np.allclose(edge[:, 0], flat[:, 0])
+    assert np.linalg.norm(edge[0] - edge[3]) == pytest.approx(50 * (1 - 8 * 2.0 ** 2 / (3 * 50 ** 2)), rel=2e-4)
+    diagonal = warped_corners(50, 0, 2.0, 45)
+    assert np.allclose(diagonal[:, 2], [1, -1, 1, -1], atol=1e-9) and abs(diagonal[:, 2].mean()) < 1e-12
+    assert np.allclose(warped_corners(50, 0, -2.0, 45)[:, 2], [-1, 1, -1, 1], atol=1e-9)
+    assert np.allclose(warped_corners(50, 0.5, 0, 0), warped_corners(50, 0.5))
+    with pytest.raises(SpecError, match='bendMm'):
+        warped_corners(50, 0, 30, 0)
+    base = {'render': False, 'cornerNoisePx': 0, 'maxDistanceMm': 0, 'outliers': {'fraction': 0, 'shiftPx': [1, 7]}}
+    bent = generated(resolve_spec('metric', {'observations': base, 'cornerErrors': {'bendMm': 2.0}}), 3).session
+    cards = bent['extensions']['cfcal.synth']['markers']
+    assert all(abs(m['bendMm']) <= 2.0 and 0 <= m['bendAxisDeg'] <= 180 for m in cards) and 'warpMm' not in cards[0]
+    assert bent['solution']['residuals']['maxPx'] < 1e-3 and not validate(bent)
+
+
 def test_corner_errors_are_for_the_observations_only_mode():
     with pytest.raises(SpecError, match='observations-only'):
-        resolve_spec('ring', {'cornerErrors': {'statedSigma': 'noise', 'floorPx': 0.1, 'warpMm': 0}})
+        resolve_spec('ring', {'cornerErrors': {'statedSigma': 'noise', 'floorPx': 0.1, 'warpMm': 0, 'bendMm': 0}})
     with pytest.raises(SpecError, match='statedSigma'):
-        resolve_spec('metric', {'cornerErrors': {'statedSigma': 'exact', 'floorPx': 0, 'warpMm': 0}})
+        resolve_spec('metric', {'cornerErrors': {'statedSigma': 'exact', 'floorPx': 0, 'warpMm': 0, 'bendMm': 0}})
     with pytest.raises(SpecError, match='cornerErrors.floorPx'):
         resolve_spec('metric', {'cornerErrors': {'floorPx': -1}})
-    assert resolve_spec('metric', {'cornerErrors': {'floorPx': 0.2}})['cornerErrors'] == {'statedSigma': 'noise', 'floorPx': 0.2, 'warpMm': 0}
+    assert resolve_spec('metric', {'cornerErrors': {'floorPx': 0.2}})['cornerErrors'] == {'statedSigma': 'noise', 'floorPx': 0.2, 'warpMm': 0,
+                                                                                         'bendMm': 0}
+    with pytest.raises(SpecError, match='cornerErrors.bendMm'):
+        resolve_spec('metric', {'cornerErrors': {'bendMm': -1}})
 
 
 def test_geometric_visibility_agrees_with_the_renderer():
