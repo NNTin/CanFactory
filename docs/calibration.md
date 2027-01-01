@@ -25,7 +25,8 @@ exported from the browser is the same document with `kind: "canfactory.marker-in
 
 - **Intrinsics** describe one camera: its focal lengths `fx`, `fy` and principal point `cx`, `cy` in pixels, plus lens
   distortion. They map a direction in the camera's frame to a pixel. They hold for one device, lens, zoom, focus and
-  resolution, so a phone's main and wide lenses are two `cameras`, and so are its portrait and landscape images.
+  resolution, so a phone's main and wide lenses are two `cameras`, and so are its portrait and landscape images, and
+  photos of one phone at two sizes (a messenger's standard and HD copies).
 - **Pose** is where something is: a rotation and a translation, here always written as a transform `aFromB` from frame B into
   frame A. Each photo has a camera pose and each marker a marker pose, both in a world frame.
 - **Marker-metric reconstruction**: each detected marker gives four image corners whose positions on the marker are known, in
@@ -73,7 +74,9 @@ is downloaded.
   standard Helvetica text and no raster image. It asks viewers not to scale it (`/PrintScaling /None`).
 - **Quiet zone.** `quietZoneCells` (at least 2, default 2) is the white margin between the black square and the cut line on
   every side, in cells, counting the tag's own white border. A label strip (family, ID and size) sits under it, inside the
-  cut line, so text never enters the quiet zone.
+  cut line, so text never enters the quiet zone. **Cut on the cut line, never inside it**: with under a cell of white, the
+  card edge and the background fall in the ring detect expects white, and the marker is `occluded` in every photo (the first
+  real-photo trial's 100 mm marker, 21 of 21).
 - **One page per tag at most.** A tag whose quiet zone does not fit the page's printable area (10 mm margins, minus the
   header and the ruler footer) is refused, with the largest size that fits; it is never tiled. On A4 with a 2-cell quiet
   zone, labels and the ruler, the largest is 126.6 mm; on Letter 130.6 mm.

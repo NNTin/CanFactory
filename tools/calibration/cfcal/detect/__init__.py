@@ -285,6 +285,19 @@ def summarise(doc: dict, extension: dict, disagreements: list, cross_check: bool
             used_per_image[o['imageId']] += 1
     lines.append(f"{len(doc['images'])} images, {len(obs)} observations ({sum(o['used'] for o in obs)} used), "
                  f"{len(rejected)} rejected, {len(doc['markers'])} markers in the inventory")
+    per_camera = Counter(image['cameraId'] for image in doc['images'])
+    lines.append(f"cameras: {len(doc['cameras'])} (" + ', '.join(
+        f"{c['id']}: {c['width']}×{c['height']}, {per_camera[c['id']]} image{'s' if per_camera[c['id']] != 1 else ''}"
+        for c in doc['cameras']) + ')')
+    from cfcal.solve import MIN_INTRINSICS_IMAGES  # late: detect does not need the solver otherwise
+    if len(doc['cameras']) > 1:  # #217: a folder of mixed sizes
+        warnings.append(f"The photos need {len(doc['cameras'])} cameras (one per image size and focal length): "
+                        'downscale them to one size or drop the minority (docs/calibration-workflow.md, "Mixed resolutions").')
+    for c in doc['cameras']:
+        if per_camera[c['id']] < MIN_INTRINSICS_IMAGES:
+            warnings.append(f"Camera {c['id']} is in {per_camera[c['id']]} image{'s' if per_camera[c['id']] != 1 else ''}, "
+                            f"under {MIN_INTRINSICS_IMAGES}: cfcal solve --refine-intrinsics will not self-calibrate it "
+                            '(intrinsics-not-refined).')
     lines.append('markers per image (used / detected):')
     for image in doc['images']:
         detected = sum(1 for o in obs if o['imageId'] == image['id'])
@@ -303,6 +316,8 @@ def summarise(doc: dict, extension: dict, disagreements: list, cross_check: bool
         seen_in[o['markerId']].add(o['imageId'])
         if o['used']:
             used_in[o['markerId']].add(o['imageId'])
+    for r in rejected:  # a duplicate-in-image marker was detected there too, though it has no observation
+        seen_in[r['markerId']].add(r['imageId'])
     for marker in doc['markers']:
         mid = marker['id']
         lines.append(f"  {marker['family']}:{mid}: {len(used_in[mid])} / {len(seen_in[mid])}")

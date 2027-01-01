@@ -25,7 +25,9 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
   `--max-hole-mm` (20 mm of perimeter) stay open and are listed. `--remove-support` and `--cap-support` need the support
   plane: z = 0 only if the solve declared the anchor flat on the support (`--ground-anchor`), else `--support-z`.
   `--remove-support` cuts the mesh with the plane 1 mm above it and carries the cut straight down, so the footprint is a
-  flat loop even on a carpet; `--cap-support` closes it (`capped N footprint loop(s)`, N ≥ 1).
+  flat loop even on a carpet; `--cap-support` closes it (`capped N footprint loop(s) (P points)`, N ≥ 1). The cap is ear
+  clipping, about O(P²): a dense real footprint of 10 000+ points can take seconds to tens of seconds (`footprintPoints`).
+  On a soft surface under the object, its lowest millimetres go with the support (workflow doc, "The object's support").
   `--remove-skirt` (with `--remove-support`) cuts off the skirt where the dense surface blends into the table: at the
   height where the cross-section stops shrinking, the cut carried straight down to the support plane. Read its line
   (`cut the mesh H mm above the support plane …, the skirt reaching W mm out`); "no base edge found … nothing cut" means
@@ -48,7 +50,7 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | `holdout-marker-distance` | yes | Each of `--holdout` markers (5) left out of a re-solve (with the original solve's options: anchor, ground, intrinsics refinement), its pose predicted from the other markers' cameras; how far its corners land from the solution. | the length rule on its distance to the anchor |
 | `reprojection` | yes | The solution's corner reprojection, recomputed. A consistency check of the solve, not of the mesh. | 1 px RMS |
 | `reprojection-dense` | no | The dense model's mean feature-track reprojection, as `cfcal dense` recorded it (`extensions["cfcal.dense"].sparse.meanReprojectionErrorPx`). `not_checked` without a dense step. Optional, but a fail fails the verdict, as every check that runs. | 1 px |
-| `alignment` | yes (A) | The Sim3's RMS against #189's camera centres (recomputed with `--model`, else as recorded), and ≥ 3 points. Weak-pose cameras (σ\|t\| above the tolerance; a single-tag photo) are left out and named; a median camera σ above the tolerance fails it ("SOLVE POSE UNCERTAINTY EXCEEDS THE ALIGNMENT TOLERANCE": improve the poses). Under fallback B it is `not_checked` and `reprojection-dense` is required instead. | 0.5 % of the cameras' spread |
+| `alignment` | yes (A) | The Sim3's RMS against #189's camera centres (recomputed with `--model`, else as recorded), and ≥ 3 points. Weak-pose cameras (σ\|t\| above the tolerance; a single-tag photo) are left out and named; a median camera σ above the tolerance fails it ("SOLVE POSE UNCERTAINTY EXCEEDS THE ALIGNMENT TOLERANCE": improve the poses). Under fallback B it is `not_checked` (it would compare the solve's cameras with themselves) and `reprojection-dense` is required instead: B is never a remedy for a failed `alignment`. Report this value, not the `cfcal dense` log's inlier RMS; `details.alignment.allCamerasRmsMm` has every camera. | 0.5 % of the cameras' spread |
 | `mesh-integrity` | yes | CanFactory's mesh gate, exactly as the worker runs it: `npm run stl-scad -- inspect` → `inspectStl`. One closed, consistently wound solid. | must pass |
 | `bbox`, `bbox-x/y/z` | no | The mesh's size against the user's `--expect` reference dimensions. `not_checked` without them. | as given, else the length rule |
 | `completeness` | yes | The share of the surface (inside `--crop`, faces on the support left out) seen from two or more cameras, plus the open holes. Unseen surface was invented by the mesher. | ≥ 0.9 |

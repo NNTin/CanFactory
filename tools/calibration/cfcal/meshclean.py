@@ -223,12 +223,14 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
             left.append(perimeter)
     result.mesh, capped, fanned = meshes.cap_planar(result.mesh, footprint)
     summary = (f'filled {len(filled)} hole(s) up to {_num(options.max_hole_mm)} mm of perimeter'
-               + (f', capped {len(footprint)} footprint loop(s) on the support plane' if options.cap_support else '')
+               + (f', capped {len(footprint)} footprint loop(s) on the support plane'
+                  + (f' ({sum(map(len, footprint))} points)' if footprint else '') if options.cap_support else '')
                + (f' ({fanned} not a simple outline in the plane, closed with a fan)' if fanned else '')
                + (f'; left {len(left)} larger hole(s) open (perimeters {", ".join(f"{p:.1f}" for p in sorted(left))} mm)' if left else '')
                + (f'; {stray} boundary edges are not simple loops' if stray else ''))
     log('fill-holes', summary, filled=len(filled), capped=len(footprint), cappedFlat=capped, cappedFan=fanned,
         footprintPerimetersMm=[_num(meshes.loop_perimeter(result.mesh, loop), 3) for loop in footprint],
+        footprintPoints=[len(loop) for loop in footprint],  # the ear clipping is about O(n²) in these
         leftOpen=[_num(p, 3) for p in sorted(left)], maxHoleMm=_num(options.max_hole_mm), strayBoundaryEdges=stray)
 
     # 7. degenerate triangles

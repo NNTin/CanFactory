@@ -52,8 +52,11 @@ $PY -m cfcal validate shoot/session.json
 Exit codes (tested): 0 written, 1 the inventory is not a valid document, 2 bad arguments or files. It prints markers per photo
 and photos per marker (used / detected) and flag counts, and warns about any photo with **no usable marker**, any marker
 never detected ("is in no image"), any marker detected but never used ("was detected 21 times, none used: occluded 21"), ids
-that are not in the inventory, and ids that appear twice in one photo. A marker set aside every time is in the photos: look
-at why (usually `occluded`: a shadow, a finger, a fold), don't reprint it.
+that are not in the inventory, and ids that appear twice in one photo. "Photos per marker" counts images (a rejected
+`duplicate-in-image` detection included); the warning counts detections. A marker set aside every time is in the photos:
+look at why. `occluded` in one or two photos is a shadow, a finger or a fold: don't reprint it. `occluded` in **every**
+photo is the print: its white border was cut inside the 2-cell quiet zone (the first real-photo trial's 100 mm marker:
+`occludedFraction` 4.9–10.6 % in 21 of 21 detections, never used). Reprint it with the full quiet zone and cut outside it.
 
 ## What the output means
 
@@ -70,10 +73,12 @@ at why (usually `occluded`: a shadow, a finger, a fold), don't reprint it.
   `cross-check-disagrees` (with `--cross-check`: ArUco's corners differ by > 0.5 px). These flags are warnings: the
   observations are still `used: true`. `occluded` (below) is the flag that sets one aside.
 - `used: false` when the tag looks **occluded** (flag `occluded`; more than 1.5 % of it does not match its code: a finger, a shadow edge, a
-  fold; its corners can be pixels off) or more than 1 bit was corrected, unless the tag is large and the template fit reads
+  fold, or a quiet zone cut too narrow, so the card edge and the background fall in the white ring the fit expects; its
+  corners can be pixels off) or more than 1 bit was corrected, unless the tag is large and the template fit reads
   every cell of its code right (`codeMismatchCells` 0). The fit shrinks a tag to at most 8 px a cell first (`fitScale`), so
   print grain, halftone and JPEG texture at full phone resolution are not counted as occlusion or blur: send photos at
-  their full resolution; there is no need to downscale them for detect.
+  their full resolution; there is no need to downscale them for detect. Photos sent through a messenger (WhatsApp: 0.4×,
+  JPEG q ≈ 61, no EXIF) are not originals: workflow doc, "Photos from a messenger or re-saved".
 
 `extensions["cfcal.detect"]` holds what the schema has no field for: per observation the refinement used, the local
 sharpness (variance of the Laplacian over the tag), fitted blur σ, occluded fraction, contrast, aspect, skew,
@@ -84,7 +89,9 @@ detector failures, and the detector's settings.
 
 Cameras: without `--camera`, each image size gets an `exif-estimate` camera: fx from EXIF's focal length and sensor width,
 else its 35 mm-equivalent focal length (else 26 mm, a phone's main lens), principal point at the centre, no distortion. It
-is rough, a guess. With a profile as `--camera`, every photo must match its fingerprint. For real intrinsics see the
+is rough, a guess. A folder of mixed sizes gets one camera per size (the summary's `cameras:` line lists them, `cameras[]` in the session; detect warns), and a camera in fewer than 5 images is
+never self-calibrated: downscale to one size or drop the minority (workflow doc, "Mixed resolutions"). With a profile as
+`--camera`, every photo must match its fingerprint. For real intrinsics see the
 `camera-calibration` skill (`cfcal intrinsics`).
 
 ## Thresholds and accuracy (on the #186 fixtures, `tests/test_detect.py`)
@@ -110,7 +117,9 @@ What the tests assert, with what was measured when they were written (README.md,
   (`measuredSizeMm`).
 - It does not calibrate the lens. The EXIF camera has no distortion; real intrinsics come from #188.
 - Mirrored tags (seen through glass or a mirror) and tags of other families are not detected.
-- The σ and the blur and occlusion thresholds are calibrated on synthetic renders, not yet on real photos.
+- The σ and the blur and occlusion thresholds are calibrated on synthetic renders. On real photos
+  ([the first real-photo trial](https://gist.github.com/nntin-bot/df1b703bd515bba3f8e936fafc73a5d0), before #211) 66–100 of 360 observations were `occluded` and the solve's residuals
+  were 11 × σ; no accuracy has been measured against a reference yet (workflow doc, "Real photos: the first trial").
 
 ## Pitfalls
 

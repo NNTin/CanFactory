@@ -16,6 +16,7 @@ skills in `.claude/skills/`.
 - [Decision points](#decision-points)
 - [What σ means, and what proves accuracy](#what-σ-means-and-what-proves-accuracy)
 - [What to report to the user](#what-to-report-to-the-user)
+- [Real photos: the first trial](#real-photos-the-first-trial)
 - [Out of scope](#out-of-scope)
 - [Rehearse on a synthetic scene](#rehearse-on-a-synthetic-scene)
 
@@ -25,10 +26,10 @@ From the user:
 
 | Input | Required | What it is |
 | --- | --- | --- |
-| The photo folder | yes | The original JPEG or PNG files, unedited (no crops, filters or re-saves), from **one** camera setup (lens, zoom, resolution, orientation). |
+| The photo folder | yes | The original JPEG or PNG files, unedited (no crops, filters or re-saves), from **one** camera setup (lens, zoom 1×, resolution, orientation). Photos sent through a messenger are not originals: see [Photos from a messenger](#photos-from-a-messenger-or-re-saved). Sizes mixed in one folder: see [Mixed resolutions](#mixed-resolutions). |
 | The marker inventory | yes | A `canfactory.marker-inventory` JSON exported from the Calibration page's *Marker inventory* (or any session with `markers`): every printed marker's family, id and **black-square size** `sizeMm`, and `measuredSizeMm` where the user measured a print. **The scale comes only from these sizes.** |
 | The camera | ask | One of: a saved profile's name; board photos of a printed sheet plus its sheet layout JSON; a camera file (`detect --camera`); or nothing (then the camera is an EXIF guess). See [No profile](#no-profile). |
-| Does the anchor lie flat on the table? | ask | "Are the markers lying flat on the table the object stands on?" Only a "yes" lets you pass `--ground-anchor` (world +z up, the support plane z = 0). Never assume it. |
+| Does the anchor lie flat on the table? | ask | "Are the markers lying flat on the table the object stands on?" Only a "yes" lets you pass `--ground-anchor` (world +z up, the support plane z = 0). Never assume it. Markers at other heights and angles are fine; without a "yes", give `--support-z` ([The object's support](#the-objects-support)). |
 | Reference dimensions | ask | Sizes measured independently (calipers, the maker's figure), e.g. "34 mm wide, 21 mm tall". They become `--expect` and the `bbox-*` checks. **Without them no dimension can be measured**: `bbox` is `not_checked` and the report says DIMENSIONS UNVERIFIED, even on a PASS. |
 | The part id | when bundling | Where the result goes in the parts library (`parts/<directory>/references/`, the part's id). |
 
@@ -149,7 +150,12 @@ ao-heavy $PY -m cfcal detect $W/photos/* --inventory shoot/inventory.json -o $W/
 
 The session must be in the photos' folder or above it (`images[].file` is relative); the link makes that so. Read the
 summary: markers per photo, photos per marker (used / detected), flags. Photos with no usable marker contribute nothing; a
-marker "detected N times, none used" is in the photos but was set aside each time (the flag counts say why). Ids not in the
+marker "detected N times, none used" is in the photos but was set aside each time (the flag counts say why). "Photos per
+marker" counts images, a rejected detection (`duplicate-in-image`) included; the warning counts detections, so a marker
+twice in one photo reads `0 / 1` and "detected 2 times". A marker `occluded` in **every** photo is usually its print: a
+white border cut inside the 2-cell quiet zone (the first trial's 100 mm marker: `occludedFraction` 4.9–10.6 % in 21 of 21
+detections). Reprint it with the full quiet zone and cut outside it. Check the summary's `cameras:` line too (or `cameras[]` in the
+session): more than one camera (detect warns) means [mixed resolutions](#mixed-resolutions). Ids not in the
 inventory are rejected, never invented. Details: the `apriltag-detection` skill.
 
 ### 2. Intrinsics
@@ -185,6 +191,13 @@ Read `solution.issues`, `solution.residuals` and `extensions["cfcal.solve"].sigm
   poses may not be at the minimum. It is not expected on a clean scene (an early round that reaches its limit and is then
   re-solved does not count). Report it; the validate checks still decide, and a weak geometry (views from one side,
   markers on one line) is the usual cause, which more varied photos fix.
+- **`intrinsics-not-refined`**: with `--refine-intrinsics`, a camera in fewer than 5 images (`MIN_INTRINSICS_IMAGES`) keeps
+  its start. Usually a minority resolution: see [Mixed resolutions](#mixed-resolutions).
+- **fx = fy.** `--refine-intrinsics` ties fx = fy **at their mean**, whatever the start, a board profile with fx ≠ fy
+  included. Keep a board profile's fx ≠ fy by not refining, or pass `--free-aspect`.
+- **Bent or twisted cards.** A card that is not planar misfits in every view of it, and its observations are currently
+  rejected wholesale: the error model has no per-card twist parameter (a current limitation). Each card must be rigid: the
+  paper fully glued to stiff board. Its height and angle do not matter.
 - **`outliers-rejected`** (info): observations the χ² test set aside (the rehearsal: 5 of 130, oblique or partly covered
   tags). They are flagged `outlier` in `observations[]` and not used.
 
@@ -199,7 +212,17 @@ ao-heavy $PY -m cfcal dense $W/solve.json --images $W/photos -o $W/dense [--max-
 About 17–20 minutes per scene on two threads, in the foreground (the rehearsal: 991 s at 960 × 720, 1181 s at phone resolution downscaled to 2000 px). For phone photos (4032 × 3024), downscale with
 `--max-image-size 2000 --dense-max-image-size 2000` (and `--resolution-level 2` for a quick look). Read
 `reconstruction.alignment` (`rmsMm`, `count`) and `extensions["cfcal.dense"].markerCheck` (edges against printed sizes):
-these are measured. If it fails, see [Fallback B](#fallback-b). Details: the `dense-reconstruction` skill.
+these are measured. If it fails, see [Fallback B](#fallback-b).
+
+**Two alignment numbers.** They differ, and only one is the result:
+
+| Where | What | The first trial |
+| --- | --- | --- |
+| `cfcal dense` log, `reconstruction.alignment.rmsMm` / `count` | RMS over the RANSAC **inliers** of the Sim3 fit | 2.90 mm, 21 of 25 |
+| `cfcal validate`'s `alignment` check | RMS over every shared camera except the weak-pose ones it names | 8.28 mm with p14, a one-tag photo (σ\|t\| 37 mm) that #213 now leaves out; 3.81 mm with p14 dropped |
+| `details.alignment.allCamerasRmsMm` | every shared camera, weak ones included | 8.28 mm |
+
+Report validate's `alignment` value, with the cameras it left out. The dense log's inlier RMS is a diagnostic only. Details: the `dense-reconstruction` skill.
 
 ### 5. Mesh-clean
 
@@ -211,7 +234,8 @@ $PY -m cfcal mesh-clean $W/dense/session.json -o $W/dense/cleaned.json --stl $W/
 It judges nothing; holes over `--max-hole-mm` stay open and are listed. `--remove-support` cuts the mesh with the plane
 1 mm (`--support-tolerance`) above the support and carries the cut straight down to it, so on an uneven or soft support (a
 carpet, the object sunk into it) the footprint is still one flat loop, which `--cap-support` closes as a flat polygon: its
-line reads `capped N footprint loop(s)` with N ≥ 1. `--remove-skirt` cuts off the skirt where the dense
+line reads `capped N footprint loop(s) (P points)` with N ≥ 1. The cap is ear clipping, about O(P²): a dense real footprint
+of 10 000+ points may take seconds to tens of seconds (`footprintPoints` in the log gives each loop's size). `--remove-skirt` cuts off the skirt where the dense
 surface blends into the table (it is 2–3 mm high and reaches out 3–5 mm on the rehearsal): at the height where the
 cross-section stops shrinking, the cut carried straight down to the support plane, then capped. Its line says where it cut
 (`cut the mesh 2.5 mm above the support plane …`); "no base edge found … nothing cut" means the object tapers all the way up,
@@ -257,6 +281,60 @@ Which camera to use, before the solve. `cfcal run` refuses to start without one 
 A refused profile (another resolution, orientation, lens, zoom, missing EXIF) means it does not hold: do not force it. See the
 `camera-calibration` skill, "What invalidates a profile".
 
+### Photos from a messenger or re-saved
+
+WhatsApp, Signal and the like re-encode photos. Ask for the originals first.
+
+| What the messenger does (WhatsApp standard, the first trial) | Effect |
+| --- | --- |
+| Downscales 0.4× (4000 → 1600 px); "HD" keeps 3000×4000 but mixes sizes | 2.5× fewer pixels per tag edge: 30 mm tags at 30–45 px; dense detail lost |
+| Re-encodes at JPEG q ≈ 61 (HD too) | 8 × 8 px blocks on small tags; a higher corner-noise floor (the error model absorbs it) |
+| Strips EXIF | No focal prior (26 mm default, 12 % off in the trial), no capture time, a profile refuses the photos without `--allow-missing-exif` |
+| Names files by **receive** time | No shooting order: `--matcher sequential` and "which shot came after which" are meaningless |
+
+| Situation | Do |
+| --- | --- |
+| The user can resend | Originals by USB cable, the cloud app's "download original" (Google Photos, iCloud), a sync tool, or WhatsApp **as a document** (keeps the file and EXIF). |
+| Only messenger photos | Go on, say "not originals" in the report, expect the camera to be an estimate (`--exif-estimate --refine-intrinsics`, or `--profile` with `--allow-missing-exif`, which checks only the size), and treat the verdict as a lower bound on what originals would give. |
+
+### Mixed resolutions
+
+`cfcal detect` makes **one camera per image size** (and focal length); the summary's `cameras: N (id: W×H, K images, …)` line lists them, and detect warns when N > 1
+and for any camera in fewer than 5 images. `cameras[]` in the written session (and `images[].cameraId`) is the
+machine-readable source. A camera in fewer
+than 5 images (`MIN_INTRINSICS_IMAGES`) is never self-calibrated (`intrinsics-not-refined`) and keeps a guess.
+`cfcal run` has no option for it: fix the folder first.
+
+| Situation | Do |
+| --- | --- |
+| The sizes are one frame scaled (same aspect ratio, e.g. 3000×4000 and 1200×1600) | Downscale the larger ones to the common size by the exact factor, area interpolation, to lossless PNG, and say so in the report (a re-save). The first trial recovered its 3 HD photos this way. |
+| Another aspect ratio, lens or orientation | Drop the minority (or treat it as a second camera with its own profile). Never rescale across a crop. |
+| A board profile exists for one size | Keep that size; downscale or drop the others. |
+
+```sh
+$PY -c 'import sys,cv2; [cv2.imwrite(o, cv2.resize(cv2.imread(i), (1200, 1600), interpolation=cv2.INTER_AREA)) for i, o in zip(sys.argv[1::2], sys.argv[2::2])]' big.jpg big.png
+```
+
+### The object's support
+
+The markers go round the object at **any height and angle**: mixed heights and angles help the solve. Each must be
+**rigid** (the paper fully glued to stiff board) and **stationary** during the shoot. None needs to lie flat.
+
+mesh-clean's support plane (`--remove-support`, `--remove-skirt`, `--cap-support`) currently comes from one of two places
+(a current limitation):
+
+| Situation | Do |
+| --- | --- |
+| The user says the anchor marker lies on the surface the object stands on | `--ground-anchor` (z = 0 is the support). |
+| Otherwise (the usual case) | No `--ground-anchor`. Give `--support-z` (world mm, in the anchor's frame) just above the support round the object's base, and a `--crop`. The anchor's frame can be tilted against the support (2.0° in the first trial, about 3 mm across the base), so the cut plane is tilted by as much. |
+
+There is no option yet to fit the support plane from the reconstruction itself or from several markers.
+
+On a soft or uneven surface under the object (the trial's carpet), `--remove-support` still cuts flat at the plane and
+`--cap-support` closes the footprint, but the object's lowest millimetres go with the support (10 mm in the trial): say so,
+and do not quote the height as measured from the floor. A hard surface under the object gives a cleaner footprint: a
+quality tip, not a requirement.
+
 ### Disconnected components
 
 `disconnected-components`: the photos form groups that share no marker. Each group is solved in its own frame, and **they are
@@ -277,8 +355,8 @@ say so). What each failure usually means:
 | `marker-edge-length`, `-max` | A wrong `sizeMm` (printer scaling), wrong intrinsics, a mis-scaled alignment | Measure the black squares (`measuredSizeMm`), calibrate the camera, solve again |
 | `holdout-marker-distance` | A marker moved during the shoot, or a weak marker | Re-shoot with the markers still; more views of it |
 | `reprojection`, `reprojection-dense` | Bad intrinsics or bad photos | Calibrate; drop blurred photos |
-| `alignment` | A wrong camera in SfM or in the solve | Find it in `extensions["cfcal.dense"].alignment.residualsMm`; try fallback B |
-| `alignment`: SOLVE POSE UNCERTAINTY EXCEEDS THE ALIGNMENT TOLERANCE | The median camera σ\|t\| of the solve is above 0.5 % of the cameras' spread: the poses cannot place the mesh that well | Improve the poses: calibrate the camera (`cfcal intrinsics board`), bigger or closer markers, more markers per photo, higher resolution. The tolerance is not loosened |
+| `alignment` | A wrong camera in SfM or in the solve | Find it in `extensions["cfcal.dense"].alignment.residualsMm`; drop that photo and re-run. **Not fallback B**: B does not fix `alignment`, it makes it `not_checked` |
+| `alignment`: SOLVE POSE UNCERTAINTY EXCEEDS THE ALIGNMENT TOLERANCE | The median camera σ\|t\| of the solve is above 0.5 % of the cameras' spread: the poses cannot place the mesh that well | No dense option can pass (not fallback B, not dropping photos). Improve the poses: calibrate the camera (`cfcal intrinsics board`), bigger or closer markers, more markers per photo, higher resolution. The tolerance is not loosened |
 | `mesh-integrity` | Holes or pieces left after cleaning | `--crop`, `--max-hole-mm`, better coverage |
 | `completeness` | Surface seen from fewer than two cameras | More photos of the hidden sides |
 | `bbox-*` | The mesh's size disagrees with the user's reference: a skirt mesh-clean did not cut (no `--remove-skirt`, or "nothing cut"), surface noise on a side without a flat face (about 1 px on the object), or a wrong reference | Report both numbers and the measured size per axis (`extensions["cfcal.validate"].bbox`: `sizeMm`, how each side was measured, and the raw `rawSizeMm`); never mark those dimensions measured. Shoot closer or at higher resolution; check the reference |
@@ -296,8 +374,10 @@ re-run the dense step once with **`--fixed-poses`** (fallback B). It triangulate
 needs no SfM registration. It still needs texture for the dense matching: a plain, shiny or transparent object fails both
 ways. Then ask for matte spray or a patterned surface. With `cfcal run`: `--from dense --force --fixed-poses`. Report which
 mode the mesh came from (`reconstruction.alignment.method`: `sim3-camera-centres` is A, `fixed-marker-triangulation` is B).
-Under B, `alignment` is `not_checked` (the model's cameras are the solve's: it would compare them with themselves), and
-`reprojection-dense` is required in its place.
+Under B, `alignment` is `not_checked`: the model's cameras **are** the solve's, so it would compare them with themselves
+(before #213 it "passed" at 0.000 mm, vacuously). `reprojection-dense` is required in its place and is the check that
+matters under B: it says whether the held poses fit the photos (the first trial: 1.10 px, a fail). B is for a failed SfM,
+never a remedy for a failed `alignment`.
 
 ### Other stops
 
@@ -335,7 +415,9 @@ Always, in this order, whatever the outcome:
    and tolerance). If it stopped earlier, the step and `cfcal run`'s message.
 2. **The camera**: profile, board calibration or "not calibrated (EXIF estimate)".
 3. **What was used**: photos used of those given; markers posed; components (and any left out); outliers rejected.
-4. **The dense step**: option A or fallback B; the alignment RMS and inliers; the marker-edge errors; registered photos.
+4. **The dense step**: option A or fallback B; **validate's `alignment` value** and the cameras it left out (not the
+   dense log's inlier RMS, see [Step 4](#4-dense)); under B, `reprojection-dense` instead; the marker-edge errors;
+   registered photos. Say whether the photos were originals.
 5. **The dimensions** the user asked for, each with the `bbox-*` check that backs it. A value no passed `bbox-*` check backs is
    an estimate, and you say so; if the report says DIMENSIONS UNVERIFIED, say that no size was verified.
 6. **Tolerances**: any override, and that it was asked for.
@@ -354,8 +436,35 @@ not quote σ as accuracy. Say what was not checked.
 - **Merging components**, and joint bundle adjustment of feature tracks with marker corners (#191, only if #192 and this
   workflow show option A out of tolerance).
 - **GPU dense stereo** (COLMAP's needs CUDA, which the NUC lacks), and textureless objects without matte spray or texture.
-- **Real-photo accuracy** is not yet measured: every threshold here is calibrated on synthetic renders. The PIXY pilot
-  (#195) is the first real measurement.
+- **Real-photo accuracy** is not yet measured against a reference: the thresholds are calibrated on synthetic renders.
+  The [first real-photo trial](#real-photos-the-first-trial) shows how they behave on real photos; the PIXY pilot (#195) is
+  the first real measurement.
+
+## Real photos: the first trial
+
+[The trial report](https://gist.github.com/nntin-bot/df1b703bd515bba3f8e936fafc73a5d0): a figurine on a carpet, 25 WhatsApp photos (22 at 1200×1600, 3 "HD" at 3000×4000), 18
+tag36h11 markers (30, 50 and 100 mm), no board calibration, no reference dimension. Verdict FAIL (`marker-edge-length-max`,
+`mesh-integrity`, `alignment`), so nothing was measured. It ran on develop before #211–#216; the fixes since are noted.
+
+| Threshold (tuned on renders) | Renders | The trial | Since |
+| --- | --- | --- | --- |
+| `occludedFraction` 1.5 % | 3 of 162 (phone-resolution rehearsal, after #211) | 66–100 of 360 occluded; every tag of the 3000×4000 photos | #211 fits at ≤ 8 px a cell: full resolution no longer reads print texture as occlusion. A narrow quiet zone still does |
+| `residuals-above-sigma` (> 2×) | 2.26× | 11×; 25 % of observations rejected, half of the 50 mm tags' | #212's error model: the gate scales with the tag, `outliers-correlated` warns |
+| `alignment` 0.5 % of the camera spread | 0.115 mm of 1.74 | 2.52 mm tolerance under a camera σ of 2.7–4.1 mm | #213 fails it with the pose-uncertainty message |
+| `mesh-integrity` | pass | 233–352 open edges (carpet) | #218 cuts the support flat and caps it |
+
+Capture advice for the pilot, in order of impact:
+
+1. **Originals**, not a messenger ([above](#photos-from-a-messenger-or-re-saved)).
+2. **A board calibration** at the shooting resolution (`cfcal intrinsics board`, the `camera-calibration` skill), saved as a
+   profile. The trial's self-calibration was the weakest link (fx ± 0.7 %, residuals growing to 1.5 px at the edge).
+3. **Rigid, stationary markers** round the object at mixed heights and angles, each print fully glued to stiff board
+   (bent or twisted cards are currently rejected). A hard surface under the object gives a cleaner footprint than a carpet
+   ([The object's support](#the-objects-support)): a quality tip, not a requirement.
+4. **Bigger tags near the object**: each ≥ 60–80 px across at the resolution sent (30 mm tags at 30–45 px limited the poses).
+   Print with the full quiet zone and cut outside it.
+5. **One resolution, zoom 1×**, one lens; hold still (one blurred photo kept one usable marker).
+6. Calipers on one black square per size (`measuredSizeMm`) and on the object (`--expect`).
 
 ## Rehearse on a synthetic scene
 

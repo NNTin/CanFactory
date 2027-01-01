@@ -499,6 +499,42 @@ def test_duplicate_and_unknown_ids(tmp_path):
     assert {m['id'] for m in result.doc['markers']} == {5, 7}  # no marker invented for id 9
     assert any('more than once' in w for w in result.warnings)
     assert any('not in the inventory' in w for w in result.warnings)
+    # "images per marker (used / detected)" counts the images a rejected detection is in, as the warning does (#217).
+    assert '  tag36h11:5: 0 / 1' in result.summary
+    assert 'Marker tag36h11:5 was detected 2 times, none used: duplicate-in-image 2.' in result.warnings
+
+
+def copies(folder, path, n):
+    out = []
+    for k in range(n):
+        out.append(folder / f'COPY_{k}.png')
+        out[-1].write_bytes(path.read_bytes())
+    return out
+
+
+def test_mixed_image_sizes_are_named_in_the_summary(tmp_path):
+    """#217: detect makes one camera per image size; the summary counts them and warns when there are several."""
+    paths = []
+    for k, (w, h) in enumerate(((480, 300), (480, 300), (960, 600))):
+        canvas = np.full((h, w), 200, np.uint8)
+        tile = card(7, 14)
+        canvas[20:20 + tile.shape[0], 20:20 + tile.shape[1]] = tile
+        paths.append(tmp_path / f'IMG_{k}.png')
+        cv2.imwrite(str(paths[-1]), canvas)
+    one = detect_session(paths[:2], inventory({7: 40}), tmp_path / 'one.json')
+    assert any(line.startswith('cameras: 1 (') and '480×300, 2 images' in line for line in one.summary)
+    assert not any('cameras (one per image size' in w for w in one.warnings)
+    assert any(w.startswith('Camera ') and 'is in 2 images, under 5' in w for w in one.warnings)  # MIN_INTRINSICS_IMAGES
+    mixed = detect_session(paths, inventory({7: 40}), tmp_path / 'mixed.json')
+    assert validate(mixed.doc) == [] and len(mixed.doc['cameras']) == 2
+    line = next(line for line in mixed.summary if line.startswith('cameras: 2 ('))
+    assert '480×300, 2 images' in line and '960×600, 1 image)' in line
+    assert any(w.startswith('The photos need 2 cameras (one per image size') and 'Mixed resolutions' in w for w in mixed.warnings)
+    assert sum('will not self-calibrate it' in w for w in mixed.warnings) == 2
+    assert any('is in 1 image, under 5' in w for w in mixed.warnings)
+    enough = detect_session(paths[:2] + copies(tmp_path, paths[0], 3), inventory({7: 40}), tmp_path / 'enough.json')
+    assert any(line.startswith('cameras: 1 (') and '5 images' in line for line in enough.summary)
+    assert not any('will not self-calibrate' in w for w in enough.warnings)
 
 
 def test_set_aside_detections_are_told_apart_from_markers_never_detected(tmp_path):

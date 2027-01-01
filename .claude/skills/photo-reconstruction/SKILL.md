@@ -38,6 +38,11 @@ directory.
 
 - **Heavy steps run through `ao-heavy`**, one at a time, in the foreground, on two threads. The dense step takes about 20
   minutes per scene; downscale phone photos (`--max-image-size 2000 --dense-max-image-size 2000`).
+- **Check the inputs first** (workflow doc, "Decision points"): originals, not messenger copies; one image size (else
+  downscale or drop the minority); rigid, stationary markers (any height or angle). The
+  [first real-photo trial](https://gist.github.com/nntin-bot/df1b703bd515bba3f8e936fafc73a5d0) hit the first two.
+  mesh-clean's support plane needs `--ground-anchor` (only if the user says the anchor lies on the object's support) or
+  `--support-z` (workflow doc, "The object's support").
 - **σ is a lower bound, never proof.** Pass and fail come from `cfcal validate`'s measured checks only.
 - **Never loosen a tolerance silently**, never edit a session or a hash by hand, never merge components, never assume the
   anchor lies on the table: ask.

@@ -23,7 +23,7 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | `--anchor ID` | You want a particular marker as the origin (for example, one fixed to the bench). Default: each component's most-observed marker. |
 | `--ground-anchor` | The user **says** the anchor lies flat on the table. World +z is then up. Never assume it. |
 | `--refine-intrinsics` | The camera is only an `exif-estimate`, or the residuals look like distortion. It is kept only where the views constrain it, with fx = fy (square pixels, `solution.solver.squarePixels`). |
-| `--free-aspect` | With `--refine-intrinsics`, refine fx and fy apart. Only for a camera whose pixels are not square; a phone's are. |
+| `--free-aspect` | With `--refine-intrinsics`, refine fx and fy apart. Only for a camera whose pixels are not square; a phone's are. Without it the tie starts at the **mean** of fx and fy, also from a board profile with fx ≠ fy: to keep such a profile as calibrated, don't refine. |
 
 Use `ao-heavy` on the NUC. A 60-image, 20-marker scene took 11.8 s and 143 MB on two threads (`tests/test_solve.py` records
 it and holds it under 3 minutes and 2 GB). Running it again on its
@@ -38,7 +38,7 @@ own output is safe: the previous outliers are tried again.
 3. **Residuals.** Read `solution.residuals.rmsPx` and `extensions["cfcal.solve"].sigmaScale` (the residuals ÷ the stated
    corner σ). A value near 1 is consistent; over 2 is the `residuals-above-sigma` issue (the intrinsics or the σ are wrong).
    The detector's σ are optimistic (#189), so over 2 at a small RMS is common, also on synthetic renders (2.26 × at
-   0.064 px on the workflow's rehearsal): report it, but it says the σ are low, not that the poses are bad.
+   0.064 px on the workflow's rehearsal; 11 × at 0.34 px on the first real-photo trial's WhatsApp photos): report it, but it says the σ are low, not that the poses are bad.
    The per-image and per-marker statistics in `extensions["cfcal.solve"].residuals` show where it goes wrong. Above the
    stated σ, the solve fits an error model (`extensions["cfcal.solve"].errorModel`: `floorPx`, a floor such as JPEG and print
    grain, and `relativeMisfit` × the tag's edge, such as a card that is not flat). When it is `active`, the outlier test, the
@@ -68,6 +68,8 @@ own output is safe: the previous outliers are tried again.
 | `residuals-above-sigma`, errors growing towards the edges of the image | Wrong intrinsics or distortion | Use a board calibration or a profile (the `camera-calibration` skill), or `--refine-intrinsics`. |
 | `outliers-correlated` | The rejections concentrate at the image's edge or on the largest tags: the views that pin the distortion are thrown away | Wrong intrinsics (or large cards that are not flat): calibrate a board or use a profile; with an EXIF estimate, `--refine-intrinsics`. |
 | `intrinsics-estimated` | The camera is only an EXIF guess | `--refine-intrinsics` with at least 5 varied images, or calibrate a board. |
+| `intrinsics-not-refined` | The camera is in fewer than 5 images (`MIN_INTRINSICS_IMAGES`), usually a minority image size | Downscale those photos to the common size, or drop them (workflow doc, "Mixed resolutions"). |
+| Whole cards rejected, evenly over the image | The card is bent or twisted (not planar): no per-observation σ describes a per-card misfit, and there is no per-card twist parameter yet (a current limitation) | Make the card rigid: the paper fully glued to stiff board. Any height or angle is fine. |
 | `intrinsics-unconstrained`, `intrinsics-weakly-constrained` | The views cannot determine K and the distortion | Do a board calibration. Do not quote self-calibrated accuracy as calibrated. |
 | Many outliers in one image | Motion blur, or a marker that moved during the shoot | Re-shoot. Markers must not move between photos. |
 | `not-converged`, `covariance-singular` | Degenerate geometry (all views from one direction, collinear markers) | More varied viewpoints, and markers off one line. |
