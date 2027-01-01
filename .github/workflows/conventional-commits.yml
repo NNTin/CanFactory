@@ -17,7 +17,9 @@ permissions:
 
 concurrency:
   group: conventional-commits-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A new PR run supersedes the old one; a push run always completes, or its before..after would go unchecked when
+  # several PRs are merged to develop in quick succession.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   title:
