@@ -4,10 +4,14 @@ Each check is `pass`, `fail` or `not_checked`, with its value, tolerance and uni
 not run is `not_checked`, never `pass`. Pass and fail rest on measured, independent evidence: marker edges triangulated in the
 mesh's frame, held-out markers predicted by a solve that did not see them, the mesh's own size against the user's reference
 dimensions, and CanFactory's own mesh gate. The solver's reported σ is never used as proof: #189 found it optimistic on detected
-corners (the actual errors sit 7–10 σ out), so where a σ is quoted it is labelled a lower bound and decides nothing.
+corners (the actual errors sit 7–10 σ out), so where a σ is quoted it is labelled a lower bound and never makes a check pass.
+It only makes `alignment` stricter (#213): a camera whose solve pose σ already exceeds the tolerance is left out of the RMS
+(it cannot be judged against it), and a median camera σ above the tolerance fails the check (cfcal.posesigma).
 
 The verdict: `fail` when any check fails; `pass` only when every REQUIRED check passed (the optional ones, `reprojection-dense`
-and `bbox`, may be `not_checked`); otherwise `incomplete`, which must not be used as validated either.
+and `bbox`, may be `not_checked`); otherwise `incomplete`, which must not be used as validated either. Under fallback B
+(`cfcal dense --fixed-poses`) `alignment` is `not_checked` (the model's cameras are the solve's) and `reprojection-dense` is
+required in its place (`required_checks`).
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ import trimesh
 from cfcal import meshes
 from cfcal.camera import Camera
 from cfcal.markers import corner_model, edge_mm, marker_key
+from cfcal.posesigma import camera_sigmas, screen, spread_mm
 from cfcal.solve import Options as SolveOptions
 from cfcal.solve import SolveError, solve
 from cfcal.transforms import Pose
@@ -314,39 +319,74 @@ def reprojection_dense(doc: dict, tol: Tolerances) -> dict:
 # --- alignment ------------------------------------------------------------------------------------------------------
 
 
+#: Fallback B (`cfcal dense --fixed-poses`): the dense model's cameras are the solve's, held fixed.
+FIXED_POSES = 'fixed-marker-triangulation'
+
+
+def required_checks(doc: dict) -> tuple[str, ...]:
+    """REQUIRED, except under fallback B, where `alignment` cannot be checked (the model's cameras are the solve's) and
+    `reprojection-dense`, the dense model's own fit to its photos, carries the weight instead (#213)."""
+    method = ((doc.get('reconstruction') or {}).get('alignment') or {}).get('method')
+    if method == FIXED_POSES:
+        return tuple('reprojection-dense' if r == 'alignment' else r for r in REQUIRED)
+    return REQUIRED
+
+
 def alignment(doc: dict, component: int, model: Frame | None, tol: Tolerances) -> tuple[dict, dict]:
+    """The Sim3's RMS against the solve's camera centres, over the cameras whose solve pose can be judged against the tolerance
+    (cfcal.posesigma: the weak-pose ones are left out and named; #213)."""
     recon = doc.get('reconstruction') or {}
     record = recon.get('alignment')
     if not record:
         return _check('alignment', 'not_checked', 'The reconstruction records no Sim3 alignment (reconstruction.alignment, '
                                                   'cfcal dense, #190), so the mesh’s placement in the marker frame is not '
                                                   'checked.'), {}
+    if record['method'] == FIXED_POSES:
+        return _check('alignment', 'not_checked', 'Fallback B (cfcal dense --fixed-poses): the dense model was built on the '
+                                                  'solve’s own camera poses, held fixed, so comparing its cameras with the '
+                                                  'solve’s would compare them with themselves (0 mm by construction). Not '
+                                                  'checked; reprojection-dense, the dense model’s fit to its photos, is '
+                                                  'required instead.'), {'method': record['method']}
     solution = solution_frame(doc, component)
-    centres = np.asarray([v.centre for v in solution.views.values()])
-    spread = float(np.sqrt(np.mean(np.sum((centres - centres.mean(axis=0)) ** 2, axis=1)))) if len(centres) else 0.0
+    spread = spread_mm([v.centre for v in solution.views.values()])
     default = ALIGNMENT_SPREAD_PERCENT / 100 * spread
     t = tol.overrides.get('alignment', default)
     looser = t > default
     note = tol.note('alignment', looser)
+    poses = screen(camera_sigmas(doc, component), t)
     if model is not None:
         shared = sorted(set(model.views) & set(solution.views))
-        errors = np.asarray([np.linalg.norm(model.views[i].centre - solution.views[i].centre) for i in shared])
-        rms = float(np.sqrt(np.mean(errors ** 2))) if len(errors) else np.inf
-        count, how = len(shared), f'recomputed from the dense model’s {len(shared)} camera centres mapped by worldFromModel'
+        errors = {i: float(np.linalg.norm(model.views[i].centre - solution.views[i].centre)) for i in shared}
+        judged = [i for i in shared if i not in poses.weak]
+        every = float(np.sqrt(np.mean([e * e for e in errors.values()]))) if errors else np.inf
+        rms = float(np.sqrt(np.mean([errors[i] ** 2 for i in judged]))) if judged else np.inf
+        count = len(judged)
+        how = f'recomputed from the dense model’s camera centres mapped by worldFromModel, over {count} of its {len(shared)} cameras'
         if record.get('rmsMm') is not None:
             how += f' (the dense step recorded {record["rmsMm"]:g} mm over {record.get("count", "?")} points)'
+        if len(judged) < len(shared):
+            how += f'; over all {len(shared)} it would be {every:.3f} mm'
     else:
         rms, count = float(record['rmsMm']), record.get('count')
+        errors = {}
         how = 'as the dense step recorded it (not recomputed: no --model)'
+    weak = poses.to_json()
+    for i, entry in weak['weakPoseImages'].items():
+        entry['errorMm'] = _num(errors[i]) if i in errors else None
     details = {'method': record['method'], 'rmsMm': _num(rms) if np.isfinite(rms) else None, 'count': count,
-               'cameraSpreadMm': _num(spread), 'recomputed': model is not None}
+               'cameraSpreadMm': _num(spread), 'recomputed': model is not None, 'poseSigma': weak}
+    if model is not None:
+        details['allCamerasRmsMm'] = _num(every) if np.isfinite(every) else None
     if count is not None and count < ALIGNMENT_MIN_COUNT:
-        return _check('alignment', 'fail', f'{note}The {record["method"]} alignment rests on {count} point(s), fewer than '
-                                           f'{ALIGNMENT_MIN_COUNT} ({how}).', rms, t, 'mm'), details
-    status = 'pass' if rms <= t else 'fail'
-    return _check('alignment', status, f'{note}The {record["method"]} alignment’s RMS against #189’s camera centres, {how}: '
-                                       f'{rms:.3f} mm against {t:.3g} mm, 0.5 % of the cameras’ spread ({spread:.1f} mm RMS '
-                                       f'from their centroid).' + ('' if count is not None else ' Its inlier count is not recorded.'),
+        return _check('alignment', 'fail', f'{note}{poses.message()}The {record["method"]} alignment rests on {count} point(s), '
+                                           f'fewer than {ALIGNMENT_MIN_COUNT} ({how}).', rms, t, 'mm'), details
+    # A solve whose median camera σ exceeds the tolerance cannot place the mesh to within it, whatever the RMS: fail, and say
+    # why (the tolerance is not loosened to the poses' uncertainty).
+    status = 'pass' if rms <= t and not poses.exceeds_tolerance else 'fail'
+    return _check('alignment', status, f'{note}{poses.message()}The {record["method"]} alignment’s RMS against #189’s camera '
+                                       f'centres, {how}: {rms:.3f} mm against {t:.3g} mm, 0.5 % of the cameras’ spread '
+                                       f'({spread:.1f} mm RMS from their centroid).'
+                                       + ('' if count is not None else ' Its inlier count is not recorded.'),
                   rms, t, 'mm'), details
 
 
@@ -494,11 +534,11 @@ def completeness(mesh: trimesh.Trimesh, frame: Frame | None, options: Options, s
 # --- orchestration --------------------------------------------------------------------------------------------------
 
 
-def verdict(checks: list[dict]) -> str:
+def verdict(checks: list[dict], required: tuple[str, ...] = REQUIRED) -> str:
     status = {c['id']: c['status'] for c in checks}
     if 'fail' in status.values():
         return 'fail'
-    if all(status.get(r) == 'pass' for r in REQUIRED):
+    if all(status.get(r) == 'pass' for r in required):
         return 'pass'
     return 'incomplete'
 
@@ -608,8 +648,9 @@ def validate_reconstruction(doc: dict, session_dir: Path, options: Options) -> R
     check, details['completeness'] = completeness(mesh, mesh_frame, options, support_z, tol)
     checks.append(check)
     details['tolerances'] = tol.record()
-    details['required'] = list(REQUIRED)
-    result = Result(checks, verdict(checks), details, stl.name)
+    required = required_checks(doc)
+    details['required'] = list(required)
+    result = Result(checks, verdict(checks, required), details, stl.name)
     details['verdict'] = result.verdict
     details['dimensions'] = dimensions(result.checks)
     return result

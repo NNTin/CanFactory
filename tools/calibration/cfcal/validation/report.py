@@ -37,7 +37,7 @@ def markdown(doc: dict, checks: list[dict], details: dict) -> str:
     lines += ['| Check | Status | Value | Tolerance | Unit | Required |', '| --- | --- | ---: | ---: | --- | --- |']
     for c in checks:
         lines.append(f'| `{c["id"]}` | {ICON[c["status"]]} | {c.get("value", "")} | {c.get("tolerance", "")} | {c.get("unit", "")} '
-                     f'| {"yes" if c["id"] in REQUIRED else "no"} |')
+                     f'| {"yes" if c["id"] in details.get("required", REQUIRED) else "no"} |')
     lines += ['', '## What each result says', '']
     for c in checks:
         lines.append(f'- `{c["id"]}` ({c["status"]}): {_cell(c.get("message", ""))}')

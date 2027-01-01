@@ -341,15 +341,16 @@ def _validate(args, paths: Paths, log: Log) -> None:
         stale.unlink(missing_ok=True)
     code = _call(log, 'validate', argv)
     if code in (1, 3) and paths.validated.is_file():
-        checks = _session(paths.validated, 'validate').get('validation', {}).get('checks', [])
-        from cfcal.validation import REQUIRED
+        validated = _session(paths.validated, 'validate')
+        checks = validated.get('validation', {}).get('checks', [])
+        from cfcal.validation import required_checks
         if code == 1:
             failed = [f"{c['id']} ({c.get('value', '?')} {c.get('unit', '')} against {c.get('tolerance', '?')})".replace(' )', ')')
                       for c in checks if c['status'] == 'fail']
             raise Stop('validate', 1, 'Validation FAILED: ' + ', '.join(failed) + f'. Report: {paths.report}',
                        'Do not use the mesh as measured. Report the failed checks (reconstruction-validation skill, '
                        '"When a result must not be used").')
-        missing = [c['id'] for c in checks if c['status'] == 'not_checked' and c['id'] in REQUIRED]
+        missing = [c['id'] for c in checks if c['status'] == 'not_checked' and c['id'] in required_checks(validated)]
         raise Stop('validate', 3, 'Validation INCOMPLETE: required checks not_checked: ' + ', '.join(missing) +
                    f'. Report: {paths.report}', 'It is not validated. Supply what is missing (a dense step for alignment, '
                    'npm ci for mesh-integrity) and run again from the step that provides it.')
