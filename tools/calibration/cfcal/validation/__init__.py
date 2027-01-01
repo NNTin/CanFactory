@@ -178,7 +178,8 @@ def original_solve_options(doc: dict) -> dict:
     refine = bool(solver.get('refinedIntrinsics'))
     # A self-calibration records whether it tied fx = fy (#216); one from before that option refined them apart.
     square = bool(solver.get('squarePixels', False)) if refine else True
-    # Whether the cards were held flat (#227): a solve from before the option held them so.
+    # Whether the cards were held flat (#227). The solve's settings are the source of truth: a solve from before the option
+    # records none and held them flat (its provenance args cannot say so, the flag did not exist).
     settings = ((doc.get('extensions') or {}).get('cfcal.solve') or {}).get('settings') or {}
     rigid = bool(settings.get('rigidCards', True))
     source = 'solution.solver and solution.gauge'
@@ -189,7 +190,6 @@ def original_solve_options(doc: dict) -> dict:
             if '--refine-intrinsics' in args and not solver.get('refinedIntrinsics'):
                 square = '--free-aspect' not in args  # undone, so not recorded: as asked
             ground = ground or '--ground-anchor' in args
-            rigid = rigid if 'rigidCards' in settings else '--rigid-cards' in args
             source = 'the last cfcal solve (its provenance args), solution.solver and solution.gauge'
             break
     out = {'groundAnchor': ground, 'refineIntrinsics': refine, 'squarePixels': square, 'rigidCards': rigid, 'source': source}

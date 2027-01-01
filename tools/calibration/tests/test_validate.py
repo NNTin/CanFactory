@@ -377,12 +377,13 @@ def test_the_report_directory_is_created_before_anything_is_written(tmp_path):
     assert not (tmp_path / 'out2.json').exists()  # no session without its report
 
 
-@pytest.mark.parametrize('flags, refine, ground, square', [
-    (['--refine-intrinsics', '--ground-anchor'], True, True, True),
-    (['--refine-intrinsics', '--free-aspect'], True, False, False),
-    ([], False, False, True),
+@pytest.mark.parametrize('flags, refine, ground, square, rigid', [
+    (['--refine-intrinsics', '--ground-anchor'], True, True, True, False),
+    (['--refine-intrinsics', '--free-aspect'], True, False, False, False),
+    ([], False, False, True, False),
+    (['--rigid-cards'], False, False, True, True),
 ])
-def test_the_holdout_resolves_with_the_original_solve_options(tmp_path, monkeypatch, flags, refine, ground, square):
+def test_the_holdout_resolves_with_the_original_solve_options(tmp_path, monkeypatch, flags, refine, ground, square, rigid):
     import cfcal.validation as validation
 
     session = fixture('ring-seed-1', tmp_path)
@@ -398,10 +399,39 @@ def test_the_holdout_resolves_with_the_original_solve_options(tmp_path, monkeypa
     _, checks, doc = run(session, tmp_path / 'out.json', '--no-mesh-gate')
     assert len(seen) == 2
     assert all(o.refine_intrinsics is refine and o.ground is ground and o.square_pixels is square for o in seen)
+    assert all(o.rigid_cards is rigid for o in seen)
     used = doc['extensions']['cfcal.validate']['holdout']['solveOptions']
     assert used['refineIntrinsics'] is refine and used['groundAnchor'] is ground and 'provenance' in used['source']
-    assert used['squarePixels'] is square
+    assert used['squarePixels'] is square and used['rigidCards'] is rigid
     assert f'intrinsics refined {"yes" if refine else "no"}' in checks['holdout-marker-distance']['message']
+
+
+def test_a_session_solved_before_card_twists_is_re_solved_with_rigid_cards(tmp_path, monkeypatch):
+    """A session cfcal solve wrote before #227: its settings have no rigidCards and its provenance no --rigid-cards (the flag
+    did not exist), and it has no cards. Its cards were held flat, so the holdout re-solves hold them flat too."""
+    import cfcal.validation as validation
+
+    session = fixture('ring-seed-1', tmp_path)
+    assert main(['solve', str(session), '-o', str(session), '--rigid-cards']) == 0
+    doc = json.loads(session.read_text())
+    ext = doc['extensions']['cfcal.solve']
+    assert 'cards' not in ext
+    del ext['settings']['rigidCards']
+    entry = next(e for e in reversed(doc['provenance']) if e.get('step') == 'solve')
+    entry['args'] = [a for a in entry['args'] if a != '--rigid-cards']
+    session.write_text(json.dumps(doc))
+    assert validation.original_solve_options(doc)['rigidCards'] is True
+    seen = []
+    real = validation.solve
+
+    def spy(doc, options):
+        seen.append(options)
+        return real(doc, options)
+
+    monkeypatch.setattr(validation, 'solve', spy)
+    _, _, out = run(session, tmp_path / 'out.json', '--no-mesh-gate')
+    assert seen and all(o.rigid_cards for o in seen)
+    assert out['extensions']['cfcal.validate']['holdout']['solveOptions']['rigidCards'] is True
 
 
 def test_a_solution_from_another_solver_is_noted():
