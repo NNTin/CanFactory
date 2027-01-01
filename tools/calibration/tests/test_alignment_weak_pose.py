@@ -141,6 +141,16 @@ def test_screen_rules():
     assert tight.weight('a') == pytest.approx(4.0) and none.weight('a') == 1.0
 
 
+def test_an_undetermined_camera_weighs_less_than_every_placed_one():
+    # The weak fallback fits the weak cameras too: a covariance-singular camera (no σ) must not outweigh 2–4 mm ones.
+    s = screen({'a': 2.0, 'b': 3.0, 'c': 4.0, 'd': None}, tolerance_mm=1.0)
+    assert 'd' in s.weak
+    assert s.weight('d') < min(s.weight(i) for i in 'abc')
+    assert s.weight('d') == pytest.approx(1 / (3 * 4.0) ** 2)
+    zero = screen({'a': 0.0, 'b': 0.5}, tolerance_mm=1.0)
+    assert zero.weight('a') == pytest.approx(zero.weight('b')) == pytest.approx(4.0)
+
+
 # --- fallback B ---------------------------------------------------------------------------------------------------------
 
 

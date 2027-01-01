@@ -59,9 +59,18 @@ class Screen:
         return self.median_mm is not None and self.median_mm > self.tolerance_mm
 
     def weight(self, image_id: str) -> float:
-        """1/σ² for a weighted fit (1 when nothing is screened)."""
+        """1/σ² for a weighted fit (1 when nothing is screened). A camera without σ (its pose undetermined) weighs less than
+        every camera with one: 1/(OUTLIER_FACTOR · the largest σ)², never more than a camera the solve did place. A σ of 0
+        (not a real uncertainty) counts as the smallest positive σ."""
+        if not self.screened:
+            return 1.0
+        known = [s for s in self.sigmas.values() if s is not None and math.isfinite(s) and s > 0]
         s = self.sigmas.get(image_id)
-        return 1.0 / (s * s) if s else 1.0
+        if s is None or not math.isfinite(s):
+            return 1.0 / (OUTLIER_FACTOR * max(known)) ** 2 if known else 1.0
+        if s <= 0:
+            return 1.0 / min(known) ** 2 if known else 1.0
+        return 1.0 / (s * s)
 
     def message(self) -> str:
         if not self.screened:

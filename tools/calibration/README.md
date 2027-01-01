@@ -745,7 +745,8 @@ The agents' guide is the skill `.claude/skills/dense-reconstruction/SKILL.md`. T
       `exceedsTolerance`, `weights`). A camera whose σ|t| (the norm of `cameraPoses[].sigma.translationMm`) is above the
       alignment tolerance `cfcal validate` applies (0.5 % of the cameras' spread) is left out of the Sim3 fit, as long as 3
       others remain; when the median σ|t| is itself above it, only those above 3 × the median are. A camera without σ when
-      the others have one (the solve left it undetermined) is weak too. The RANSAC refits weight each camera by 1/σ|t|²;
+      the others have one (the solve left it undetermined) is weak too. The RANSAC refits weight each camera by 1/σ|t|² (one
+      without σ, fitted only when fewer than 3 others remain, by 1/(3 × the largest σ|t|)²: less than any placed camera);
     - B: `poseDriftMm`;
   - `sparse`: the models found, `registeredImages` of `images`, `unregistered`, `points`, `meanReprojectionErrorPx`;
   - `markerCheck`: per marker its `views`, `cornersMm` (c0..c3, world), `edgesMm`, `meanEdgeMm`, `edgeRelError`,
