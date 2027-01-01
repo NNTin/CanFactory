@@ -370,6 +370,86 @@ def test_occlusion_is_flagged_on_a_scene_with_every_tag_covered():
     assert not any('occluded' in ext[k]['flags'] for k in clear)
 
 
+#: #211: a print and a phone as the first real-photo trial saw them (print grain, a 150 lpi halftone, the phone's sharpening
+#: halo, JPEG at quality 60), at a narrow field of view so that tags span 100–200 px as at a phone's full resolution.
+PHONE_PRINT = {'image': {'width': 1280, 'height': 960}, 'camera': {'focalPx': 2200},
+               'markers': [{'layout': 'plane', 'count': 8, 'sizesMm': [40, 50, 60], 'radiusMm': [75, 190]}],
+               'cameras': {'count': 3, 'radiusMm': 650, 'heightMm': 480, 'jitterMm': 20, 'rollDeg': 8, 'arcDeg': 360, 'targetMm': [0, 0, 0]},
+               'degradations': {'noiseSigma': 3, 'blur': {'lengthPx': 0, 'fraction': 0}, 'occlusion': {'fraction': 0, 'coverage': [0.15, 0.35]}},
+               'render': {'supersample': 2, 'quietCells': 2},
+               'realism': {'printGrain': 0.15, 'grainMm': 0.08, 'halftonePitchMm': 0.17, 'inkCoverage': 0.9, 'sharpenAmount': 0.8,
+                           'sharpenSigmaPx': 1.0, 'jpegQuality': 60}}
+DOWNSCALE = 0.4
+
+
+def _detect_native_and_downscaled(spec: dict, seed: int, tmp_path: Path):
+    """detect on the scene's images as rendered and shrunk ×0.4 (INTER_AREA), as a user might have downscaled them."""
+    scene = generated(spec, seed)
+    runs = {}
+    for name, factor in (('native', 1.0), ('downscaled', DOWNSCALE)):
+        root = tmp_path / name
+        (root / 'images').mkdir(parents=True)
+        for file, png in scene.images.items():
+            gray = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
+            if factor != 1:
+                gray = cv2.resize(gray, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
+            cv2.imwrite(str(root / file), gray)
+        runs[name] = detect_session(sorted((root / 'images').glob('*.png')), scene.session, root / 'session.json')
+    return scene, runs
+
+
+def _worst_corner_errors(scene, result, factor: float, clear: set) -> list[float]:
+    """Each clear tag's worst corner against the ground truth, in the native image's pixels."""
+    gt = {(o['imageId'], o['markerId']): np.array(o['corners']) for o in scene.session['observations']}
+    errors = []
+    for o in result.doc['observations']:
+        key = (o['imageId'], o['markerId'])
+        if key in clear:
+            corners = (np.array(o['corners']) + 0.5) / factor - 0.5
+            errors.append(float(np.linalg.norm(corners - gt[key], axis=1).max()))
+    return errors
+
+
+def test_full_resolution_print_texture_is_not_occlusion(tmp_path):
+    """#211: at full resolution the print's grain and halftone, the sharpening halo and JPEG ringing are finer than a cell;
+    the template fit, at most FIT_CELL_PX a cell, does not count them as occlusion or blur. The same tags are as usable as
+    when downscaled ×0.4, and their corners are no worse."""
+    scene, runs = _detect_native_and_downscaled(resolve_spec('ring', PHONE_PRINT), 11, tmp_path)
+    observations, _ = synth_extension(scene.session)
+    clear = {k for k, o in observations.items() if o['visibleFraction'] == 1}
+    native, small = runs['native'].doc, runs['downscaled'].doc
+    assert np.median([o['edgePx'] for o in native['observations']]) > 100  # a full-resolution phone photo's tags
+    used = {name: {(o['imageId'], o['markerId']) for o in r.doc['observations'] if o['used']} for name, r in runs.items()}
+    assert len(used['downscaled']) >= 15
+    assert len(used['native']) >= len(used['downscaled']) - 1, used
+    ext = native['extensions']['cfcal.detect']['observations']
+    assert not any('occluded' in e['flags'] or 'blurry' in e['flags'] for e in ext if (e['imageId'], e['markerId']) in clear)
+    assert all(e['fitScale'] < 1 for e in ext)
+    native_errors = _worst_corner_errors(scene, runs['native'], 1.0, clear)
+    small_errors = _worst_corner_errors(scene, runs['downscaled'], DOWNSCALE, clear)
+    assert np.median(native_errors) <= np.median(small_errors) * 1.1, (np.median(native_errors), np.median(small_errors))
+
+
+def test_real_occlusion_is_still_flagged_at_full_resolution(tmp_path):
+    """#211: an occluder disc on the full-resolution, textured print is still `occluded`, as often as on the downscaled copy,
+    and no clear tag is. (The discs cover 4–12 % of the black square: larger ones over a corner break the quad, and AprilTag
+    does not find the tag at all. A disc as dark as the ink hides in the black cells at either resolution.)"""
+    spec = resolve_spec('ring', {**PHONE_PRINT, 'cameras': {**PHONE_PRINT['cameras'], 'count': 4},
+                                 'degradations': {**PHONE_PRINT['degradations'], 'occlusion': {'fraction': 0.5, 'coverage': [0.04, 0.12]}}})
+    scene, runs = _detect_native_and_downscaled(spec, 11, tmp_path)
+    observations, _ = synth_extension(scene.session)
+    share = {}
+    for name, result in runs.items():
+        ext = {(o['imageId'], o['markerId']): o for o in result.doc['extensions']['cfcal.detect']['observations']}
+        covered = [k for k in ext if k in observations and observations[k]['occludedFraction'] > 0.05]
+        clear = [k for k in ext if k in observations and observations[k]['occludedFraction'] == 0 and observations[k]['visibleFraction'] == 1]
+        assert len(covered) >= 5 and clear, name
+        share[name] = sum('occluded' in ext[k]['flags'] for k in covered) / len(covered)
+        assert not any('occluded' in ext[k]['flags'] for k in clear), name
+    assert share['native'] >= 0.8, share
+    assert share['native'] >= share['downscaled'] - 0.1, share
+
+
 def test_corner_sigma_is_calibrated_on_the_fixtures(fixture_runs):
     """cornerSigmaPx is a per-axis 1σ: for 2D Gaussian errors, half the corners fall within 1.18σ and 95 % within 2.45σ."""
     z = []

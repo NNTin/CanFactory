@@ -212,6 +212,11 @@ list, are replaced; unknown keys are errors), and the flags override both. The k
 
 **Optional keys**, absent from the first three presets (their output is unchanged):
 
+- `realism` (#211), all off by default: what a real print and a phone add. `printGrain` (peak-to-peak, a fraction of the
+  black–white contrast) at `grainMm` on the paper; `halftonePitchMm` with `inkCoverage` (the black printed as a 45° screen,
+  e.g. 0.17 mm = 150 lpi at 0.9); `sharpenAmount` at `sharpenSigmaPx` (an unsharp mask after the sensor noise: a phone's
+  edge halo); `jpegQuality` (a JPEG round trip before the PNG is written: ringing and blocks).
+
 - `observations`:
   - `render: false` writes no images, only the observations. Visibility is ray-cast through the same surfaces on a 6 × 6
     grid per black square, so a phone-resolution scene of 60 images takes seconds.
@@ -331,14 +336,24 @@ Per-corner error against the ground truth, unoccluded tags of ≥ 20 px on the f
 
 The schema's fields: `corners` (c0..c3), `cornerSigmaPx`, `decisionMargin`, `hamming`, `edgePx`, `flags`, `used`. Under
 `extensions["cfcal.detect"].observations[]`, for the same (image, marker): `refinement` and `refinementShiftPx`,
-`sharpness` (variance of the Laplacian over the tag's quad), `blurSigmaPx`, `occludedFraction`, `contrast`, `aspect`,
-`skewDeg`, `crossCheckPx`, `crossCheckRawPx`, and the full `flags`.
+`sharpness` (variance of the Laplacian over the tag's quad), `blurSigmaPx` (image px), `fitScale`, `occludedFraction`,
+`codeMismatchCells`, `contrast`, `aspect`, `skewDeg`, `crossCheckPx`, `crossCheckRawPx`, and the full `flags`.
 
 **The template fit** (`quality.template_fit`): the ideal tag (its code, the black border and a 1-cell white ring), mapped
 through the corners' homography at 4× and box-filtered down, is fitted to the image as black + contrast · Gaussian(σ) ∗
 ideal for σ from 0.4 to 5 px; the σ with the smallest median residual is the tag's **blur**. Pixels whose residual exceeds
 25 % of the contrast (after a 2 × 2 opening) are the **occluded fraction**. Tags whose ring leaves the image are not fitted.
 Each detection is fitted once, on the detector's corners: the refinement takes its levels and the measures reuse it.
+
+**At most 8 px a cell** (`FIT_CELL_PX`, #211; recorded as `templateFit.maxCellPx`): a tag whose cells are larger is fitted
+on its crop shrunk to 8 px a cell (INTER_AREA, a box filter), and `fitScale` (< 1) is the fit's pixels per image pixel. At a
+phone's full resolution a cell spans 15–50 px, and pixel by pixel the print's grain and halftone, the phone's sharpening halo
+and JPEG ringing differ from the ideal tag by more than 25 % of the contrast: before this, the first real-photo trial's
+3000 × 4000 photos had 0 usable tags of 14–16 (1.7–19 % "occluded" on every tag), and 7–14 after a ×0.4 downscale. That
+texture is finer than a cell and averages out; a finger or a shadow is not, and still shows. `blurSigmaPx` is reported in
+image pixels (the fit's σ / `fitScale`), and `blurry` judges it in the fit's pixels, so a tag is as blurry at full
+resolution as downscaled. The fit also reads the code **cell by cell** (the mean of each cell's middle half against the
+fitted mid-level): `codeMismatchCells` is the number of the square's 8 × 8 cells that disagree with the id.
 
 **Flags.** The schema has `blurry`, `small`, `oblique`, `edge-of-image`, `low-margin`, `hamming` (and `outlier`, for the solve);
 the others live in the extension.
@@ -347,10 +362,10 @@ the others live in the extension.
 | --- | --- | --- |
 | `small` | mean edge < 20 px (`--small-px`) | warning |
 | `edge-of-image` | a corner < 10 px from the border (`--border-px`): truncated, or nearly | warning |
-| `blurry` | fitted blur σ > 1.2 px (`--blur-px`); sharp renders fit 0.4 px, 7 px motion blur 1.3–2 px | warning |
+| `blurry` | fitted blur σ > 1.2 px in the fit's pixels (`--blur-px`; `blurSigmaPx` · `fitScale`); sharp renders fit 0.4 px, 7 px motion blur 1.3–2 px | warning |
 | `oblique` | the shorter pair of opposite edges < 0.5 × the longer, or a corner > 30° from square | warning |
 | `low-margin` | decision margin < 40 | warning |
-| `hamming` | bits corrected > 0 | warning; `used: false` above 1 |
+| `hamming` | bits corrected > 0 | warning; `used: false` above 1, unless the tag was fitted shrunk (`fitScale` < 1) and every cell of its code reads right (`codeMismatchCells` 0): AprilTag reads a bit from one sample, which at full resolution can land on a halftone dot, while a wrong tag36h11 id differs in at least 11 cells |
 | `occluded` (extension) | occluded fraction > 1.5 %: on test scenes every covered tag scored ≥ 2.1 %, every clear one ≤ 0.7 %. Covered tags' corners were 1–7 px off. | `used: false` |
 | `unknown-id` (extension) | the id is not in the inventory | rejected |
 | `duplicate-in-image` (extension) | the id appears more than once in the image: two physical markers share it | all of them rejected |

@@ -95,7 +95,18 @@ def generate(spec: dict, seed: int, preset: str = 'custom', args: list[str] | No
             picture = cv2.filter2D(picture, -1, _blur_kernel(blur_length, blur_angle), borderType=cv2.BORDER_REFLECT)
         if deg['noiseSigma'] > 0:
             picture = picture + image_rng.normal(0.0, deg['noiseSigma'], picture.shape)
+        realism = option(spec, 'realism')
+        if realism['sharpenAmount'] > 0:
+            # A phone's sharpening: an unsharp mask, which leaves a halo either side of every edge.
+            soft = cv2.GaussianBlur(picture, (0, 0), realism['sharpenSigmaPx'], borderType=cv2.BORDER_REFLECT)
+            picture = picture + realism['sharpenAmount'] * (picture - soft)
         pixels = np.clip(np.rint(picture), 0, 255).astype(np.uint8)
+        if realism['jpegQuality'] > 0:
+            # Saved as a phone saves (or a messenger resends) it: the PNG holds the JPEG's decoded pixels, ringing and blocks.
+            ok, jpeg = cv2.imencode('.jpg', pixels, [cv2.IMWRITE_JPEG_QUALITY, int(realism['jpegQuality'])])
+            if not ok:
+                raise RuntimeError('OpenCV could not encode a JPEG.')
+            pixels = cv2.imdecode(jpeg, cv2.IMREAD_GRAYSCALE)
         ok, png = cv2.imencode('.png', pixels, [cv2.IMWRITE_PNG_COMPRESSION, 9])
         if not ok:
             raise RuntimeError('OpenCV could not encode a PNG.')

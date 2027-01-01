@@ -123,12 +123,32 @@ def tag_bitmap(marker_id: int) -> np.ndarray:
     return bits > 127
 
 
-def marker_surface(marker: Marker, index: int, quiet_cells: int) -> Surface:
-    """The printed card: the black square (s = sizeMm) inside `quiet_cells` cells of white margin."""
+#: The seed of each card's grain, with the marker's id: apart from the scene's generator, so that a scene without
+#: spec.realism draws exactly what it did before.
+GRAIN_SEED = 0x6A1
+
+
+def halftone_threshold(coverage: float) -> float:
+    """The level t of the spot function cos 2πu + cos 2πv above which a screen cell is inked, so that `coverage` of it is."""
+    u = (np.arange(256) + 0.5) / 256
+    spot = (np.cos(2 * np.pi * u)[:, None] + np.cos(2 * np.pi * u)[None, :]).ravel()
+    return float(np.quantile(spot, 1 - coverage)) if coverage < 1 else -np.inf
+
+
+def marker_surface(marker: Marker, index: int, quiet_cells: int, realism: dict | None = None) -> Surface:
+    """The printed card: the black square (s = sizeMm) inside `quiet_cells` cells of white margin. `realism` (spec.realism)
+    adds the paper's grain and prints the black as a halftone screen."""
     s = marker.size_mm
     cell = s / TAG36H11_BLACK_CELLS
     half = s / 2 + quiet_cells * cell
     bits = tag_bitmap(marker.id)
+    realism = realism or {}
+    grain = realism.get('printGrain', 0)
+    pitch = realism.get('halftonePitchMm', 0)
+    coverage = realism.get('inkCoverage', 1)
+    texture = (Noise(np.random.default_rng([GRAIN_SEED, marker.id]), [(realism['grainMm'], 1.0), (realism['grainMm'] / 2.5, 0.6)],
+                     -grain / 2, grain / 2, size=512) if grain > 0 else None)
+    threshold = halftone_threshold(coverage) if pitch > 0 and coverage < 1 else None
 
     def black(a, b):
         return (np.abs(a) < s / 2) & (np.abs(b) < s / 2)
@@ -136,7 +156,15 @@ def marker_surface(marker: Marker, index: int, quiet_cells: int) -> Surface:
     def shade(a, b):
         col = np.clip(np.floor((a + s / 2) / cell).astype(np.int64), 0, 7)
         row = np.clip(np.floor((s / 2 - b) / cell).astype(np.int64), 0, 7)
-        return np.where(black(a, b) & ~bits[row, col], BLACK, WHITE)
+        ink = black(a, b) & ~bits[row, col]
+        if threshold is not None:
+            # A 45° screen: the spot function in the screen's frame, inked above the threshold.
+            u, v = (a + b) / (pitch * math.sqrt(2)), (b - a) / (pitch * math.sqrt(2))
+            ink &= np.cos(2 * np.pi * u) + np.cos(2 * np.pi * v) > threshold
+        value = np.where(ink, BLACK, WHITE)
+        if texture is not None:
+            value = value + (WHITE - BLACK) * texture(a, b)
+        return value
 
     pose = marker.scene_from_marker
     return Surface(pose, rect(half, half), shade, rect_outline(pose, half, half), 'marker', index, black)
@@ -325,7 +353,7 @@ def build_scene(spec: dict, rng: np.random.Generator) -> Scene:
         marker.registered_mm, marker.size_mm = marker.size_mm, float(entry['printedMm'])
 
     for index, marker in enumerate(scene.markers):
-        scene.surfaces.append(marker_surface(marker, index, quiet))
+        scene.surfaces.append(marker_surface(marker, index, quiet, option(spec, 'realism')))
 
     cams = spec['cameras']
 

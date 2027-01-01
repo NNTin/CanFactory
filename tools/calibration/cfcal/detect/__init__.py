@@ -18,7 +18,7 @@ import numpy as np
 from cfcal import __version__
 from cfcal.detect import crosscheck
 from cfcal.detect.apriltag import PIXEL_OFFSET_PX, PUPIL_TO_CANONICAL, AprilTagWorker, DetectorFailed, to_canonical
-from cfcal.detect.quality import SIGMA_MODEL, THRESHOLDS, corner_sigma, measure, template_fit
+from cfcal.detect.quality import FIT_CELL_PX, SIGMA_MODEL, THRESHOLDS, corner_sigma, measure, template_fit
 from cfcal.detect.refine import METHODS as REFINEMENTS, refine_corners
 from cfcal.images import load_gray
 from cfcal.intrinsics import profiles
@@ -199,7 +199,11 @@ def detect_session(image_paths: list[Path], inventory: dict, out_path: Path, opt
                     flags.append('cross-check-disagrees')
                     disagreements.append((image_id, d['id'], agree))
                 sigma = corner_sigma(m.edge_px, m.blur_sigma_px, d['margin'])
-                used = reason is None and 'occluded' not in flags and d['hamming'] <= thresholds['maxHammingUsed']
+                # A large tag AprilTag decoded with more corrected bits than maxHammingUsed is still used when the template
+                # fit, at FIT_CELL_PX a cell, reads every cell of its code right (#211): the bits were misread from single
+                # samples on the print's texture, not a wrong id (a wrong tag36h11 id differs in at least 11 cells).
+                code_read = m.fit_scale < 1 and m.code_mismatch_cells == 0
+                used = reason is None and 'occluded' not in flags and (d['hamming'] <= thresholds['maxHammingUsed'] or code_read)
                 obs = {'imageId': image_id, 'family': FAMILY, 'markerId': int(d['id']),
                        'corners': [[_round(u), _round(v)] for u, v in corners], 'cornerSigmaPx': _round(sigma),
                        'decisionMargin': _round(min(max(d['margin'], 0), 1000), 3), 'hamming': int(d['hamming']),
@@ -212,7 +216,8 @@ def detect_session(image_paths: list[Path], inventory: dict, out_path: Path, opt
                     refinement = 'none'
                 ext = {'imageId': image_id, 'markerId': int(d['id']), 'refinement': refinement,
                        'refinementShiftPx': _round(np.linalg.norm(corners - raw_corners, axis=1).max()),
-                       'sharpness': _round(m.sharpness, 3), 'blurSigmaPx': m.blur_sigma_px,
+                       'sharpness': _round(m.sharpness, 3), 'blurSigmaPx': None if m.blur_sigma_px is None else _round(m.blur_sigma_px),
+                       'fitScale': _round(m.fit_scale), 'codeMismatchCells': m.code_mismatch_cells,
                        'occludedFraction': None if m.occluded_fraction is None else _round(m.occluded_fraction),
                        'contrast': None if m.contrast is None else _round(m.contrast, 2), 'aspect': _round(m.aspect),
                        'skewDeg': _round(m.skew_deg, 3), 'flags': flags}
@@ -239,7 +244,8 @@ def detect_session(image_paths: list[Path], inventory: dict, out_path: Path, opt
     doc.update({'markers': markers, 'cameras': cameras, 'images': images, 'observations': observations})
     if inventory.get('provenance'):
         doc['provenance'] = list(inventory['provenance'])
-    extension = {'detector': detector_info, 'refinement': options.refine, 'thresholds': thresholds, 'sigmaModel': SIGMA_MODEL, 'cameras': camera_notes,
+    extension = {'detector': detector_info, 'refinement': options.refine, 'thresholds': thresholds, 'sigmaModel': SIGMA_MODEL,
+                 'templateFit': {'maxCellPx': FIT_CELL_PX}, 'cameras': camera_notes,
                  'images': ext_images, 'observations': ext_observations, 'rejected': rejected}
     if aruco is not None:
         extension['crossCheck'] = {'name': 'opencv-aruco', 'version': cv2.__version__, 'dictionary': 'DICT_APRILTAG_36h11',
