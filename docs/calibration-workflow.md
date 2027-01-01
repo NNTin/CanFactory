@@ -410,8 +410,10 @@ So at phone resolution the frame is metric to 0.01 % and the size is within ±0.
 made it fail ([README.md, "RefineMesh (opt-in)"](../tools/calibration/README.md#refinemesh-opt-in): it decimates the mesh
 first, and with the phone's wider view mostly table, the object is left with about 1250 faces of about 5 mm, which the
 refinement inflates). The test pins that refined FAIL so that a change which fixes it is noticed. At phone resolution the
-detector flags many tags `occluded` (74 of 162) and sets them aside: the renderer's edges at supersample 2 are sharper and
-more aliased than a phone's optics; the solve still poses every image and marker.
+detector flagged many tags `occluded` (74 of 162) and set them aside, because its template fit compared every pixel and
+counted the renderer's aliased edges as mismatches; the solve still posed every image and marker. Since #211 the fit works at
+most 8 px a cell, and the same 24 images give 3 of 162 `occluded` and 159 used (worst corner per tag: median 0.27 → 0.15 px).
+Send phone photos at full resolution: detect no longer needs them downscaled.
 
 **What #209 fixed, and why the rule stays.** Before it, this rehearsal stopped at validate, FAIL, with every scale check
 passing and the mesh 63.5–64.0 × 48.4–50.1 × 50.6 mm: `mesh-clean` removed only the faces within 1 mm of the support plane,
