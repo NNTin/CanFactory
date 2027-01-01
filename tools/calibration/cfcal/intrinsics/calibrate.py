@@ -67,8 +67,12 @@ class Calibration:
     iterations: int = 1
 
 
-def _flags(fix_k3: bool, zero_tangential: bool) -> tuple[int, list[str]]:
+def _flags(fix_k3: bool, zero_tangential: bool, square_pixels: bool = False) -> tuple[int, list[str]]:
     flags, fixed = 0, []
+    if square_pixels:
+        # fx / fy held at the start's ratio, 1 (#216): one focal length, fx = fy.
+        flags |= cv2.CALIB_FIX_ASPECT_RATIO
+        fixed.append('fy/fx')
     if fix_k3:
         flags |= cv2.CALIB_FIX_K3
         fixed.append('k3')
@@ -83,8 +87,9 @@ def _fit(views: list[View], size: tuple[int, int], flags: int):
     objects = [v.object_points.astype(np.float32) for v in views]
     images = [v.image_points.astype(np.float32).reshape(-1, 1, 2) for v in views]
     # float32 is what calibrateCamera takes; float32 holds a 4000 px coordinate to ~0.0002 px.
+    start = np.eye(3) if flags & cv2.CALIB_FIX_ASPECT_RATIO else None  # its ratio fx / fy = 1 is what the flag holds
     rms, K, dist, rvecs, tvecs, std_intrinsics, _, per_view = cv2.calibrateCameraExtended(
-        objects, images, size, None, None, flags=flags, criteria=criteria)
+        objects, images, size, start, None, flags=flags, criteria=criteria)
     return rms, K, dist.ravel(), rvecs, tvecs, std_intrinsics.ravel(), per_view.ravel()
 
 
@@ -112,12 +117,12 @@ def coverage(points: np.ndarray, width: int, height: int) -> dict:
 
 
 def calibrate(views: list[View], width: int, height: int, fix_k3: bool = False, zero_tangential: bool = False,
-              drop_outliers: bool = True) -> Calibration:
+              drop_outliers: bool = True, square_pixels: bool = False) -> Calibration:
     """Calibrate from `views`. Raises ValueError when there are too few views to calibrate at all."""
     if len(views) < MIN_VIEWS:
         raise ValueError(f'{len(views)} usable board views; calibration needs at least {MIN_VIEWS} and should have '
                          f'{RECOMMENDED_VIEWS[0]}–{RECOMMENDED_VIEWS[1]}.')
-    flags, fixed = _flags(fix_k3, zero_tangential)
+    flags, fixed = _flags(fix_k3, zero_tangential, square_pixels)
     used = list(views)
     dropped: dict[int, float] = {}
     rms, K, dist, rvecs, tvecs, std, per_view = _fit(used, (width, height), flags)
@@ -133,6 +138,9 @@ def calibrate(views: list[View], width: int, height: int, fix_k3: bool = False, 
             iterations = 2
 
     camera = Camera(width, height, float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2]), tuple(float(d) for d in dist[:5]))
+    if square_pixels:  # OpenCV reports the tied fx as fixed (σ 0): it is fy, with fy's σ
+        std = std.copy()
+        std[0] = std[1]
     stddev = {'fx': float(std[0]), 'fy': float(std[1]), 'cx': float(std[2]), 'cy': float(std[3]),
               'distortion': [float(s) for s in std[4:9]]}
     per_view_of = {id(v): (float(e), r, t) for v, e, r, t in zip(used, per_view, rvecs, tvecs)}

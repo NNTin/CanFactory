@@ -114,6 +114,18 @@ def test_fixed_parameters_are_held_and_reported():
     assert result.stddev['distortion'][2:] == [0.0, 0.0, 0.0]
 
 
+def test_square_pixels_tie_fx_and_fy_on_request_only():
+    """#216: --square-pixels holds fx / fy at 1 (OpenCV's CALIB_FIX_ASPECT_RATIO); by default both stay free."""
+    board = load_board(LAYOUT)
+    views = _views(board, TRUE, np.random.default_rng(2))
+    free = calibrate(views, 640, 480)
+    tied = calibrate(views, 640, 480, square_pixels=True)
+    assert free.camera.fx != free.camera.fy and 'fy/fx' not in free.fixed
+    assert tied.camera.fx == tied.camera.fy and tied.fixed == ['fy/fx']
+    assert tied.stddev['fx'] == tied.stddev['fy'] > 0
+    assert abs(tied.camera.fx - TRUE.fx) <= 3 * tied.stddev['fx']
+
+
 def test_poorly_spread_corners_and_flat_views_are_warned_about():
     board = load_board(LAYOUT)
     # The sheet small in the middle of the frame, always facing the camera.

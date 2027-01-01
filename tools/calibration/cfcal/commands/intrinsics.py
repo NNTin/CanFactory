@@ -43,6 +43,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     board.add_argument('--lens', help='which lens, e.g. main-1x (recorded with the device from EXIF)')
     board.add_argument('--fix-k3', action='store_true', help='hold k3 at 0 (fewer views, or a lens with little distortion)')
     board.add_argument('--zero-tangential', action='store_true', help='hold p1 = p2 = 0')
+    board.add_argument('--square-pixels', action='store_true', help='tie fx = fy (default: both free)')
     board.add_argument('--keep-outliers', action='store_true', help='do not drop views whose RMS is far above the others')
     board.add_argument('--keep-edge-of-image', action='store_true',
                        help='also use tags flagged edge-of-image (a corner < 10 px from the border: possibly truncated, corners off)')
@@ -184,7 +185,7 @@ def run_board(args: argparse.Namespace, argv: list[str]) -> int:
                               np.array([c for o in seen for c in o['corners']], dtype=float)))
 
     calibration = calibrate(views, width, height, fix_k3=args.fix_k3, zero_tangential=args.zero_tangential,
-                            drop_outliers=not args.keep_outliers)
+                            drop_outliers=not args.keep_outliers, square_pixels=args.square_pixels)
     first = next(iter(fingerprints.values()))
     fp = {**first, 'width': width, 'height': height}
     camera_id = args.camera_id or f'board-{width}x{height}'

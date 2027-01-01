@@ -584,6 +584,10 @@
               "type": "boolean",
               "description": "Whether the intrinsics were refined in the solve."
             },
+            "squarePixels": {
+              "type": "boolean",
+              "description": "With refined intrinsics: whether the self-calibration tied fx = fy (square pixels)."
+            },
             "iterations": {
               "type": "integer",
               "minimum": 0,

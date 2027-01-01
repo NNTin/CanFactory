@@ -229,6 +229,7 @@ export const CalibrationSolutionSchema = Type.Object({
     loss: Type.Optional(literals(['linear', 'huber', 'soft_l1', 'cauchy'] as const, 'The robust loss.')),
     lossScalePx: Type.Optional(Positive(100, 'The robust loss’s scale (px).')),
     refinedIntrinsics: Type.Optional(Type.Boolean({ description: 'Whether the intrinsics were refined in the solve.' })),
+    squarePixels: Type.Optional(Type.Boolean({ description: 'With refined intrinsics: whether the self-calibration tied fx = fy (square pixels).' })),
     iterations: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
     converged: Type.Optional(Type.Boolean()),
   }, { additionalProperties: false, description: 'How the solution was found.' }),

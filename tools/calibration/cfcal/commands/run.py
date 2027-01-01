@@ -68,6 +68,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     solve.add_argument('--ground-anchor', action='store_true', help='cfcal solve --ground-anchor: the user says the anchor lies '
                                                                     'flat on the support (needed to remove the support plane)')
     solve.add_argument('--refine-intrinsics', action='store_true', help='cfcal solve --refine-intrinsics')
+    solve.add_argument('--free-aspect', action='store_true', help='cfcal solve --free-aspect (fx and fy refined apart)')
     solve.add_argument('--allow-disconnected', action='store_true',
                        help='go on when the solve finds several components: only one (dense --component, default the largest) '
                             'is reconstructed; the others are reported, never merged')
@@ -256,6 +257,7 @@ def _solve(args, paths: Paths, log: Log, source: Path) -> None:
     if args.anchor is not None:
         argv += ['--anchor', str(args.anchor)]
     argv += ['--ground-anchor'] * args.ground_anchor + ['--refine-intrinsics'] * args.refine_intrinsics
+    argv += ['--free-aspect'] * args.free_aspect
     code = _call(log, 'solve', argv)
     if code:
         raise Stop('solve', code, 'cfcal solve failed (its message is above).', 'See the marker-reconstruction skill.')

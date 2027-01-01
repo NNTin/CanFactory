@@ -347,7 +347,7 @@ an `exif-estimate` is a low-confidence fallback, never a calibration.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `solver` | object | `tool`, `version`; optional `loss` (`linear` \| `huber` \| `soft_l1` \| `cauchy`), `lossScalePx`, `refinedIntrinsics`, `iterations`, `converged`. |
+| `solver` | object | `tool`, `version`; optional `loss` (`linear` \| `huber` \| `soft_l1` \| `cauchy`), `lossScalePx`, `refinedIntrinsics`, `squarePixels` (with refined intrinsics: fx = fy was tied), `iterations`, `converged`. |
 | `gauge` | object | `kind: "anchor-marker"`; `ground: "none" \| "anchor-on-support"` ([World frame](#world-frame-gauge-and-ground)). |
 | `components[]` | ≥ 1 | `id` (0-based), `anchor` (a marker ref), `imageIds`, `markers` (marker refs). Components share no image or marker. |
 | `cameraPoses[]` | | `imageId`, `componentId`, `worldFromCamera` (pose), optional `sigma`. One per image. |

@@ -25,10 +25,12 @@ from cfcal.camera import Camera
 from cfcal.markers import marker_key
 from cfcal.session import read_session, validate
 from cfcal.solve import Options, SolveError, solve
+from cfcal.solve import noise
 from cfcal.solve.ba import Observation, Problem
 from cfcal.solve.init import ippe
 from cfcal.transforms import Pose
-from solve_helpers import (DISTANCE_REL, ROTATION_DEG, TRANSLATION_MM, allowance, scene, solve_and_compare, strip)
+from solve_helpers import (DISTANCE_REL, ROTATION_DEG, TRANSLATION_MM, allowance, rejection_by, scene, solve_and_compare, strip,
+                           trial_like)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -54,7 +56,8 @@ def assert_thresholds(c, scaled: bool):
 # --- the model ----------------------------------------------------------------------------------------------------------
 
 
-def test_the_analytic_jacobian_matches_finite_differences():
+@pytest.mark.parametrize('square', [False, True])
+def test_the_analytic_jacobian_matches_finite_differences(square):
     truth = scene('metric', 2)
     camera = Camera.from_json(truth['cameras'][0])
     sizes = {marker_key(m): m['sizeMm'] for m in truth['markers']}
@@ -66,10 +69,10 @@ def test_the_analytic_jacobian_matches_finite_differences():
     free = [k for k in wfm if k != anchor]
     # Poses, intrinsics and two free scales (one of them the anchor's), away from the solution.
     problem = Problem(obs, {'synth': camera}, sizes, wfc, wfm, list(wfc), free, ['synth'], scale_markers=[anchor, free[0]],
-                      scales={anchor: 1.01, free[0]: 0.98})
+                      scales={anchor: 1.01, free[0]: 0.98}, square_pixels=square)
     rng = np.random.default_rng(0)
     x = problem.initial_vector()
-    poses = problem.n_params - 8 - 2
+    poses = problem.n_params - (7 if square else 8) - 2
     x[:poses] += rng.normal(0, 0.03, poses)
     J = problem.jacobian(x).toarray()
     numeric = np.zeros_like(J)
@@ -80,6 +83,31 @@ def test_the_analytic_jacobian_matches_finite_differences():
         numeric[:, j] = (problem.residuals(x + e) - problem.residuals(x - e)) / (2 * h)
     relative = np.abs(J - numeric).max(axis=0) / (np.abs(numeric).max(axis=0) + 1e-9)
     assert relative.max() < 1e-5
+
+
+def _error_model_sample(rng, n, tau, rho, s=1.0):
+    sigma = 0.04 * np.sqrt(30 / (edge := rng.uniform(25, 130, n)))  # cfcal detect's σ ∝ 1/√edge
+    true = np.sqrt((s * sigma) ** 2 + tau ** 2 + (rho * edge) ** 2)
+    return (rng.normal(0, 1, (n, 8)) * true[:, None]) ** 2, sigma, edge
+
+
+def test_the_error_model_recovers_a_floor_and_a_relative_misfit_and_ignores_outliers():
+    """#212: σ_eff² = max(s², 1)·σ² + τ² + (ρ·edge)², fitted by a redescending likelihood: gross outliers pull on nothing."""
+    rng = np.random.default_rng(3)
+    S, sigma, edge = _error_model_sample(rng, 400, 0.15, 0.002)
+    S[:40] *= 1e4  # 10 % gross outliers
+    model = noise.fit(S.sum(axis=1), sigma, edge, 26.12)
+    assert model.active and abs(model.tau_px / 0.15 - 1) < 0.2 and abs(model.rho / 0.002 - 1) < 0.35
+    assert model.sigma([0.04], [30])[0] > 0.15  # the stated σ only grows
+
+
+def test_the_error_model_stays_off_when_the_stated_sigma_explains_the_residuals():
+    """Stated σ × a factor explains them: τ and ρ do not pass the likelihood-ratio test and the solve is as without them."""
+    for seed in range(5):
+        S, sigma, edge = _error_model_sample(np.random.default_rng(seed), 400, 0.0, 0.0, s=2.5)
+        model = noise.fit(S.sum(axis=1), sigma, edge, 26.12)
+        assert not model.active and abs(math.sqrt(model.s2) / 2.5 - 1) < 0.1
+    assert not noise.fit(np.ones(10), np.ones(10), np.ones(10), 26.12).active  # too few to fit
 
 
 # --- #189 done-when -------------------------------------------------------------------------------------------------------
@@ -453,17 +481,78 @@ def test_refining_intrinsics_where_the_views_constrain_them():
     assert_thresholds(c, scaled=False)
 
 
+#: The trial-like scene's seed for the #212 / #216 tests (solve_helpers.TRIAL_LIKE; README.md, "The error model").
+TRIAL_SEED = 1
+
+
+def _within_3_sigma(out: dict, true: dict):
+    for k in ('fx', 'fy', 'cx', 'cy'):
+        assert abs(out[k] - true[k]) <= 3 * out['stddev'][k], (k, out[k], true[k], out['stddev'][k])
+    for j, k in enumerate(('k1', 'k2')):
+        assert abs(out['distortion'][j] - true['distortion'][j]) <= 3 * out['stddev']['distortion'][j], k
+
+
+def test_self_calibration_from_a_12_percent_wrong_focal_keeps_the_peripheral_evidence(monkeypatch):
+    """#212 done-when: the first real-photo trial as a synthetic scene (the trial's distortion, a floor and twisted cards that
+    the stated σ leaves out) from the 26 mm default, 12 % off. The error model recovers fx and k1, k2 within 3σ and does not
+    reject the large, peripheral observations disproportionately; the stated σ alone (before #212) does, and says so."""
+    truth, doc = trial_like(TRIAL_SEED)
+    true = truth['cameras'][0]
+    c = solve_and_compare(truth, Options(refine_intrinsics=True), doc=copy.deepcopy(doc))
+    ext = c.doc['extensions']['cfcal.solve']
+    out = c.doc['cameras'][0]
+    assert out['source'] == 'self' and ext['errorModel']['active']
+    _within_3_sigma(out, true)
+    after = rejection_by(c.doc, true)
+    assert after['outer'] < 2 * after['inner'] + 0.05 and after['large'] < 2 * after['small'] + 0.05, after
+    assert 'outliers-correlated' not in codes(c.doc)
+
+    monkeypatch.setattr(noise, 'fit', lambda *args, **kwargs: noise.ErrorModel())  # the stated σ and one gate, as before
+    b = solve_and_compare(truth, Options(refine_intrinsics=True, square_pixels=False), doc=copy.deepcopy(doc))
+    before = rejection_by(b.doc, true)
+    assert before['large'] > 2 * before['small'] and before['overall'] > after['overall'], before
+    assert 'outliers-correlated' in codes(b.doc)
+
+
+def test_self_calibration_ties_fx_and_fy_by_default():
+    """#216: fx = fy (square pixels) unless --free-aspect; the tie is recorded, and on the trial-like scene it reduces σ(fx)
+    and the fx error."""
+    truth, doc = trial_like(TRIAL_SEED)
+    true = truth['cameras'][0]
+    tied = solve_and_compare(truth, Options(refine_intrinsics=True), doc=copy.deepcopy(doc))
+    free = solve_and_compare(truth, Options(refine_intrinsics=True, square_pixels=False), doc=copy.deepcopy(doc))
+    t, f = tied.doc['cameras'][0], free.doc['cameras'][0]
+    assert t['fx'] == t['fy'] and t['stddev']['fx'] == t['stddev']['fy'] and f['fx'] != f['fy']
+    assert tied.doc['solution']['solver']['squarePixels'] is True and free.doc['solution']['solver']['squarePixels'] is False
+    budget = tied.doc['extensions']['cfcal.solve']['errorBudget']['intrinsics']['synth']
+    assert budget['squarePixels'] is True and tied.doc['extensions']['cfcal.solve']['settings']['squarePixels'] is True
+    assert t['stddev']['fx'] < f['stddev']['fx']
+    assert abs(t['fx'] - true['fx']) < abs(f['fx'] - true['fx'])
+    _within_3_sigma(t, true)
+    assert not validate(tied.doc)
+
+
 def test_intrinsics_the_views_cannot_determine_are_held_with_a_warning(tmp_path):
-    """Six 480 × 360 photos of 21–38 px tags and an EXIF guess: refining is refused and the guess is flagged."""
-    doc = _detected(tmp_path, camera=None)
-    assert doc['cameras'][0]['source'] == 'exif-estimate'
-    solve(doc, Options(refine_intrinsics=True))
+    """Six 480 × 360 photos of 21–38 px tags and an EXIF guess (14 % off): with fx and fy apart (--free-aspect) refining is
+    refused and the guess is flagged. With fx = fy (the default, #216), one parameter fewer, the same views determine it."""
+    detected = _detected(tmp_path, camera=None)
+    assert detected['cameras'][0]['source'] == 'exif-estimate'
+    doc = copy.deepcopy(detected)
+    solve(doc, Options(refine_intrinsics=True, square_pixels=False))
     assert doc['cameras'][0]['source'] == 'exif-estimate' and not doc['solution']['solver']['refinedIntrinsics']
     assert {'intrinsics-unconstrained', 'intrinsics-estimated'} <= set(codes(doc))
     # The undone self-calibration's σ is not reported as the camera's.
     budget = doc['extensions']['cfcal.solve']['errorBudget']['intrinsics'][doc['cameras'][0]['id']]
     assert budget['selfCalibration'] == 'reverted' and not budget['refined'] and 'sigma' not in budget
     assert not validate(doc)
+
+    tied = copy.deepcopy(detected)
+    solve(tied, Options(refine_intrinsics=True))
+    out, true = tied['cameras'][0], read_session(FIXTURES / 'ring-seed-1' / 'session.json')['cameras'][0]
+    assert out['source'] == 'self' and out['fx'] == out['fy'] and tied['solution']['solver']['squarePixels']
+    for k in ('fx', 'cx', 'cy'):
+        assert abs(out[k] - true[k]) <= 3 * out['stddev'][k], k
+    assert not validate(tied)
 
 
 # --- end to end through cfcal detect and the CLI ------------------------------------------------------------------------------

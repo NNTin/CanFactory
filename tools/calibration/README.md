@@ -227,6 +227,17 @@ list, are replaced; unknown keys are errors), and the flags override both. The k
   Each observation's extension records its `outlierShiftPx`.
 - `misprinted: [{marker, printedMm}]`: that marker is printed at another size than the inventory's `sizeMm`, for the
   solve's scale test.
+- `cornerErrors` (observations-only scenes; #212): a real shoot's corner errors, which fit worse than their stated σ and
+  worse on large tags than on small ones (`realism` is the rendered images' equivalent).
+  - `statedSigma: "detect"` states each tag's σ as `cfcal detect` does, `cornerNoisePx × √(30 px / edge)`, and draws its
+    noise with it (`"noise"`, the default: `cornerNoisePx` for every tag).
+  - `floorPx` adds Gaussian noise that `cornerSigmaPx` does not state: JPEG blocking, print grain, halftone. It does not
+    shrink with the tag.
+  - `warpMm` twists every card out of its plane (c0 and c2 up by h, c1 and c3 down, h uniform in ±warpMm per marker, in
+    `extensions["cfcal.synth"].markers[].warpMm`): a card on a soft or uneven support. It is the one out-of-plane shape
+    of four corners that no plane absorbs.
+
+  `tests/solve_helpers.py` `TRIAL_LIKE` is the first real-photo trial as such a scene.
 - `cameras.radiusMm` and `heightMm` take a `[min, max]` range.
 
 Flags: `--images`, `--width`, `--height`, `--focal`, `--noise`, `--blur`, `--occlusion`, `--disconnected`, `--supersample`.
@@ -419,7 +430,7 @@ The camera's intrinsics and distortion, with their uncertainty, in v1's only mod
 
 ```sh
 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal intrinsics board board/*.jpg \
-  --layout board/sheet-layout.json -o board/calibration.json [--lens main-1x] [--fix-k3]
+  --layout board/sheet-layout.json -o board/calibration.json [--lens main-1x] [--fix-k3] [--square-pixels]
 ```
 
 A printed sheet is a known board: its layout JSON (#184, downloaded with the PDF) gives every tag's corners on the sheet, so
@@ -438,7 +449,8 @@ distance, used), the coverage and the warnings.
 - **`rmsPx`:** √(Σ‖e‖² / N) over all used corners (OpenCV's definition); per view in the extension.
 - **`stddev`:** OpenCV's `stdDeviationsIntrinsics`, the 1σ from (JᵀJ)⁻¹ scaled by the residual variance. It assumes the
   model fits and the corners' errors are independent, so a bent sheet makes it optimistic. `--fix-k3` and
-  `--zero-tangential` hold parameters at 0, with σ 0 (an assumption, listed under `fixed`).
+  `--zero-tangential` hold parameters at 0, with σ 0 (an assumption, listed under `fixed`). `--square-pixels` ties fx = fy
+  (`fixed` lists `fy/fx`; both get fy's σ). By default a board calibration keeps both free: the board determines them.
 - **Coverage:** the fraction of an 8 × 6 grid over the image that holds a used corner, the corners in each image corner's
   20 % box, and the farthest corner from the centre as a fraction of the half diagonal. Warnings: grid < 60 % ("poorly
   spread"), an empty corner box or a radius < 85 % (distortion extrapolated there), fewer than 3 views tilted ≥ 20° (the
@@ -499,7 +511,7 @@ that).
 
 ```sh
 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal solve session.json -o session.json \
-  [--anchor ID] [--ground-anchor] [--refine-intrinsics]
+  [--anchor ID] [--ground-anchor] [--refine-intrinsics [--free-aspect]]
 ```
 
 It reads a session with observations (`cfcal detect`) and cameras (`cfcal intrinsics`). It estimates every image's camera
@@ -527,11 +539,12 @@ Compare two solves of one scene only after aligning them on a common marker.
 3. **Bundle adjustment.** `scipy.optimize.least_squares` (trf, an LSMR trust region, an analytic sparse Jacobian checked
    against finite differences in the tests). The parameters are the camera rotations and centres and the marker rotations
    and translations, as left perturbations on SO(3), plus optionally the intrinsics (`fx fy cx cy k1 k2 p1 p2`; k3 held).
-   The anchor is fixed. Residuals are whitened by each observation's `cornerSigmaPx` (0.5 px if absent). The loss is
+   The anchor is fixed. Residuals are whitened by each observation's σ: its `cornerSigmaPx` (0.5 px if absent), or the
+   [error model](#the-error-model)'s σ_eff once that is active. The loss is
    **Huber** on each corner's whitened error, with scale `2 × √(variance factor)` (written as `solver.lossScalePx`). It is
    solved by iteratively reweighted linear steps: scipy's own `loss='huber'` converged far more slowly on these problems
    (over 3000 evaluations against about 70).
-4. **Outliers.** Each observation's χ² (8 whitened coordinates over the variance factor) is tested against χ²₈ at
+4. **Outliers.** Each observation's χ² (8 coordinates whitened by its σ, over the variance factor) is tested against χ²₈ at
    α = 10⁻³. Those over it are outliers in the next round, and those back under it are admitted again. Rounds repeat until the
    set stops changing (at most 8). Observations whose error at the initial poses is gross (over 20 × the robust scale) sit
    out the first adjustment so that Huber is not dragged.
@@ -545,16 +558,57 @@ Compare two solves of one scene only after aligning them on a common marker.
    `(JᵀJ)⁻¹ · max(s², 1)`, where `s² = Σr² / (m − n)` is the variance factor (its diagonal blocks, through a sparse LU). Each pose's 1σ
    is `rotationRad` (δ about the world axes, R = exp([δ]×)·R̂) and `translationMm`.
 
+### The error model
+
+`cfcal detect` states a corner σ that shrinks with the tag (∝ 1/√edge). Real photos add errors that do not: a floor (JPEG
+blocking, print grain, halftone) and errors that grow with the tag's image (a card that is not flat, the distortion model's
+misfit towards the edge). Whitened by the stated σ alone, the large tags carry the largest χ², so a global gate rejects them
+first, and those are the views that pin the distortion. In the first real-photo trial the gate rejected 7 % of observations
+in the image's centre and 72 % at radius 0.5–0.7, and the self-calibration then fitted the centre (#212).
+
+So after each round's adjustment the solve fits, to the residuals of the observations that round was solved from,
+
+    σ_eff² = max(s², 1)·σ² + τ² + (ρ·e)²
+
+with σ the stated `cornerSigmaPx`, e the tag's mean edge (px), τ a floor (px) and ρ a relative misfit (`cfcal/solve/noise.py`).
+The fit is maximum likelihood with a redescending loss: an observation counts until its χ² reaches the outlier gate's, and
+beyond that it pulls on nothing. τ and ρ are kept only when they pass a likelihood-ratio test against the stated σ times one
+factor (2·ΔNLL > χ²₂(1 − 10⁻³) = 13.8). Otherwise the model is inactive and the solve is exactly as without it, as on the
+synthetic scenes below, whose stated σ is right. When active, σ_eff replaces the stated σ in the next round's weights, in the
+χ² test and in the final covariance. It only ever grows the stated σ.
+
+Three options were measured on `tests/solve_helpers.py` `TRIAL_LIKE` (the trial as a synthetic scene; 10 seeds, the 26 mm
+default start 12 % off, `--refine-intrinsics`, fx and fy apart to compare like with like):
+
+| | rejected | by radius: < 0.3 / 0.3–0.5 / 0.5–0.7 | by edge: < 40 / 40–80 / > 80 px | fx error (RMS) | residuals ÷ σ used |
+| --- | --- | --- | --- | --- | --- |
+| the stated σ and one gate (before) | 14.3 % | 9 / 23 / 38 % | 3 / 16 / 39 % | 0.70 px | 6.9 |
+| a robust pre-pass (Cauchy, nothing rejected) before the rounds | 14.5 % | 10 / 23 / 38 % | 5 / 16 / 39 % | 0.70 px | 6.9 |
+| the error model (the gate scaled with the expected σ and the tag's size): **chosen** | 9.2 % | 8 / 11 / 12 % | 6 / 10 / 15 % | 0.46 px | 1.04 |
+
+The pre-pass changes nothing: the rounds' Huber adjustment already converges on all the evidence, and it is the hard χ²
+test afterwards that throws the large tags away. The error model keeps them. Its limit: a twisted card misfits on every view
+of it, by its own twist, which no per-observation σ describes. On twist alone (`warpMm` 0.4, no floor) whole cards are still
+rejected, evenly over radius and size; the error model then keeps the σ honest but cannot keep those cards.
+
+As the last check, `outliers-correlated` is raised when the rejections still concentrate at radius ≥ 0.5 of the half
+diagonal or on the top quarter of the tags by edge (that group rejected ≥ 2 × as often as the rest, ≥ 10 points more, one-sided
+Fisher exact p < 10⁻³, ≥ 10 observations in each group; the numbers are in `outlierCorrelation`).
+
 **Intrinsics.** Without `--refine-intrinsics`, the cameras are held as given. An `exif-estimate` camera then gets the issue
 `intrinsics-estimated`. With the flag, a camera seen in at least 5 images is refined, and the refinement is undone (the
 solve re-runs with the camera held, `intrinsics-unconstrained`) if the views do not determine it: σf over 2 % of f, σc over
 1 % of the image size, or a singular block. If it stays but misses #188's bar for a calibration (σf ≤ 0.5 %, σc ≤ 2 px), it
 is kept with `intrinsics-weakly-constrained`. A refined camera becomes `source: "self"` with its `stddev` and `rmsPx`.
+The self-calibration ties **fx = fy** (square pixels, #216): a phone's pixels are square, and in a weakly constrained solve
+one parameter fewer helps (the first trial found fx − fy = 3.3 px, 1.5σ, with them apart). The camera's block is then
+`f cx cy k1 k2 p1 p2`, fx = fy = f, both with σ(f). `--free-aspect` refines them apart. The choice is in
+`solution.solver.squarePixels`, the settings and `errorBudget.intrinsics`; `cfcal validate` repeats it in its re-solves.
 
 ### What it writes
 
 - `solution`:
-  - `solver`: `loss: huber`, `lossScalePx`, `refinedIntrinsics`, `iterations`, `converged`;
+  - `solver`: `loss: huber`, `lossScalePx`, `refinedIntrinsics` (and with it `squarePixels`), `iterations`, `converged`;
   - `gauge`, `components` (each with its `anchor`);
   - `cameraPoses` and `markerPoses`, with `sigma`, `componentId` and, for a free-scale marker, `scaleFactor`. The anchor is
     exactly the identity;
@@ -563,8 +617,13 @@ is kept with `intrinsics-weakly-constrained`. A refined camera becomes `source: 
 - `observations`: an outlier gets `used: false` and the flag `outlier`. A later solve tries it again.
 - `extensions["cfcal.solve"]`:
   - `settings` and `worldFrame` (the text above);
-  - the inlier counts, the rounds, `varianceFactor`, `covarianceFactor`, `sigmaScale` (= √s²: residuals ÷ stated σ) and `dof`;
-  - `residuals`: RMS, median, p95 and max per observation, image, marker and component, and overall;
+  - the inlier counts, the rounds (each with its `errorModel`), `varianceFactor` and `sigmaScale` (= √s², residuals ÷ the
+    stated σ), `covarianceFactor` (max(s², 1) with s² over the σ the solve used: σ_eff when the error model is active) and `dof`;
+  - `errorModel`: `active`, `statedSigmaFactor`, `floorPx`, `relativeMisfit`, the observations it was fitted to and its
+    likelihood ratio;
+  - `outlierCorrelation`: the rejection rates by radius and by size that the `outliers-correlated` test reads;
+  - `residuals`: RMS, median, p95 and max per observation (with `sigmaPx` stated and, when the error model is active,
+    `sigmaEffPx`), image, marker and component, and overall;
   - `outliers` (each with `reason`: `chi2` or `duplicate-id`);
   - `scale`: every marker's scale factor and its σ, with `flagged`;
   - `anchorDistances`: each marker's distance from its anchor, with σ;
@@ -583,9 +642,10 @@ is kept with `intrinsics-weakly-constrained`. A refined camera becomes `source: 
 | `marker-scale` | warning | The marker's printed size differs from the inventory: `scaleFactor` (e.g. 0.97 for 97 mm printed as 100). Measure it and set `measuredSizeMm`. |
 | `duplicate-marker-id` | error | Two printed markers share an id. Remove one and re-shoot or re-detect. |
 | `outliers-rejected` | info | The number of observations rejected by χ². |
+| `outliers-correlated` | warning | The rejections concentrate at the image's edge or on the largest tags ([the error model](#the-error-model)): the views that pin the distortion are thrown away, so the intrinsics are likely wrong (or the large cards not flat). Calibrate a board or use a profile; with an EXIF estimate, `--refine-intrinsics`. |
 | `intrinsics-*` | warning | See [Intrinsics](#stages). |
 | `not-converged` | warning | The outlier rounds did not settle, or the last round's or the final adjustment stopped at its limit: the poses may be off their minimum. An earlier round that reaches its limit does not count (it only proposes the inliers the next round re-solves from). |
-| `residuals-above-sigma` | warning | The residuals are over 2 × the stated σ (variance factor over 4): the σ are optimistic or the model misfits. The detector's σ are optimistic (#189), so it is common even on synthetic renders (the workflow's rehearsal: 2.26 × at a corner RMS of 0.064 px); the poses' σ are scaled by it. Wrong intrinsics show as a large RMS growing towards the image edges. |
+| `residuals-above-sigma` | warning | The residuals are over 2 × the stated σ (variance factor over 4): the σ are optimistic or the model misfits. The detector's σ are optimistic (#189), so it is common even on synthetic renders (the workflow's rehearsal: 2.26 × at a corner RMS of 0.064 px); the poses' σ are scaled by it, or, when the [error model](#the-error-model) is active, it accounts for it (the message gives its floor and relative misfit). Wrong intrinsics show as a large RMS growing towards the image edges. |
 | `covariance-singular` | warning | Some σ could not be computed: the geometry leaves a direction free. |
 | `ground-assumed-for-every-anchor` | info | `--ground-anchor` with several components: the assumption applies to each anchor. |
 
@@ -623,10 +683,31 @@ issue's, not tuned):
 | `ippe-trap` (20–25 mm tags, near frontal) | resolved | the naive lower-error branch is wrong for 30–41 % of observations; the solve's markers are within 1.6° and 1.6 mm, max \|z\| 2.1 |
 | `large` (60 images, 20 markers, 890 observations) | runtime and memory recorded | 11.8 s wall, 12.0 s CPU, 143 MiB peak RSS, 2 threads |
 
+**The first real-photo trial, synthetic (`TRIAL_LIKE`, #212, #216),** seeds 1–10, from the 26 mm default (12 % off), with
+`--refine-intrinsics`. Before: the stated σ and one gate, fx and fy apart; after: the error model and fx = fy.
+
+| | before | after |
+| --- | --- | --- |
+| observations rejected | 14.3 % | 9.1 % |
+| rejected by radius < 0.3 / 0.3–0.5 / 0.5–0.7 of the half diagonal | 9 / 23 / 38 % | 8 / 11 / 12 % |
+| rejected by edge < 40 / 40–80 / > 80 px | 3 / 16 / 39 % | 6 / 10 / 15 % |
+| `outliers-correlated` raised | 10 of 10 | 2 of 10 |
+| fx error, RMS; σ(fx), mean | 0.70 px; 0.78 px | 0.38 px; 0.54 px |
+| z = error ÷ σ, standard deviation: fx, k1, k2 | 0.86, 0.79, 0.86 | 0.63, 0.51, 0.61 |
+| z of the poses, standard deviation (seed 10 left out, below) | 0.76 | 0.61 |
+
+fx and k1, k2 are within 3σ on every seed, before and after. fx = fy on its own (the error model, fx and fy apart) gives an fx
+error of 0.46 px and σ(fx) 0.76 px: the tie takes a third off σ(fx) and a sixth off the error. On the same scene with the
+stated σ right (no floor, no twist) the error model stays off, and the tie takes the fx error from 0.49 to 0.29 px (z: 1.64
+to 1.25; the poses' z 0.97). After, the σ is conservative on twisted cards, not optimistic: a twist's misfit is mostly
+orthogonal to the parameters, so it inflates the residuals more than the estimates. A per-card twist parameter in the
+adjustment would model it; it is not in v1. Seed 10 has a marker seen once and a duplicate id reported for a card that has
+none, before and after alike (its pose errors are 24σ).
+
 Over 10 seeds, the normalised errors (true error ÷ σ) have a standard deviation of 1.04 at the default noise and 1.00 at
 2 × noise with outliers, and 99.1 % and 99.9 % of them are within 3σ. The σ is honest on these scenes. The remaining tests
 cover duplicate ids, unconstrained images and markers, a named anchor with `--ground-anchor`, the residual statistics,
-self-calibration from intrinsics 2 % off (recovered within 3σ), the EXIF fallback, and the CLI end to end (detect, then solve)
+self-calibration from intrinsics 2 % off (recovered within 3σ) and from the trial's start (above), the error model, the EXIF fallback, and the CLI end to end (detect, then solve)
 on `ring-seed-1`.
 
 ## Engines

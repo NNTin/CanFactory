@@ -15,18 +15,20 @@ Stages:
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections import defaultdict
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.stats import chi2
+from scipy.stats import chi2, fisher_exact
 
 from cfcal import __version__
 from cfcal.camera import Camera
 from cfcal.markers import edge_mm, marker_key, signed_area
 from cfcal.solve.ba import INTRINSICS, Observation, Problem, diagonal_blocks
 from cfcal.solve.init import Component, Initialiser, components, default_anchor, ippe
+from cfcal.solve import noise
 from cfcal.transforms import Pose, _clean
 
 EXTENSION = 'cfcal.solve'
@@ -58,6 +60,16 @@ INTRINSICS_C_PX = 2.0
 INTRINSICS_REVERT_F_REL = 0.02
 INTRINSICS_REVERT_C_REL = 0.01
 MIN_INTRINSICS_IMAGES = 5
+#: The `outliers-correlated` test (#212): the rejection rate of the observations at radius ≥ CORRELATION_RADIUS of the half
+#: diagonal (from the principal point), and of the largest quarter of the tags by edge, against the others'. Raised when a group
+#: of at least CORRELATION_MIN observations is rejected CORRELATION_RATIO × as often as the rest, CORRELATION_EXCESS more, and a
+#: one-sided Fisher exact test gives p < CORRELATION_P.
+CORRELATION_RADIUS = 0.5
+CORRELATION_SIZE_QUANTILE = 0.75
+CORRELATION_MIN = 10
+CORRELATION_RATIO = 2.0
+CORRELATION_EXCESS = 0.10
+CORRELATION_P = 1e-3
 #: A duplicate id's second pose must be this far from the first (in marker sizes) or turned this much from it.
 DUPLICATE_APART = 1.0
 DUPLICATE_TURN_DEG = 15.0
@@ -68,6 +80,9 @@ class Options:
     anchor: int | None = None
     ground: bool = False
     refine_intrinsics: bool = False
+    #: Self-calibration ties fx = fy (square pixels, #216): a phone's pixels are square, and one parameter fewer helps a weakly
+    #: constrained solve. False (--free-aspect) refines fx and fy apart.
+    square_pixels: bool = True
 
 
 class SolveError(ValueError):
@@ -152,7 +167,7 @@ def solve(doc: dict, options: Options | None = None) -> dict:
                                           'its intrinsics were not refined.'})
     intrinsics_report: dict = {}
     while True:
-        run = _run(candidates, ippes, cameras, sizes, anchor_key, refine)
+        run = _run(candidates, ippes, cameras, sizes, anchor_key, refine, options.square_pixels)
         failed = []
         if refine:
             if run.lu is None:
@@ -160,7 +175,7 @@ def solve(doc: dict, options: Options | None = None) -> dict:
             else:
                 spans = run.problem.blocks('camera')
                 for (key, _, _), block in zip(spans, diagonal_blocks(run.lu, run.problem.n_params, [(c, w) for _, c, w in spans])):
-                    sd = np.sqrt(np.maximum(np.diag(block) * run.cov_factor, 0))
+                    sd = run.problem.intrinsics_sigma(np.sqrt(np.maximum(np.diag(block) * run.cov_factor, 0)))
                     cam = run.problem.cameras[key]
                     good = bool(sd[0] <= INTRINSICS_F_REL * cam.fx and sd[1] <= INTRINSICS_F_REL * cam.fy
                                 and sd[2] <= INTRINSICS_C_PX and sd[3] <= INTRINSICS_C_PX)
@@ -181,6 +196,7 @@ def solve(doc: dict, options: Options | None = None) -> dict:
                                       'or a board calibration (cfcal intrinsics board) fix it.'})
         refine = [k for k in refine if k not in failed]
     problem, lu, J = run.problem, run.lu, run.J
+    stated_candidates, candidates = candidates, run.candidates
     inlier, comps, comp_anchor, anchors = run.inlier, run.comps, run.comp_anchor, set(run.comp_anchor.values())
     active_index = np.flatnonzero(inlier)
     active = [candidates[n] for n in active_index]
@@ -202,7 +218,8 @@ def solve(doc: dict, options: Options | None = None) -> dict:
     final_cameras = problem.cameras
     wfc, wfm = problem.world_from_camera, problem.world_from_marker
     scales = dict(problem.scales)
-    sigma = math.sqrt(s2)
+    stated_s2 = run.stated_s2
+    sigma = math.sqrt(stated_s2)  # the residuals ÷ the stated σ
     scale_sigma = {}
     if lu is not None:
         spans = problem.blocks('scale')
@@ -229,6 +246,7 @@ def solve(doc: dict, options: Options | None = None) -> dict:
     whitened = problem.whitened()
     q_all = _chi2_all(candidates, final_cameras, sizes, wfc, wfm, comps, scales)
     scale = _scale_factors(problem, J, lu, whitened, cov_factor, active, cameras=final_cameras, sizes=sizes, anchors=anchors, refine=refined,
+                           square=options.square_pixels,
                            free_scale=free_scale, scale_sigma=scale_sigma)
     duplicates = [{'marker': t['marker'], 'twins': t['twins']} for _, t in sorted(run.twins.items())]
 
@@ -244,7 +262,8 @@ def solve(doc: dict, options: Options | None = None) -> dict:
         by_comp[comp_of_image[o.image]].append(e)
     row_of = {int(n): k for k, n in enumerate(active_index)}
     for n, o in enumerate(candidates):
-        record = {'imageId': o.image, 'markerId': int(o.marker.split(':')[1]), 'sigmaPx': _clean(o.sigma, 6),
+        record = {'imageId': o.image, 'markerId': int(o.marker.split(':')[1]), 'sigmaPx': _clean(stated_candidates[n].sigma, 6),
+                  **({'sigmaEffPx': _clean(o.sigma, 6)} if run.model.active else {}),
                   'chi2': _clean(float(q_all[n]), 4) if np.isfinite(q_all[n]) else None,
                   'outlier': not bool(inlier[n]), 'ippeRatio': _clean(min(ippes[n].ratio, 1e9), 4)}
         if n in row_of:
@@ -330,10 +349,25 @@ def solve(doc: dict, options: Options | None = None) -> dict:
     if not converged:
         issues.append({'code': 'not-converged', 'severity': 'warning',
                        'message': 'The optimiser or the outlier rounds stopped at their limit before converging.'})
-    if s2 > 4:
+    model = run.model
+    if stated_s2 > 4:
+        explained = (f' The error model accounts for it: {model.tau_px:.3g} px of floor and {model.rho:.3g} × the tag’s edge on top of '
+                     f'{math.sqrt(max(model.s2, 1)):.3g} × the stated σ (cfcal.solve errorModel). The outlier test, the weights and every σ '
+                     'use it.' if model.active else ' The poses’ σ are scaled by it.')
         issues.append({'code': 'residuals-above-sigma', 'severity': 'warning',
-                       'message': f'The residuals are {sigma:.2f} × the corners’ stated σ (variance factor {s2:.2f}): the σ are '
-                                  'optimistic or the model misfits (intrinsics, a bent print). The poses’ σ are scaled by it.'})
+                       'message': f'The residuals are {sigma:.2f} × the corners’ stated σ (variance factor {stated_s2:.2f}): the σ are '
+                                  'optimistic or the model misfits (intrinsics, a bent print).' + explained})
+    correlation = _outlier_correlation(candidates, inlier, final_cameras)
+    found = [(k, v) for k, v in correlation.items() if v.get('correlated')]
+    if found:
+        where = {'radius': f'at the image’s edge (radius ≥ {CORRELATION_RADIUS:g} of the half diagonal)',
+                 'size': 'on the largest tags (the top quarter by edge)'}
+        parts = [f"{where[k]}: {v['rate']:.0%} rejected, against {v['restRate']:.0%} of the others" for k, v in found]
+        issues.append({'code': 'outliers-correlated', 'severity': 'warning',
+                       'message': 'The rejected observations concentrate ' + '; and '.join(parts) + '. The χ² test is throwing away '
+                                  'the views that pin the distortion: the intrinsics are likely wrong (or the large cards are not '
+                                  'flat). Calibrate with a board (cfcal intrinsics board) or a profile; with an EXIF estimate, '
+                                  'solve with --refine-intrinsics.'})
     if options.ground and len(comps) > 1:
         issues.append({'code': 'ground-assumed-for-every-anchor', 'severity': 'info',
                        'message': '--ground-anchor declares every component’s anchor flat on the support surface.'})
@@ -370,7 +404,8 @@ def solve(doc: dict, options: Options | None = None) -> dict:
     doc['solution'] = {
         'solver': {'tool': 'cfcal solve', 'version': __version__, 'loss': 'huber',
                    'lossScalePx': _clean(min(max(HUBER_K * math.sqrt(variance_factor) * float(np.median([o.sigma for o in active])), 1e-9), 100), 6),
-                   'refinedIntrinsics': bool(refined), 'iterations': min(iterations, 1_000_000), 'converged': bool(converged)},
+                   'refinedIntrinsics': bool(refined), **({'squarePixels': options.square_pixels} if refined else {}),
+                   'iterations': min(iterations, 1_000_000), 'converged': bool(converged)},
         'gauge': {'kind': 'anchor-marker', 'ground': 'anchor-on-support' if options.ground else 'none'},
         'components': solution_components,
         'cameraPoses': camera_poses,
@@ -426,6 +461,7 @@ def solve(doc: dict, options: Options | None = None) -> dict:
     extension = {
         'settings': {'defaultSigmaPx': DEFAULT_SIGMA_PX, 'huberK': HUBER_K, 'grossGate': GROSS_GATE, 'outlierAlpha': OUTLIER_ALPHA, 'outlierChi2': _clean(OUTLIER_CHI2, 4),
                      'scaleTolerance': SCALE_TOLERANCE, 'scaleSigmas': SCALE_SIGMAS, 'maxRounds': MAX_ROUNDS,
+                     'squarePixels': options.square_pixels,
                      'intrinsicsLimits': {'fRel': INTRINSICS_F_REL, 'cPx': INTRINSICS_C_PX, 'revertFRel': INTRINSICS_REVERT_F_REL,
                                           'revertCRel': INTRINSICS_REVERT_C_REL, 'minImages': MIN_INTRINSICS_IMAGES}},
         'worldFrame': 'Each component’s world frame is its anchor marker’s frame: the scale is metric (from the marker sizes), '
@@ -433,7 +469,12 @@ def solve(doc: dict, options: Options | None = None) -> dict:
         'observations': {'candidates': len(candidates), 'inliers': int(inlier.sum()), 'outliers': int((~inlier).sum()),
                          'excluded': dict(excluded)},
         'rounds': rounds,
-        'varianceFactor': _clean(s2, 6), 'covarianceFactor': _clean(cov_factor, 6), 'sigmaScale': _clean(sigma, 6), 'dof': int(dof),
+        'errorModel': {**model.to_json(), 'active': model.active,
+                       'meaning': 'σ_eff² = max(s², 1)·σ² + floorPx² + (relativeMisfit·edge)², σ the stated cornerSigmaPx and s = '
+                                  'statedSigmaFactor, fitted to the residuals (cfcal.solve.noise); used by the outlier test, the '
+                                  'weights and the covariance when active, else the stated σ.'},
+        'outlierCorrelation': {k: {kk: (_clean(vv, 6) if isinstance(vv, float) else vv) for kk, vv in v.items()} for k, v in correlation.items()},
+        'varianceFactor': _clean(stated_s2, 6), 'covarianceFactor': _clean(cov_factor, 6), 'sigmaScale': _clean(sigma, 6), 'dof': int(dof),
         'residuals': {'overall': overall,
                       'images': {k: _stats(v) for k, v in sorted(by_image.items())},
                       'markers': {k: _stats(v) for k, v in sorted(by_marker.items(), key=lambda kv: int(kv[0].split(':')[1]))},
@@ -457,7 +498,8 @@ def solve(doc: dict, options: Options | None = None) -> dict:
                            'not in sigma. The scale factors check the sizes against each other, not against a ruler.',
             'sizeConsistency': consistency,
             'intrinsics': {k: {'source': 'self' if k in refined else cameras_json[k]['source'],
-                               'refined': k in refined, **({'sigma': intrinsics_report[k]['sigma']} if k in refined else {}),
+                               'refined': k in refined, **({'sigma': intrinsics_report[k]['sigma'],
+                                                            'squarePixels': options.square_pixels} if k in refined else {}),
                                # A self-calibration the views could not determine was undone: its σ is not the camera's.
                                **({'selfCalibration': 'reverted'} if k in intrinsics_report and k not in refined else {})}
                            for k in sorted(camera_images)},
@@ -487,10 +529,25 @@ class _Run:
     converged: bool
     twins: dict
     excluded: set
+    candidates: list  # with the error model's σ
+    model: noise.ErrorModel
+    stated_s2: float  # Σr²/(m − n) whitened by the stated σ: what `residuals-above-sigma` and sigmaScale report
 
 
-def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
-    """The rounds (stage 2) and the final polish (stage 3), with the intrinsics of `refine` free throughout."""
+def _effective(stated: list[Observation], model: noise.ErrorModel, edge: np.ndarray) -> list[Observation]:
+    """The observations with the error model's σ (cfcal.solve.noise); the stated ones while it is inactive."""
+    if not model.active:
+        return list(stated)
+    sig = model.sigma([o.sigma for o in stated], edge)
+    return [dataclasses.replace(o, sigma=float(v)) for o, v in zip(stated, sig)]
+
+
+def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = True) -> _Run:
+    """The rounds (stage 2) and the final polish (stage 3), with the intrinsics of `refine` free throughout (fx = fy with
+    `square`)."""
+    stated = list(candidates)
+    edge = noise.edges(np.array([o.corners for o in stated]))
+    model = noise.ErrorModel()
     cams = dict(cameras)
     initialiser = Initialiser(candidates, ippes, cams, sizes)
     inlier = np.ones(len(candidates), dtype=bool)
@@ -510,6 +567,7 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
     round_ = 0
     while round_ < MAX_ROUNDS + restarts:
         round_ += 1
+        candidates = _effective(stated, model, edge)
         active = [candidates[n] for n in np.flatnonzero(inlier)]
         active_index = np.flatnonzero(inlier)
         comps = components(active)
@@ -543,7 +601,7 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
         fitted = np.zeros(len(candidates), dtype=bool)  # the observations this round's poses are solved from
         fitted[active_index[~gross]] = True
         problem = Problem(fit, cams, sizes, new_wfc, new_wfm, list(new_wfc), [m for m in new_wfm if m not in anchors], refine,
-                          scale_markers=[m for m in free_scale if m in new_wfm], scales=scales)
+                          scale_markers=[m for m in free_scale if m in new_wfm], scales=scales, square_pixels=square)
         result = problem.optimize(loss='huber', f_scale=HUBER_K * math.sqrt(variance_factor), max_nfev=200)
         # Nodes that only gross observations saw keep their initial poses (the χ² test then rejects those observations).
         problem.world_from_camera = {**new_wfc, **problem.world_from_camera}
@@ -557,6 +615,14 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
         converged = result is None or result.converged
         wfc, wfm = problem.world_from_camera, problem.world_from_marker
         r = problem.whitened()
+        # The error model (#212): what the residuals of the observations this round was solved from say each corner σ is. The
+        # χ² test below, the next round's weights and the final covariance use it; a global gate on the stated σ alone rejects
+        # the large, peripheral tags first (cfcal.solve.noise).
+        fit_index = active_index[~gross]
+        r_px = r / problem.w[:, None, None]
+        model = noise.fit((r_px ** 2).sum(axis=(1, 2)), np.array([stated[n].sigma for n in fit_index]), edge[fit_index], OUTLIER_CHI2)
+        candidates = _effective(stated, model, edge)
+        r = r_px / np.array([candidates[n].sigma for n in fit_index])[:, None, None]
         variance_factor = max((1.4826 * float(np.median(np.abs(r)))) ** 2, 1e-12)
         q = _chi2_all(candidates, cams, sizes, wfc, wfm, comps, scales)
         new_inlier = q <= OUTLIER_CHI2 * variance_factor
@@ -604,7 +670,7 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
                 if key not in anchors:
                     wfm[key] = test['pose']
         restart = bool((found_twins or sized) and restarts < MAX_RESTARTS)
-        rounds.append({'round': round_, 'components': len(comps), 'inliers': int(inlier.sum()),
+        rounds.append({'round': round_, 'components': len(comps), 'inliers': int(inlier.sum()), 'errorModel': model.to_json(),
                        'grossGated': int(gross.sum()), 'robustScale': _clean(math.sqrt(variance_factor), 6), 'nfev': result.nfev if result is not None else 0,
                        'irlsSteps': result.steps if result is not None else 0, 'freeScale': sized, 'refined': list(refine),
                        'duplicateIds': found_twins, 'restart': restart,
@@ -630,6 +696,7 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
         converged = False
         inlier = solved_inlier
 
+    candidates = _effective(stated, model, edge)
     active = [candidates[n] for n in np.flatnonzero(inlier)]
     comps = components(active)
     comp_anchor = {}
@@ -650,7 +717,7 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
     wfc = {i: wfc[i] for comp in comps for i in comp.images}
     wfm = {m: wfm[m] for comp in comps for m in comp.markers}
     problem = Problem(active, cams, sizes, wfc, wfm, list(wfc), [m for m in wfm if m not in anchors], refine,
-                      scale_markers=[m for m in free_scale if m in wfm], scales=scales)
+                      scale_markers=[m for m in free_scale if m in wfm], scales=scales, square_pixels=square)
     result = problem.optimize(loss='linear', max_nfev=200)
     if result is not None:
         iterations += result.nfev
@@ -658,13 +725,43 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine) -> _Run:
     r = problem.whitened()
     dof = r.size - problem.n_params
     s2 = float((r ** 2).sum() / dof) if dof > 0 else 1.0
+    stated_w = 1.0 / np.array([stated[n].sigma for n in np.flatnonzero(inlier)])
+    r_stated = r / problem.w[:, None, None] * stated_w[:, None, None]
+    stated_s2 = float((r_stated ** 2).sum() / dof) if dof > 0 else 1.0
     # The covariance's scale. Residuals show only the part of the corner error the model cannot absorb: a uniform bias of
     # a tag's edges is absorbed by its depth. So a variance factor under 1 is not taken as evidence that the corners are
     # better than their stated σ; one over 1 (σ optimistic, or a misfit) inflates every σ.
     cov_factor = max(s2, 1.0)
     J, lu = problem.normal_factor()
     return _Run(problem, J, lu, inlier, comps, comp_anchor, free_scale, variance_factor, s2, cov_factor, int(dof), rounds,
-                iterations, converged, twins, excluded)
+                iterations, converged, twins, excluded, candidates, model, stated_s2)
+
+
+def _outlier_correlation(candidates: list[Observation], inlier: np.ndarray, cameras: dict[str, Camera]) -> dict:
+    """Whether the rejections correlate with the image radius or the tag's size (the `outliers-correlated` test)."""
+    if len(candidates) == 0:
+        return {}
+    corners = np.array([o.corners for o in candidates])
+    centre = corners.mean(axis=1)
+    radius = np.array([math.hypot(c[0] - cameras[o.camera].cx, c[1] - cameras[o.camera].cy)
+                       / (math.hypot(cameras[o.camera].width, cameras[o.camera].height) / 2) for o, c in zip(candidates, centre)])
+    edge = noise.edges(corners)
+    rejected = ~np.asarray(inlier, dtype=bool)
+    out = {}
+    for key, group in (('radius', radius >= CORRELATION_RADIUS), ('size', edge >= np.quantile(edge, CORRELATION_SIZE_QUANTILE))):
+        n_g, n_r = int(group.sum()), int((~group).sum())
+        if n_g < CORRELATION_MIN or n_r < CORRELATION_MIN:
+            out[key] = {'observations': n_g, 'note': 'too few observations in a group to test'}
+            continue
+        k_g, k_r = int(rejected[group].sum()), int(rejected[~group].sum())
+        rate, rest = k_g / n_g, k_r / n_r
+        p = float(fisher_exact([[k_g, n_g - k_g], [k_r, n_r - k_r]], alternative='greater')[1])
+        out[key] = {'observations': n_g, 'rejected': k_g, 'rate': rate, 'restObservations': n_r, 'restRejected': k_r,
+                    'restRate': rest, 'p': p,
+                    'correlated': bool(rate >= CORRELATION_RATIO * rest and rate - rest >= CORRELATION_EXCESS and p < CORRELATION_P)}
+    if 'size' in out:
+        out['size']['minEdgePx'] = float(np.quantile(edge, CORRELATION_SIZE_QUANTILE))
+    return out
 
 
 def _drop_none(value):
@@ -714,7 +811,8 @@ def _size_test(key, mine, cameras, sizes, wfc, wfm, is_anchor, variance_factor) 
     return {'scale': float(lam), 'sigma': sigma, 'pose': problem.world_from_marker[key]}
 
 
-def _scale_factors(problem: Problem, J, lu, r, s2, active, cameras, sizes, anchors, refine, free_scale=(), scale_sigma=None) -> dict:
+def _scale_factors(problem: Problem, J, lu, r, s2, active, cameras, sizes, anchors, refine, square=True, free_scale=(),
+                   scale_sigma=None) -> dict:
     """Per marker, the free scale λ the views suggest (the size they imply over the size used), with every pose (and the
     refined intrinsics) free with it: one Gauss–Newton step from the solution (where Jᵀr = 0),
         δλ = −jᵀr / (jᵀj − (Jᵀj)ᵀ(JᵀJ)⁻¹(Jᵀj)),  σ_λ² = s² / (the same denominator),
@@ -745,7 +843,7 @@ def _scale_factors(problem: Problem, J, lu, r, s2, active, cameras, sizes, ancho
         if abs(delta) > 0.002:
             sub = Problem(active, cameras, sizes, problem.world_from_camera, problem.world_from_marker, list(problem.world_from_camera),
                           [m for m in problem.world_from_marker if m not in anchors], refine, scale_markers=[*free_scale, key],
-                          scales={**problem.scales, key: lam})
+                          scales={**problem.scales, key: lam}, square_pixels=square)
             sub.optimize(loss='linear', max_nfev=100)
             lam, method = sub.scales[key], 'refit'
         flagged = abs(lam - 1) > SCALE_TOLERANCE and abs(lam - 1) > SCALE_SIGMAS * sigma

@@ -55,7 +55,7 @@ $PY -m cfcal intrinsics estimate shoot/session.json -o shoot/session-est.json [-
 ```
 
 On the NUC run `board` through `ao-heavy` (it detects in every photo; cfcal caps itself at two threads). `--fix-k3` holds k3
-at 0 (few views, or a lens with little distortion); `--zero-tangential` holds p1 = p2 = 0. Exit codes: 0 written, 1 an
+at 0 (few views, or a lens with little distortion); `--zero-tangential` holds p1 = p2 = 0; `--square-pixels` ties fx = fy (default: both free, as a board determines them). Exit codes: 0 written, 1 an
 invalid session, 2 refused (bad arguments, a mismatch, too few views).
 
 **Profiles are local by default** (`~/.config/canfactory/calibration/profiles`, or `$CFCAL_PROFILE_DIR`). Only commit one to
