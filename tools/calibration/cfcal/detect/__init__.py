@@ -303,6 +303,8 @@ def summarise(doc: dict, extension: dict, disagreements: list, cross_check: bool
         seen_in[o['markerId']].add(o['imageId'])
         if o['used']:
             used_in[o['markerId']].add(o['imageId'])
+    for r in rejected:  # a duplicate-in-image marker was detected there too, though it has no observation
+        seen_in[r['markerId']].add(r['imageId'])
     for marker in doc['markers']:
         mid = marker['id']
         lines.append(f"  {marker['family']}:{mid}: {len(used_in[mid])} / {len(seen_in[mid])}")

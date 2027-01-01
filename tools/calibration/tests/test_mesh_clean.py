@@ -202,6 +202,8 @@ def test_an_object_sunk_into_an_uneven_support_cleans_to_one_closed_body(seed, s
     assert 'cut the mesh at z = 1 mm' in support['summary']
     fill = ops['fill-holes']
     assert fill['capped'] >= 1 and fill['cappedFan'] == 0 and fill['strayBoundaryEdges'] == 0
+    assert len(fill['footprintPoints']) == fill['capped'] and min(fill['footprintPoints']) >= 3  # the ear clipping's n
+    assert f"({sum(fill['footprintPoints'])} points)" in fill['summary']
     m = result.mesh
     assert open_edges(m) == 0 and m.is_watertight and m.is_winding_consistent and m.volume > 0
     assert int(meshes.face_components(m).max()) == 0  # one body

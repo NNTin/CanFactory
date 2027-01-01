@@ -299,7 +299,8 @@ writes a new `canfactory.calibration-session`: the inventory's `markers`, a came
 `sha256`, `quality.sharpness` and `meanLuma`, `capturedAt` when EXIF has a time with its UTC offset) and `observations`,
 and the inventory's provenance plus a `detect` step. It prints markers per image and images per marker (used / detected)
 and flag counts, and warns about images with no usable marker, markers in no image, unknown ids and ids seen twice in one
-image. A marker that was detected but never used is not "in no image": the warning says how often it was detected and
+image. "Images per marker" counts the images a marker was detected in, a rejected detection (`duplicate-in-image`)
+included; the warning counts detections. A marker that was detected but never used is not "in no image": the warning says how often it was detected and
 counts the flags of those detections (`Marker tag36h11:1 was detected 21 times, none used: occluded 21, hamming 4.`), and an
 image whose detections were all set aside says the same. The agents'
 guide is the skill `.claude/skills/apriltag-detection/SKILL.md`.
@@ -415,7 +416,9 @@ with the same id and order; the second is the libraries' own disagreement, for t
 Detection gives 2D corners, not 3D: no poses, scale or shape (#189). It cannot tell two markers with one id apart, nor
 find a duplicate id across images. It does not measure sizes, calibrate the lens, see mirrored tags or other families. Under
 strong motion blur, tags of under ~30 px are often not found at all. The thresholds and σ are calibrated on synthetic
-renders, not yet on real photos.
+renders. On the [first real-photo trial](https://gist.github.com/nntin-bot/df1b703bd515bba3f8e936fafc73a5d0) (25 WhatsApp photos, before #211) 66–100 of 360 observations were
+`occluded`, and a marker whose quiet zone was cut too narrow was `occluded` in every photo (docs/calibration-workflow.md,
+"Real photos: the first trial").
 
 ## cfcal intrinsics
 
@@ -605,7 +608,9 @@ solve re-runs with the camera held, `intrinsics-unconstrained`) if the views do 
 1 % of the image size, or a singular block. If it stays but misses #188's bar for a calibration (σf ≤ 0.5 %, σc ≤ 2 px), it
 is kept with `intrinsics-weakly-constrained`. A refined camera becomes `source: "self"` with its `stddev` and `rmsPx`.
 The self-calibration ties **fx = fy** (square pixels, #216): a phone's pixels are square, and in a weakly constrained solve
-one parameter fewer helps (the first trial found fx − fy = 3.3 px, 1.5σ, with them apart). The camera's block is then
+one parameter fewer helps (the first trial found fx − fy = 3.3 px, 1.5σ, with them apart). The tie starts at the mean of
+fx and fy, whatever the camera's source: a board profile with fx ≠ fy loses its aspect unless `--free-aspect` is given (or
+the camera is not refined). The camera's block is then
 `f cx cy k1 k2 p1 p2`, fx = fy = f, both with σ(f). `--free-aspect` refines them apart. The choice is in
 `solution.solver.squarePixels`, the settings and `errorBudget.intrinsics`; `cfcal validate` repeats it in its re-solves.
 
@@ -982,7 +987,7 @@ in `reconstruction.pipeline`:
 | `remove-markers` | `--remove-markers` | Drop the faces on each marker's card: its black square plus `--marker-margin` (0.25 of its edge, the 2-cell quiet zone) on each side, within `--marker-thickness` (1.5 mm) of its plane, from the solution's poses. |
 | `keep` | `--keep largest\|all` | The largest component by area (default), or all of them (after a crop). |
 | `remove-skirt` | `--remove-skirt` (with `--remove-support`), `--skirt-max-mm` (10) | Cut off the skirt where the dense surface blends into the table (#209). The horizontal cross-section's convex hull is followed up from the support band's top every 0.25 mm; the skirt ends at the lowest height where its outline moves in by less than 0.1 mm over the next 1 mm of height (a wall within about 6° of vertical). The mesh is cut there and each cut outline is carried straight down to the support plane as vertical walls, which `--cap-support` closes. Logged: the cut height, the skirt's width, the area before and after, the shrink profile. When the section never stops shrinking up to `--skirt-max-mm` (a taper, a cone), nothing is cut, and the log says so. |
-| `fill-holes` | `--max-hole-mm` (20), `--cap-support` | Close boundary loops up to that perimeter with a fan; with `--cap-support`, also the footprint loops on the support plane, as flat polygons by ear clipping (any simple outline, convex or not; a loop inside another is a hole of it). Larger holes stay open and are listed; a footprint loop that is not a simple outline in the plane is fanned and counted (`cappedFan`). |
+| `fill-holes` | `--max-hole-mm` (20), `--cap-support` | Close boundary loops up to that perimeter with a fan; with `--cap-support`, also the footprint loops on the support plane, as flat polygons by ear clipping (any simple outline, convex or not; a loop inside another is a hole of it). Larger holes stay open and are listed; a footprint loop that is not a simple outline in the plane is fanned and counted (`cappedFan`). The ear clipping is about O(n²) in a loop's points (`footprintPoints`, also in the summary): a dense real footprint of 10 000+ points may take seconds to tens of seconds. |
 | `degenerate` | | Drop zero-area and duplicated triangles (the mesh gate refuses them). |
 | `winding` | | Make the winding consistent across every shared edge and turn each closed component outwards. |
 

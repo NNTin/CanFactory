@@ -101,7 +101,12 @@ Intrinsics hold for **one device, lens, zoom, focus, orientation and resolution*
   a drop or repair.
 
 `apply` refuses what EXIF can show: another resolution, orientation, focal length, digital zoom, make or model, or missing
-EXIF (`--allow-missing-exif` accepts that, checking only the size). It cannot see stabilisation, processing or focus: that
+EXIF (`--allow-missing-exif` accepts that, checking only the size). Messengers strip EXIF and downscale (WhatsApp: 0.4×):
+ask for the originals (workflow doc, "Photos from a messenger or re-saved"). A profile is calibrated at one resolution, so
+a photo downscaled to it is not covered.
+
+A profile's fx ≠ fy is kept only if the solve does not refine it: `cfcal solve --refine-intrinsics` ties fx = fy at their
+mean unless `--free-aspect` is given. It cannot see stabilisation, processing or focus: that
 is your job. When in doubt, calibrate again.
 
 ## The EXIF fallback

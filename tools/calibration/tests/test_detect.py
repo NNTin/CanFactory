@@ -499,6 +499,9 @@ def test_duplicate_and_unknown_ids(tmp_path):
     assert {m['id'] for m in result.doc['markers']} == {5, 7}  # no marker invented for id 9
     assert any('more than once' in w for w in result.warnings)
     assert any('not in the inventory' in w for w in result.warnings)
+    # "images per marker (used / detected)" counts the images a rejected detection is in, as the warning does (#217).
+    assert '  tag36h11:5: 0 / 1' in result.summary
+    assert 'Marker tag36h11:5 was detected 2 times, none used: duplicate-in-image 2.' in result.warnings
 
 
 def test_set_aside_detections_are_told_apart_from_markers_never_detected(tmp_path):
