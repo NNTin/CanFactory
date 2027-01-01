@@ -22,7 +22,7 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | Flag | Use when |
 | --- | --- |
 | `--anchor ID` | You want a particular marker as the origin (for example, one fixed to the bench). Default: each component's most-observed marker. |
-| `--ground-anchor` | The user **says** the anchor lies flat on the table. World +z is then up. Never assume it. |
+| `--ground-anchor` | The user **says** the anchor lies flat on the table. World +z is then up. Never assume it, and it is not needed: markers stand at mixed heights and angles, and without it `cfcal mesh-clean` fits the support plane to the dense mesh (#226). An override only. |
 | `--refine-intrinsics` | The camera is only an `exif-estimate`, or the residuals look like distortion. It is kept only where the views constrain it, with fx = fy (square pixels, `solution.solver.squarePixels`). |
 | `--free-aspect` | With `--refine-intrinsics`, refine fx and fy apart. Only for a camera whose pixels are not square; a phone's are. Without it the tie starts at the **mean** of fx and fy, also from a board profile with fx ≠ fy: to keep such a profile as calibrated, don't refine. |
 | `--rigid-cards` | Hold every card perfectly flat, as before #227. Only to compare with an older solve; by default each card has a twist. |

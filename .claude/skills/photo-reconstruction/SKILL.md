@@ -29,7 +29,7 @@ directory.
 | 2 | intrinsics | `cfcal intrinsics apply PROFILE W/detect.json -o W/intrinsics.json`; or `board`; or `--camera`; or the EXIF estimate | W/detect.json | cameras | the profile does not hold (exit 2); an EXIF camera not accepted (run: exit 4) | [camera-calibration](../camera-calibration/SKILL.md) |
 | 3 | solve | `cfcal solve W/detect.json -o W/solve.json [--anchor ID] [--ground-anchor] [--refine-intrinsics [--free-aspect]]` | observations, cameras | solution: poses, σ, issues | exit ≠ 0; an `error` issue; `disconnected-components` unless `--allow-disconnected` (run: exit 4) | [marker-reconstruction](../marker-reconstruction/SKILL.md) |
 | 4 | dense | `cfcal dense W/solve.json --images W/photos -o W/dense [--fixed-poses]` | solution, photos | reconstruction (alignment, mesh), W/dense/mesh.stl | exit ≠ 0: try fallback B (`--fixed-poses`) once | [dense-reconstruction](../dense-reconstruction/SKILL.md) |
-| 5 | mesh-clean | `cfcal mesh-clean W/dense/session.json -o W/dense/cleaned.json --stl W/dense/object.stl --remove-markers [--remove-support --remove-skirt --cap-support]` | reconstruction.mesh | the cleaned STL in reconstruction.mesh | exit ≠ 0 | [reconstruction-validation](../reconstruction-validation/SKILL.md) |
+| 5 | mesh-clean | `cfcal mesh-clean W/dense/session.json -o W/dense/cleaned.json --stl W/dense/object.stl --remove-markers --remove-support --remove-skirt --cap-support` (the support plane fitted to the mesh; `--support-z` or `--ground-anchor` only as overrides, #226) | reconstruction.mesh | the cleaned STL in reconstruction.mesh | exit ≠ 0 | [reconstruction-validation](../reconstruction-validation/SKILL.md) |
 | 6 | validate | `cfcal validate W/dense/cleaned.json -o W/dense/validated.json --model W/dense/<validateModel> [--expect …]` | all of the above | validation.checks[], the report | exit 1 FAIL, 3 INCOMPLETE: not validated | [reconstruction-validation](../reconstruction-validation/SKILL.md) |
 | 7 | bundle | `cfcal bundle W/dense/validated.json --name PART --out parts/<dir>/references` | a PASS session | PART.stl, .calibration.json, .validation.md | exit ≠ 0 (only a PASS is bundled) | [reconstruction-validation](../reconstruction-validation/SKILL.md) |
 | 8 | SCAD | the `stl-to-scad` skill, "From a reconstruction bundle"; then docs/adding-parts.md, "Measured dimensions" | the bundle | the part's SCAD and measured dimensions | the report is not PASS; verify fails | [stl-to-scad](../stl-to-scad/SKILL.md) |
@@ -41,11 +41,12 @@ directory.
 - **Check the inputs first** (workflow doc, "Decision points"): originals, not messenger copies; one image size (else
   downscale or drop the minority); rigid, stationary markers (any height or angle). The
   [first real-photo trial](https://gist.github.com/nntin-bot/df1b703bd515bba3f8e936fafc73a5d0) hit the first two.
-  mesh-clean's support plane needs `--ground-anchor` (only if the user says the anchor lies on the object's support) or
-  `--support-z` (workflow doc, "The object's support").
+  mesh-clean fits the support plane to the dense mesh (#226), so no marker needs to lie on the support; `--ground-anchor`
+  (only if the user says the anchor lies on the object's support) and `--support-z` are overrides (workflow doc, "The
+  object's support").
 - **σ is a lower bound, never proof.** Pass and fail come from `cfcal validate`'s measured checks only.
 - **Never loosen a tolerance silently**, never edit a session or a hash by hand, never merge components, never assume the
-  anchor lies on the table: ask.
+  anchor lies on the table (the fitted plane does not need it).
 - **The mesh is ReconstructMesh's, unrefined** (#209). OpenMVS RefineMesh is opt-in (`--refine`): on the phone-resolution
   rehearsal it moved the surface outwards by 0.7–1.4 mm (also at `--refine-resolution-level 2`) while the dense points and the
   unrefined mesh measured 59.95 × 44.92 × 50.04 mm against 60 × 45 × 50 (MAD 0.02 mm). Use it only to compare, and say so; a

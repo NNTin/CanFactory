@@ -29,7 +29,7 @@ From the user:
 | The photo folder | yes | The original JPEG or PNG files, unedited (no crops, filters or re-saves), from **one** camera setup (lens, zoom 1×, resolution, orientation). Photos sent through a messenger are not originals: see [Photos from a messenger](#photos-from-a-messenger-or-re-saved). Sizes mixed in one folder: see [Mixed resolutions](#mixed-resolutions). |
 | The marker inventory | yes | A `canfactory.marker-inventory` JSON exported from the Calibration page's *Marker inventory* (or any session with `markers`): every printed marker's family, id and **black-square size** `sizeMm`, and `measuredSizeMm` where the user measured a print. **The scale comes only from these sizes.** |
 | The camera | ask | One of: a saved profile's name; board photos of a printed sheet plus its sheet layout JSON; a camera file (`detect --camera`); or nothing (then the camera is an EXIF guess). See [No profile](#no-profile). |
-| Does the anchor lie flat on the table? | ask | "Are the markers lying flat on the table the object stands on?" Only a "yes" lets you pass `--ground-anchor` (world +z up, the support plane z = 0). Never assume it. Markers at other heights and angles are fine; without a "yes", give `--support-z` ([The object's support](#the-objects-support)). |
+| Does the anchor lie flat on the table? | no | Not needed: markers stand round the object at mixed heights and angles, and mesh-clean fits the support plane to the dense mesh (#226, [The object's support](#the-objects-support)). Only if the user says the anchor lies flat on the support may you pass `--ground-anchor` (world +z up, the support plane z = 0), as an override. Never assume it. |
 | Reference dimensions | ask | Sizes measured independently (calipers, the maker's figure), e.g. "34 mm wide, 21 mm tall". They become `--expect` and the `bbox-*` checks. **Without them no dimension can be measured**: `bbox` is `not_checked` and the report says DIMENSIONS UNVERIFIED, even on a PASS. |
 | The part id | when bundling | Where the result goes in the parts library (`parts/<directory>/references/`, the part's id). |
 
@@ -234,8 +234,14 @@ Report validate's `alignment` value, with the cameras it left out. The dense log
 
 ```sh
 $PY -m cfcal mesh-clean $W/dense/session.json -o $W/dense/cleaned.json --stl $W/dense/object.stl \
-  --remove-markers --remove-support --remove-skirt --cap-support   # the last three need --ground-anchor in step 3, or --support-z
+  --remove-markers --remove-support --remove-skirt --cap-support   # the support plane is fitted to the mesh
 ```
+
+The support plane comes from the mesh, not from a marker (#226): its first line, `support-plane: fitted the support plane to
+the mesh …`, gives the plane's RMS, the share of the surface near the object on it, its tilt from world z and its spread. A
+`WARNING` `support-not-planar` (over 0.5 mm RMS: a carpet, a cloth) means the object's base height is uncertain by about that
+much: report it. `--support-z Z` (world mm) or `--ground-anchor` in step 3 override the fit, only on the user's word; if no
+plane is found (the mesh holds no support round the object), mesh-clean stops and asks for one of them.
 
 It judges nothing; holes over `--max-hole-mm` stay open and are listed. `--remove-support` cuts the mesh with the plane
 1 mm (`--support-tolerance`) above the support and carries the cut straight down to it, so on an uneven or soft support (a
@@ -326,20 +332,22 @@ $PY -c 'import sys,cv2; [cv2.imwrite(o, cv2.resize(cv2.imread(i), (1200, 1600), 
 The markers go round the object at **any height and angle**: mixed heights and angles help the solve. Each must be
 **rigid** (the paper fully glued to stiff board) and **stationary** during the shoot. None needs to lie flat.
 
-mesh-clean's support plane (`--remove-support`, `--remove-skirt`, `--cap-support`) currently comes from one of two places
-(a current limitation):
+mesh-clean's support plane (`--remove-support`, `--remove-skirt`, `--cap-support`) comes from the reconstruction itself
+(#226): a plane fitted to the dense mesh under the object, with every camera above it, whatever the markers do. The world
+frame (the anchor's) may be tilted against it (2.0° in the first trial; a propped anchor, 10–40°): mesh-clean works in the
+support frame, and `cfcal validate` measures the size upright on the fitted plane.
 
 | Situation | Do |
 | --- | --- |
-| The user says the anchor marker lies on the surface the object stands on | `--ground-anchor` (z = 0 is the support). |
-| Otherwise (the usual case) | No `--ground-anchor`. Give `--support-z` (world mm, in the anchor's frame) just above the support round the object's base, and a `--crop`. The anchor's frame can be tilted against the support (2.0° in the first trial, about 3 mm across the base), so the cut plane is tilted by as much. |
+| The usual case: markers at mixed heights and angles | Nothing: no `--ground-anchor`, no `--support-z`, no `--crop`. Read the `support-plane` line (RMS, share, tilt, spread) and report a `support-not-planar` warning. |
+| The user says the anchor marker lies on the surface the object stands on | `--ground-anchor` (z = 0 is the support) may be given; it overrides the fit (`--fit-support` fits anyway). |
+| mesh-clean finds no plane (the mesh holds no support round the object) | Give `--support-z` (world mm, in the anchor's frame) just above the support round the object's base. |
 
-There is no option yet to fit the support plane from the reconstruction itself or from several markers.
-
-On a soft or uneven surface under the object (the trial's carpet), `--remove-support` still cuts flat at the plane and
-`--cap-support` closes the footprint, but the object's lowest millimetres go with the support (10 mm in the trial): say so,
-and do not quote the height as measured from the floor. A hard surface under the object gives a cleaner footprint: a
-quality tip, not a requirement.
+On a soft or uneven surface under the object (the trial's carpet), the fitted plane is the support's mean surface:
+`--remove-support` cuts 1 mm above it and carries the cut straight down, and `--cap-support` closes the footprint, so no
+height is lost to a hand-picked `--support-z` (10 mm in the trial). But where the object meets a soft support is uncertain by
+about the fit's RMS (`support-not-planar`): say so, and do not quote the height as measured from the floor. A hard surface
+under the object gives a cleaner footprint: a quality tip, not a requirement.
 
 ### Disconnected components
 

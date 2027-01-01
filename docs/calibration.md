@@ -208,6 +208,13 @@ With `s` the edge used (`measuredSizeMm`, else `sizeMm`), the corners are:
 - **World +z is up only if the user says so.** If they declare the anchor flat on the support surface (a table, the bench),
   `solution.gauge.ground` is `anchor-on-support`, and world z = 0 is that surface with +z up. Otherwise it is `none`, and world
   +z means nothing physical. It is an assumption the user makes, recorded, never one the solver infers.
+- **Up from the geometry (#226).** Markers stand round the object at mixed heights and angles, so usually none lies on the
+  support. Then `cfcal mesh-clean` fits the support plane to the reconstructed mesh (a RANSAC plane under the object, with
+  every camera above it, refitted by trimmed least squares) and records it: `ground` becomes `fitted-support-plane` and
+  `gauge.support` holds the support frame `worldFromSupport` (z up from the plane, z = 0 on it), the fit's `rmsMm`,
+  `inlierFraction`, `tiltFromWorldZDeg`, `spreadMm`/`spreadDeg` (the plane refitted on each quarter round the object),
+  `planar` (RMS within 0.5 mm) and `solveGround`, what the solve had declared. The world frame stays the anchor's; up is the
+  plane's normal.
 
 ### Components
 
@@ -353,7 +360,7 @@ an `exif-estimate` is a low-confidence fallback, never a calibration.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `solver` | object | `tool`, `version`; optional `loss` (`linear` \| `huber` \| `soft_l1` \| `cauchy`), `lossScalePx`, `refinedIntrinsics`, `squarePixels` (with refined intrinsics: fx = fy was tied), `iterations`, `converged`. |
-| `gauge` | object | `kind: "anchor-marker"`; `ground: "none" \| "anchor-on-support"` ([World frame](#world-frame-gauge-and-ground)). |
+| `gauge` | object | `kind: "anchor-marker"`; `ground: "none" \| "anchor-on-support" \| "fitted-support-plane"`; with the last, `support` (the fitted support plane, #226) ([World frame](#world-frame-gauge-and-ground)). |
 | `components[]` | ≥ 1 | `id` (0-based), `anchor` (a marker ref), `imageIds`, `markers` (marker refs). Components share no image or marker. |
 | `cameraPoses[]` | | `imageId`, `componentId`, `worldFromCamera` (pose), optional `sigma`. One per image. |
 | `markerPoses[]` | | `family`, `markerId`, `componentId`, `worldFromMarker` (pose), optional `sigma`, optional `scaleFactor`. One per marker. |
