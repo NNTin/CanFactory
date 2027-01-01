@@ -27,8 +27,7 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
   `--remove-support` cuts the mesh with the plane 1 mm above it and carries the cut straight down, so the footprint is a
   flat loop even on a carpet; `--cap-support` closes it (`capped N footprint loop(s) (P points)`, N ≥ 1). The cap is ear
   clipping, about O(P²): a dense real footprint of 10 000+ points can take seconds to tens of seconds (`footprintPoints`).
-  On a soft support, without `--ground-anchor`, the object's lowest millimetres go with it (workflow doc, "Soft or uneven
-  support").
+  On a soft surface under the object, its lowest millimetres go with the support (workflow doc, "The object's support").
   `--remove-skirt` (with `--remove-support`) cuts off the skirt where the dense surface blends into the table: at the
   height where the cross-section stops shrinking, the cut carried straight down to the support plane. Read its line
   (`cut the mesh H mm above the support plane …, the skirt reaching W mm out`); "no base edge found … nothing cut" means

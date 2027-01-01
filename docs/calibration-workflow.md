@@ -29,7 +29,7 @@ From the user:
 | The photo folder | yes | The original JPEG or PNG files, unedited (no crops, filters or re-saves), from **one** camera setup (lens, zoom 1×, resolution, orientation). Photos sent through a messenger are not originals: see [Photos from a messenger](#photos-from-a-messenger-or-re-saved). Sizes mixed in one folder: see [Mixed resolutions](#mixed-resolutions). |
 | The marker inventory | yes | A `canfactory.marker-inventory` JSON exported from the Calibration page's *Marker inventory* (or any session with `markers`): every printed marker's family, id and **black-square size** `sizeMm`, and `measuredSizeMm` where the user measured a print. **The scale comes only from these sizes.** |
 | The camera | ask | One of: a saved profile's name; board photos of a printed sheet plus its sheet layout JSON; a camera file (`detect --camera`); or nothing (then the camera is an EXIF guess). See [No profile](#no-profile). |
-| Does the anchor lie flat on the table? | ask | "Are the markers lying flat on the table the object stands on?" Only a "yes" lets you pass `--ground-anchor` (world +z up, the support plane z = 0). Never assume it. A carpet, a cushion or propped cards is a "no": see [Soft or uneven support](#soft-or-uneven-support). |
+| Does the anchor lie flat on the table? | ask | "Are the markers lying flat on the table the object stands on?" Only a "yes" lets you pass `--ground-anchor` (world +z up, the support plane z = 0). Never assume it. Markers at other heights and angles are fine; without a "yes", give `--support-z` ([The object's support](#the-objects-support)). |
 | Reference dimensions | ask | Sizes measured independently (calipers, the maker's figure), e.g. "34 mm wide, 21 mm tall". They become `--expect` and the `bbox-*` checks. **Without them no dimension can be measured**: `bbox` is `not_checked` and the report says DIMENSIONS UNVERIFIED, even on a PASS. |
 | The part id | when bundling | Where the result goes in the parts library (`parts/<directory>/references/`, the part's id). |
 
@@ -195,8 +195,9 @@ Read `solution.issues`, `solution.residuals` and `extensions["cfcal.solve"].sigm
   its start. Usually a minority resolution: see [Mixed resolutions](#mixed-resolutions).
 - **fx = fy.** `--refine-intrinsics` ties fx = fy **at their mean**, whatever the start, a board profile with fx ≠ fy
   included. Keep a board profile's fx ≠ fy by not refining, or pass `--free-aspect`.
-- **Twisted cards.** A card that is not flat (soft support, warped board) misfits in every view of it, and its observations
-  are still rejected wholesale: the error model has no per-card twist parameter. Glue prints to stiff board; keep cards flat.
+- **Bent or twisted cards.** A card that is not planar misfits in every view of it, and its observations are currently
+  rejected wholesale: the error model has no per-card twist parameter (a current limitation). Each card must be rigid: the
+  paper fully glued to stiff board. Its height and angle do not matter.
 - **`outliers-rejected`** (info): observations the χ² test set aside (the rehearsal: 5 of 130, oblique or partly covered
   tags). They are flagged `outlier` in `observations[]` and not used.
 
@@ -312,20 +313,25 @@ than 5 images (`MIN_INTRINSICS_IMAGES`) is never self-calibrated (`intrinsics-no
 $PY -c 'import sys,cv2; [cv2.imwrite(o, cv2.resize(cv2.imread(i), (1200, 1600), interpolation=cv2.INTER_AREA)) for i, o in zip(sys.argv[1::2], sys.argv[2::2])]' big.jpg big.png
 ```
 
-### Soft or uneven support
+### The object's support
 
-`--ground-anchor` declares the **anchor card's** plane to be the support. On a carpet, a cushion or a rug that is wrong:
-the cards sink and tilt (the first trial: ±3–8 mm and up to 7°; the anchor 2.0° off the plane of the flat cards, about 3 mm
-across the object's base).
+The markers go round the object at **any height and angle**: mixed heights and angles help the solve. Each must be
+**rigid** (the paper fully glued to stiff board) and **stationary** during the shoot. None needs to lie flat.
+
+mesh-clean's support plane (`--remove-support`, `--remove-skirt`, `--cap-support`) currently comes from one of two places
+(a current limitation):
 
 | Situation | Do |
 | --- | --- |
-| Hard, flat table, anchor lying on it | `--ground-anchor`; `--remove-support --remove-skirt --cap-support`. |
-| Soft or uneven support | No `--ground-anchor`. Give `--support-z` (world mm, in the anchor's tilted frame) a little above the support's highest point round the base, and a `--crop`. `--remove-support` cuts flat there and `--cap-support` closes the footprint, but the object's lowest millimetres go with the support (10 mm in the trial): say so, and do not quote the height as measured from the floor. |
-| Accuracy matters | Re-shoot on a hard, flat table. |
+| The user says the anchor marker lies on the surface the object stands on | `--ground-anchor` (z = 0 is the support). |
+| Otherwise (the usual case) | No `--ground-anchor`. Give `--support-z` (world mm, in the anchor's frame) just above the support round the object's base, and a `--crop`. The anchor's frame can be tilted against the support (2.0° in the first trial, about 3 mm across the base), so the cut plane is tilted by as much. |
 
-There is no option to fit the support as a plane through several markers: the support plane is the anchor's z = 0 or the
-`--support-z` level in its frame.
+There is no option yet to fit the support plane from the reconstruction itself or from several markers.
+
+On a soft or uneven surface under the object (the trial's carpet), `--remove-support` still cuts flat at the plane and
+`--cap-support` closes the footprint, but the object's lowest millimetres go with the support (10 mm in the trial): say so,
+and do not quote the height as measured from the floor. A hard surface under the object gives a cleaner footprint: a
+quality tip, not a requirement.
 
 ### Disconnected components
 
@@ -450,7 +456,9 @@ Capture advice for the pilot, in order of impact:
 1. **Originals**, not a messenger ([above](#photos-from-a-messenger-or-re-saved)).
 2. **A board calibration** at the shooting resolution (`cfcal intrinsics board`, the `camera-calibration` skill), saved as a
    profile. The trial's self-calibration was the weakest link (fx ± 0.7 %, residuals growing to 1.5 px at the edge).
-3. **A hard, flat table**, markers flat on it, so `--ground-anchor` is true ([Soft or uneven support](#soft-or-uneven-support)).
+3. **Rigid, stationary markers** round the object at mixed heights and angles, each print fully glued to stiff board
+   (bent or twisted cards are currently rejected). A hard surface under the object gives a cleaner footprint than a carpet
+   ([The object's support](#the-objects-support)): a quality tip, not a requirement.
 4. **Bigger tags near the object**: each ≥ 60–80 px across at the resolution sent (30 mm tags at 30–45 px limited the poses).
    Print with the full quiet zone and cut outside it.
 5. **One resolution, zoom 1×**, one lens; hold still (one blurred photo kept one usable marker).
