@@ -324,7 +324,8 @@ def test_degraded_fixture_flags_blur_occlusion_and_truncation(fixture_runs):
     # The occluder disc on tag 239 in IMG_0001 (15 % of it, ground truth), and nothing else.
     occluded = {k for k, e in ext.items() if 'occluded' in e['flags']}
     assert occluded == {('IMG_0001', 239)}
-    assert next(o for o in result.doc['observations'] if (o['imageId'], o['markerId']) == ('IMG_0001', 239))['used'] is False
+    tag = next(o for o in result.doc['observations'] if (o['imageId'], o['markerId']) == ('IMG_0001', 239))
+    assert tag['used'] is False and 'occluded' in tag['flags']  # the reason is on the session's observation (#215)
     assert any('edge-of-image' in o.get('flags', []) for o in result.doc['observations'])
 
 
@@ -498,6 +499,32 @@ def test_duplicate_and_unknown_ids(tmp_path):
     assert {m['id'] for m in result.doc['markers']} == {5, 7}  # no marker invented for id 9
     assert any('more than once' in w for w in result.warnings)
     assert any('not in the inventory' in w for w in result.warnings)
+
+
+def test_set_aside_detections_are_told_apart_from_markers_never_detected(tmp_path):
+    """#214: a marker detected every time but never used is not "in no image"; the warning counts its detections and their
+    flags. #215: the reason (`occluded`) is on the session's observation itself, and the session is valid."""
+    paths = []
+    for k in range(4):
+        canvas = np.full((300, 480), 200, np.uint8)
+        for tag_id, x in ((5, 20), (7, 250)) if k < 3 else ((5, 20),):
+            tile = card(tag_id, 14).copy()
+            if tag_id == 5:  # a smudge over the black square: still decoded, but it does not fit the code
+                cv2.circle(tile, (49, 49), 13, 120, -1)
+            canvas[20:20 + tile.shape[0], x:x + tile.shape[1]] = tile
+        paths.append(tmp_path / f'IMG_{k}.png')
+        cv2.imwrite(str(paths[-1]), canvas)
+    result = detect_session(paths, inventory({5: 40, 7: 40, 9: 40}), tmp_path / 'session.json')
+    assert validate(result.doc) == []
+    fives = [o for o in result.doc['observations'] if o['markerId'] == 5]
+    assert len(fives) == 4 and all(not o['used'] and 'occluded' in o['flags'] for o in fives)
+    assert all(o['used'] and 'occluded' not in o.get('flags', []) for o in result.doc['observations'] if o['markerId'] == 7)
+    assert '  tag36h11:5: 0 / 4' in result.summary and '  tag36h11:9: 0 / 0' in result.summary
+    five = [w for w in result.warnings if w.startswith('Marker tag36h11:5 ')]
+    assert len(five) == 1 and five[0].startswith('Marker tag36h11:5 was detected 4 times, none used: ') and 'occluded 4' in five[0]
+    assert 'Marker tag36h11:9 is in no image: it was never detected.' in result.warnings
+    assert not any(w.startswith('Marker tag36h11:7 ') for w in result.warnings)
+    assert any(w.startswith('IMG_3 has no usable marker: 1 detected, none used (') and 'occluded 1' in w for w in result.warnings)
 
 
 # --- EXIF, orientation and the camera ----------------------------------------------------------------------------------

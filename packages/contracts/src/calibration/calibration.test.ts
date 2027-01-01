@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  CALIBRATION_LIMITS, calibrationSessionJsonSchema, validateCalibrationSession, type CalibrationMarker, type CalibrationSession,
+  CALIBRATION_LIMITS, CALIBRATION_OBSERVATION_FLAGS, calibrationSessionJsonSchema, validateCalibrationSession, type CalibrationMarker, type CalibrationSession,
 } from '../index.ts';
 
 const read = (name: string): unknown => JSON.parse(readFileSync(new URL(`../../../../docs/schemas/${name}`, import.meta.url), 'utf8'));
@@ -81,6 +81,13 @@ describe('calibration session', () => {
     // and the issues it returns
     const many = inventory(); many.markers = Array.from({ length: 300 }, () => marker(5));
     expect(validateCalibrationSession(many)).toHaveLength(CALIBRATION_LIMITS.validationIssues);
+  });
+
+  it('lets an observation say why it is unused: every detect flag that reaches observations[] is in the enum (#215)', () => {
+    expect(CALIBRATION_OBSERVATION_FLAGS).toEqual(expect.arrayContaining(['occluded', 'cross-check-disagrees']));
+    expect(issuesAfter(d => { const o = required(d.observations?.[0]); o.used = false; o.flags = [...CALIBRATION_OBSERVATION_FLAGS]; })).toEqual([]);
+    expect(paths(d => { required(d.observations?.[0]).flags = ['occluded', 'occluded']; })).toContain('/observations/0/flags');
+    expect(paths(d => { (required(d.observations?.[0]) as { flags: string[] }).flags = ['unknown-id']; })).toContain('/observations/0/flags/0');
   });
 
   it('keeps (family, id) unique in markers, and ids unique elsewhere', () => {

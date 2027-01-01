@@ -22,7 +22,7 @@ export const CALIBRATION_LIMITS = {
   /** The black square's edge (mm). */
   minSizeMm: 4, maxSizeMm: 1000,
   cameras: 16, images: 1000, observations: 20_000,
-  components: 64, issues: 500, checks: 200, provenance: 100, pipeline: 32, args: 64, flags: 8, extensions: 32,
+  components: 64, issues: 500, checks: 200, provenance: 100, pipeline: 32, args: 64, extensions: 32,
   /** Pixels per image side. */
   imageSide: 20_000,
   /** The largest magnitude of a pixel coordinate, a focal length and a distortion coefficient. */
@@ -63,8 +63,13 @@ const MAX_DISTORTION = Math.max(...Object.values(CAMERA_DISTORTION_LENGTHS));
 export const CAMERA_SOURCES = ['profile', 'board', 'self', 'exif-estimate'] as const;
 /** The status of a validation check: `not_checked` is never a pass. */
 export const CALIBRATION_CHECK_STATUSES = ['pass', 'fail', 'not_checked'] as const;
-/** What an observation can be flagged for. */
-export const CALIBRATION_OBSERVATION_FLAGS = ['blurry', 'small', 'oblique', 'edge-of-image', 'low-margin', 'hamming', 'outlier'] as const;
+/**
+ * What an observation can be flagged for. `occluded` (the tag does not fit its code: set `used: false` by detect) and
+ * `cross-check-disagrees` (a second detector's corners differ) came with #215, so an observation says why it is unused.
+ */
+export const CALIBRATION_OBSERVATION_FLAGS = [
+  'blurry', 'small', 'oblique', 'edge-of-image', 'low-margin', 'hamming', 'outlier', 'occluded', 'cross-check-disagrees',
+] as const;
 export const CALIBRATION_CHECK_UNITS = ['mm', '%', 'px', 'rad', 'count', 'ratio'] as const;
 
 const literals = <const T extends readonly string[]>(values: T, description: string) => Type.Enum<[...T]>([...values], { description });
@@ -186,7 +191,7 @@ export const CalibrationObservationSchema = Type.Object({
   decisionMargin: Type.Optional(NonNegative(1000, 'AprilTag’s decision margin (higher is more certain).')),
   hamming: Type.Optional(Type.Integer({ minimum: 0, maximum: 5, description: 'Bits the detector corrected.' })),
   edgePx: Type.Optional(NonNegative(L.pixel, 'The mean edge length of the detected square (px).')),
-  flags: Type.Optional(Type.Array(literals(CALIBRATION_OBSERVATION_FLAGS, 'A flag.'), { maxItems: L.flags, uniqueItems: true, description: 'Why the observation is doubtful.' })),
+  flags: Type.Optional(Type.Array(literals(CALIBRATION_OBSERVATION_FLAGS, 'A flag.'), { maxItems: CALIBRATION_OBSERVATION_FLAGS.length, uniqueItems: true, description: 'Why the observation is doubtful, or (`occluded`) why it is not used.' })),
   used: Type.Boolean({ description: 'Whether the solve uses it.' }),
 }, { additionalProperties: false, description: 'One detection of one marker in one image. (imageId, family, markerId) is unique.' });
 export type CalibrationObservation = Static<typeof CalibrationObservationSchema>;

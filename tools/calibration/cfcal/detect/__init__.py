@@ -28,9 +28,11 @@ from cfcal.session import append_provenance, provenance_entry
 
 EXTENSION = 'cfcal.detect'
 FAMILY = 'tag36h11'
-#: The observation flags the schema holds; the others (`occluded`, `unknown-id`, `duplicate-in-image`,
-#: `cross-check-disagrees`) live in extensions["cfcal.detect"].
-SCHEMA_FLAGS = ('blurry', 'small', 'oblique', 'edge-of-image', 'low-margin', 'hamming', 'outlier')
+#: The observation flags the schema holds (CALIBRATION_OBSERVATION_FLAGS), so an observation says why it is doubtful or,
+#: with `occluded`, why it is `used: false` (#215). `unknown-id` and `duplicate-in-image` never reach observations[]: they
+#: are the `reason` of extensions["cfcal.detect"].rejected[].
+SCHEMA_FLAGS = ('blurry', 'small', 'oblique', 'edge-of-image', 'low-margin', 'hamming', 'outlier', 'occluded',
+                'cross-check-disagrees')
 CROSS_CHECK_TOLERANCE_PX = 0.5
 ID_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$')
 MAX_CAMERAS = 16
@@ -260,10 +262,23 @@ def detect_session(image_paths: list[Path], inventory: dict, out_path: Path, opt
     return Result(doc, summary, warnings + more)
 
 
+def set_aside_reasons(detections: list[dict], ext_by_key: dict) -> str:
+    """Flag counts over detections none of which is used (#214), most frequent first: "occluded 21, blurry 3". Each
+    detection counts its full detect flags (extensions["cfcal.detect"]) and, when rejected, its `reason`."""
+    counts = Counter()
+    for d in detections:
+        flags = ext_by_key.get((d['imageId'], d['markerId']), {}).get('flags', d.get('flags', []))
+        counts.update(flags)
+        if d.get('reason') and d['reason'] not in flags:
+            counts[d['reason']] += 1
+    return ', '.join(f'{k} {v}' for k, v in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))) or 'no flag'
+
+
 def summarise(doc: dict, extension: dict, disagreements: list, cross_check: bool) -> tuple[list[str], list[str]]:
     """The printed summary (markers per image, images per marker, flag counts) and its warnings."""
     lines, warnings = [], []
     obs, rejected = doc['observations'], extension['rejected']
+    ext_by_key = {(e['imageId'], e['markerId']): e for e in extension['observations']}
     used_per_image = defaultdict(int)
     for o in obs:
         if o['used']:
@@ -276,16 +291,29 @@ def summarise(doc: dict, extension: dict, disagreements: list, cross_check: bool
         note = ' (detector failed)' if image.get('used') is False else ''
         lines.append(f"  {image['id']}: {used_per_image[image['id']]} / {detected}{note}")
         if used_per_image[image['id']] < 1:
-            warnings.append(f"{image['id']} has no usable marker.")
-    lines.append('images per marker (used):')
-    per_marker = defaultdict(set)
+            set_aside = [o for o in obs if o['imageId'] == image['id']] + [r for r in rejected if r['imageId'] == image['id']]
+            if set_aside:
+                warnings.append(f"{image['id']} has no usable marker: {len(set_aside)} detected, none used "
+                                f"({set_aside_reasons(set_aside, ext_by_key)}).")
+            else:
+                warnings.append(f"{image['id']} has no usable marker.")
+    lines.append('images per marker (used / detected):')
+    used_in, seen_in = defaultdict(set), defaultdict(set)
     for o in obs:
+        seen_in[o['markerId']].add(o['imageId'])
         if o['used']:
-            per_marker[o['markerId']].add(o['imageId'])
+            used_in[o['markerId']].add(o['imageId'])
     for marker in doc['markers']:
-        lines.append(f"  {marker['family']}:{marker['id']}: {len(per_marker[marker['id']])}")
-        if not per_marker[marker['id']]:
-            warnings.append(f"Marker {marker['family']}:{marker['id']} is in no image.")
+        mid = marker['id']
+        lines.append(f"  {marker['family']}:{mid}: {len(used_in[mid])} / {len(seen_in[mid])}")
+        if used_in[mid]:
+            continue
+        set_aside = [o for o in obs if o['markerId'] == mid] + [r for r in rejected if r['markerId'] == mid]
+        if not set_aside:
+            warnings.append(f"Marker {marker['family']}:{mid} is in no image: it was never detected.")
+        else:
+            warnings.append(f"Marker {marker['family']}:{mid} was detected {len(set_aside)} "
+                            f"time{'s' if len(set_aside) != 1 else ''}, none used: {set_aside_reasons(set_aside, ext_by_key)}.")
     counts = Counter(f for o in extension['observations'] for f in o['flags'])
     counts.update(f for r in rejected for f in r['flags'])
     lines.append('flags: ' + (', '.join(f'{k} {v}' for k, v in sorted(counts.items())) or 'none'))
