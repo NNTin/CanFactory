@@ -5,8 +5,11 @@ into the session's provenance and `extensions["cfcal.mesh-clean"]`:
 
 1. `crop`: keep the faces whose centroid is inside a box given in the world frame (`--crop`), or above the support plane
    (`--above-support`);
-2. `remove-support`: drop the faces lying in, or below, the support plane (z = 0 when the anchor is declared flat on the support,
-   else `--support-z`);
+2. `remove-support`: cut the mesh with the plane `--support-tolerance` above the support plane (z = 0 when the anchor is
+   declared flat on the support, else `--support-z`): the faces in or below it go, those crossing it are cut, and the cut
+   outline is carried straight down to the support plane, so the footprint is a flat loop on it even where the support is
+   uneven or soft and the object sunk into it (#218; dropping whole faces left a jagged boundary off the plane that no cap
+   closed);
 3. `remove-markers`: drop the faces lying on a marker's printed card (its pose from the solution, its black square plus a
    margin);
 4. `keep`: the largest component (by area), or every component (`--keep all`), e.g. after a crop;
@@ -16,7 +19,7 @@ into the session's provenance and `extensions["cfcal.mesh-clean"]`:
    mm over the next `SKIRT_SPAN_MM` of height) is the object's base edge. The mesh is cut there and the cut outline carried
    straight down to the support plane, so the object stands on it with walls that continue its own; what was removed is logged;
 6. `fill-holes`: close boundary loops up to `--max-hole-mm` of perimeter, and with `--cap-support` the loops the support removal
-   left on the support plane (the object's footprint);
+   left on the support plane (the object's footprint), as flat polygons by ear clipping (any simple outline, holes included);
 7. `degenerate`: drop zero-area and duplicated triangles (the mesh gate refuses them);
 8. `winding`: make the winding consistent and every closed component face outwards.
 
@@ -122,11 +125,17 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
 
     # 2. support plane
     if options.remove_support:
+        z_cut = z0 + options.support_tolerance_mm
         z = result.mesh.vertices[result.mesh.faces][:, :, 2]
-        on = np.all(z <= z0 + options.support_tolerance_mm, axis=1)
-        result.mesh = meshes.keep_faces(result.mesh, ~on)
-        log('remove-support', f'removed {int(on.sum())} faces in or below the support plane z = {_num(z0)} mm '
-                              f'(±{_num(options.support_tolerance_mm)} mm)', supportZMm=_num(z0), removed=int(on.sum()))
+        below = int(np.all(z <= z_cut, axis=1).sum())
+        straddling = int((np.any(z < z_cut, axis=1) & np.any(z > z_cut, axis=1)).sum())
+        before = faces_before()
+        result.mesh, walls = cut_and_wall(result.mesh, z0, z_cut)
+        log('remove-support', f'cut the mesh at z = {_num(z_cut)} mm, the support plane z = {_num(z0)} mm + '
+                              f'{_num(options.support_tolerance_mm)} mm: removed {below} faces in or below it, cut {straddling} '
+                              f'crossing it, and carried {walls} cut outline(s) straight down to the support plane '
+                              f'({before} faces before, {len(result.mesh.faces)} after)',
+            supportZMm=_num(z0), cutZMm=_num(z_cut), removed=below, cut=straddling, walls=walls)
         _require_faces(result.mesh, 'removing the support plane')
 
     # 3. marker cards
@@ -199,26 +208,28 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
                 areaAfterMm2=_num(float(result.mesh.area), 1), shrinkProfile=shrink, rateMm=SKIRT_RATE, spanMm=SKIRT_SPAN_MM)
             _require_faces(result.mesh, 'removing the skirt')
 
-    # 6. holes
+    # 6. holes: the footprint on the support plane as flat polygons (nested loops are its holes), the rest with a fan
     loops, stray = meshes.boundary_loops(result.mesh)
-    filled, capped, left = [], [], []
+    filled, footprint, left = [], [], []
     for loop in loops:
         perimeter = meshes.loop_perimeter(result.mesh, loop)
         on_support = z0 is not None and bool(np.all(np.abs(result.mesh.vertices[loop][:, 2] - z0) <= options.support_tolerance_mm))
         if options.cap_support and on_support:
-            capped.append(perimeter)
+            footprint.append(loop)
         elif perimeter <= options.max_hole_mm:
             filled.append(perimeter)
+            result.mesh = meshes.fill_loop(result.mesh, loop)
         else:
             left.append(perimeter)
-            continue
-        result.mesh = meshes.fill_loop(result.mesh, loop)
+    result.mesh, capped, fanned = meshes.cap_planar(result.mesh, footprint)
     summary = (f'filled {len(filled)} hole(s) up to {_num(options.max_hole_mm)} mm of perimeter'
-               + (f', capped {len(capped)} footprint loop(s) on the support plane' if options.cap_support else '')
+               + (f', capped {len(footprint)} footprint loop(s) on the support plane' if options.cap_support else '')
+               + (f' ({fanned} not a simple outline in the plane, closed with a fan)' if fanned else '')
                + (f'; left {len(left)} larger hole(s) open (perimeters {", ".join(f"{p:.1f}" for p in sorted(left))} mm)' if left else '')
                + (f'; {stray} boundary edges are not simple loops' if stray else ''))
-    log('fill-holes', summary, filled=len(filled), capped=len(capped), leftOpen=[_num(p, 3) for p in sorted(left)],
-        maxHoleMm=_num(options.max_hole_mm), strayBoundaryEdges=stray)
+    log('fill-holes', summary, filled=len(filled), capped=len(footprint), cappedFlat=capped, cappedFan=fanned,
+        footprintPerimetersMm=[_num(meshes.loop_perimeter(result.mesh, loop), 3) for loop in footprint],
+        leftOpen=[_num(p, 3) for p in sorted(left)], maxHoleMm=_num(options.max_hole_mm), strayBoundaryEdges=stray)
 
     # 7. degenerate triangles
     result.mesh, dropped = meshes.drop_degenerate(meshes.merged(result.mesh))
@@ -249,12 +260,13 @@ def _num(value: float, digits: int = 4):
 
 
 def cross_section(mesh: trimesh.Trimesh, z: float) -> np.ndarray:
-    """The points where the horizontal plane at height z cuts the mesh's edges (x, y)."""
+    """The points where the horizontal plane at height z cuts the mesh's edges (x, y). Half-open: a vertex on the plane
+    counts with the side below it, so the section exactly at a planar cut (the support cut, #218) is its outline."""
     tri = mesh.vertices[mesh.faces]
     points = []
     for a, b in ((0, 1), (1, 2), (2, 0)):
         za, zb = tri[:, a, 2] - z, tri[:, b, 2] - z
-        cut = za * zb < 0
+        cut = (za <= 0) != (zb <= 0)
         t = za[cut] / (za[cut] - zb[cut])
         points.append(tri[cut, a, :2] + t[:, None] * (tri[cut, b, :2] - tri[cut, a, :2]))
     return np.vstack(points) if points else np.zeros((0, 2))
@@ -300,7 +312,7 @@ def cut_and_wall(mesh: trimesh.Trimesh, z0: float, z_cut: float) -> tuple[trimes
     vertices, faces = trimesh.intersections.slice_faces_plane(mesh.vertices, mesh.faces, np.array([0.0, 0, 1]),
                                                              np.array([0.0, 0, z_cut]))[:2]
     if len(faces) == 0:
-        return mesh, 0
+        return trimesh.Trimesh(np.zeros((0, 3)), np.zeros((0, 3), int), process=False), 0
     above = meshes.merged(trimesh.Trimesh(vertices, faces, process=False))
     loops, _ = meshes.boundary_loops(above)
     vertices, faces, walled = [above.vertices], [above.faces], 0

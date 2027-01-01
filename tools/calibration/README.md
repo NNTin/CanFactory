@@ -886,11 +886,11 @@ in `reconstruction.pipeline`:
 | Operation | Flags | What |
 | --- | --- | --- |
 | `crop` | `--crop xmin,ymin,zmin,xmax,ymax,zmax`, `--above-support` | Keep the faces whose centroid is inside the world-frame box, or above the support plane. |
-| `remove-support` | `--remove-support` | Drop the faces in or below the support plane (within `--support-tolerance`, 1 mm). |
+| `remove-support` | `--remove-support` | Cut the mesh with the plane `--support-tolerance` (1 mm) above the support plane: the faces in or below it go, those crossing it are cut, and each cut outline is carried straight down to the support plane as vertical walls, so the footprint is a flat loop on the plane even on an uneven or soft support with the object sunk into it (#218). A chamfer or draft in that lowest millimetre becomes a vertical wall. Logged: the cut height, the faces removed and cut, the outlines walled. |
 | `remove-markers` | `--remove-markers` | Drop the faces on each marker's card: its black square plus `--marker-margin` (0.25 of its edge, the 2-cell quiet zone) on each side, within `--marker-thickness` (1.5 mm) of its plane, from the solution's poses. |
 | `keep` | `--keep largest\|all` | The largest component by area (default), or all of them (after a crop). |
 | `remove-skirt` | `--remove-skirt` (with `--remove-support`), `--skirt-max-mm` (10) | Cut off the skirt where the dense surface blends into the table (#209). The horizontal cross-section's convex hull is followed up from the support band's top every 0.25 mm; the skirt ends at the lowest height where its outline moves in by less than 0.1 mm over the next 1 mm of height (a wall within about 6° of vertical). The mesh is cut there and each cut outline is carried straight down to the support plane as vertical walls, which `--cap-support` closes. Logged: the cut height, the skirt's width, the area before and after, the shrink profile. When the section never stops shrinking up to `--skirt-max-mm` (a taper, a cone), nothing is cut, and the log says so. |
-| `fill-holes` | `--max-hole-mm` (20), `--cap-support` | Close boundary loops up to that perimeter with a fan; with `--cap-support`, also the footprint loops the support removal left on the support plane. Larger holes stay open and are listed. |
+| `fill-holes` | `--max-hole-mm` (20), `--cap-support` | Close boundary loops up to that perimeter with a fan; with `--cap-support`, also the footprint loops on the support plane, as flat polygons by ear clipping (any simple outline, convex or not; a loop inside another is a hole of it). Larger holes stay open and are listed; a footprint loop that is not a simple outline in the plane is fanned and counted (`cappedFan`). |
 | `degenerate` | | Drop zero-area and duplicated triangles (the mesh gate refuses them). |
 | `winding` | | Make the winding consistent across every shared edge and turn each closed component outwards. |
 
@@ -898,8 +898,8 @@ The support plane is z = 0 when the solve declared the anchor flat on the suppor
 the flags that need it refuse to run without `--support-z`. `--remove-skirt` assumes the object's walls continue straight down
 over the last few mm to the table: a chamfer or a draft at the very base, below the cut, is rebuilt as a vertical wall (the
 cut height in the log says how much). `--crop` takes `--crop=-50,-50,-1,50,50,80` or `--crop -50,-50,-1,50,50,80` (every
-`cfcal` command joins a box starting with a minus to its flag before parsing). The fan closes small holes and star-shaped footprints (a box, a
-cylinder); anything else is left for the gate to judge. `mesh-clean` itself judges nothing: run `cfcal validate`.
+`cfcal` command joins a box starting with a minus to its flag before parsing). The fan closes small holes; the footprint cap
+closes any simple outline (an L, a U, a ring); anything else is left for the gate to judge. `mesh-clean` itself judges nothing: run `cfcal validate`.
 
 trimesh reads and writes the meshes. Its own winding repair needs networkx, which is not an approved dependency, so the winding
 walk and the hole filling are in `cfcal/meshes.py`.

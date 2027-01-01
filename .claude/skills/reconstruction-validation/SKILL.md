@@ -24,6 +24,8 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 - `mesh-clean` logs every operation in `provenance` and `extensions["cfcal.mesh-clean"]`. It judges nothing; holes over
   `--max-hole-mm` (20 mm of perimeter) stay open and are listed. `--remove-support` and `--cap-support` need the support
   plane: z = 0 only if the solve declared the anchor flat on the support (`--ground-anchor`), else `--support-z`.
+  `--remove-support` cuts the mesh with the plane 1 mm above it and carries the cut straight down, so the footprint is a
+  flat loop even on a carpet; `--cap-support` closes it (`capped N footprint loop(s)`, N ≥ 1).
   `--remove-skirt` (with `--remove-support`) cuts off the skirt where the dense surface blends into the table: at the
   height where the cross-section stops shrinking, the cut carried straight down to the support plane. Read its line
   (`cut the mesh H mm above the support plane …, the skirt reaching W mm out`); "no base edge found … nothing cut" means
