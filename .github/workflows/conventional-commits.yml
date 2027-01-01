@@ -1,0 +1,72 @@
+name: Conventional Commits
+
+# PR titles and commit messages follow Conventional Commits (CONTRIBUTING.md). Only new work is checked: a PR's title and
+# its own commits (base..head), and on develop only the commits of each push (before..after). Older history is never read
+# or rewritten. The checker is tools/commit-lint/conventional-commits.mjs: plain Node and git, no npm ci, a few seconds.
+#
+# The job names are stable so they can be made required status checks in branch protection.
+on:
+  pull_request:
+    # edited: a new PR title is checked again.
+    types: [opened, edited, synchronize, reopened]
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new PR run supersedes the old one. Each push gets its own group (its pushed commit), so its run always completes:
+  # in a shared group a queued run is cancelled when the next one joins, and when several PRs are merged to develop in
+  # quick succession a push's before..after would go unchecked.
+  group: conventional-commits-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  title:
+    name: Conventional PR title
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the checker
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/commit-lint
+          persist-credentials: false
+
+      - name: Check the PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: node tools/commit-lint/conventional-commits.mjs title "$PR_TITLE"
+
+  commits:
+    # Runs on every PR event, edited included: a skipped run would count as a pass for the head commit.
+    name: Conventional commit messages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the history
+        uses: actions/checkout@v4
+        with:
+          # The full commit graph without file contents (blobless), so that base..head and before..after resolve.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Test the checker
+        run: node --test tools/commit-lint/conventional-commits.test.mjs
+
+      - name: Check the PR's commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node tools/commit-lint/conventional-commits.mjs range "$BASE_SHA" "$HEAD_SHA"
+
+      - name: Check the pushed commits
+        if: github.event_name == 'push'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+        run: node tools/commit-lint/conventional-commits.mjs push "$BEFORE_SHA" "$AFTER_SHA"
