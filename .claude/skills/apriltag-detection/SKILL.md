@@ -64,10 +64,13 @@ that are not in the inventory, and ids that appear twice in one photo.
   residuals.
 - `decisionMargin`, `hamming` (bits corrected), `edgePx` (mean edge of the square).
 - `flags`: `small` (edge < 20 px), `edge-of-image` (a corner < 10 px from the border, possibly truncated), `blurry`
-  (fitted blur σ > 1.2 px), `oblique` (aspect < 0.5 or a corner > 30° from square), `low-margin` (< 40), `hamming` (> 0).
+  (fitted blur σ > 1.2 px, in the fit's pixels of at most 8 px a cell), `oblique` (aspect < 0.5 or a corner > 30° from square), `low-margin` (< 40), `hamming` (> 0).
   Flags are warnings: these observations are still `used: true`.
 - `used: false` when the tag looks **occluded** (more than 1.5 % of it does not match its code: a finger, a shadow edge, a
-  fold; its corners can be pixels off) or more than 1 bit was corrected.
+  fold; its corners can be pixels off) or more than 1 bit was corrected, unless the tag is large and the template fit reads
+  every cell of its code right (`codeMismatchCells` 0). The fit shrinks a tag to at most 8 px a cell first (`fitScale`), so
+  print grain, halftone and JPEG texture at full phone resolution are not counted as occlusion or blur: send photos at
+  their full resolution; there is no need to downscale them for detect.
 
 `extensions["cfcal.detect"]` holds what the schema has no field for: per observation the refinement used, the local
 sharpness (variance of the Laplacian over the tag), fitted blur σ, occluded fraction, contrast, aspect, skew,

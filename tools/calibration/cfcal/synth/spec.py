@@ -69,6 +69,12 @@ OPTIONAL: dict[str, object] = {
     # Markers printed at another size than the inventory says: {marker: its index in placement order, printedMm}. The
     # session's sizeMm stays the registered size; the scene (and every projection) uses printedMm.
     'misprinted': [],
+    # What a real print and a phone add (#211), all off by default. Print: the paper and toner grain, a peak-to-peak
+    # fraction of the black–white contrast at a scale of grainMm on the paper, and the black printed as a 45° halftone screen
+    # of halftonePitchMm with inkCoverage of each screen cell inked (1: solid). Phone: an unsharp mask of sharpenAmount at
+    # sharpenSigmaPx (the halo a phone's sharpening leaves at edges), then a JPEG round trip at jpegQuality (0: none).
+    'realism': {'printGrain': 0, 'grainMm': 0.08, 'halftonePitchMm': 0, 'inkCoverage': 1, 'sharpenAmount': 0,
+                'sharpenSigmaPx': 1.0, 'jpegQuality': 0},
 }
 
 PRESETS: dict[str, dict] = {
@@ -304,6 +310,16 @@ def check_spec(spec: dict) -> None:
     total = sum(g['count'] * (3 if g['layout'] == 'box' else 1) for g in spec['markers']) + dis['markers']
     if total > 587:
         raise SpecError(f'{total} markers is more than tag36h11’s 587 ids.')
+    realism = option(spec, 'realism')
+    if not isinstance(realism, dict) or set(realism) != set(OPTIONAL['realism']):
+        raise SpecError(f"realism takes exactly {sorted(OPTIONAL['realism'])}.")
+    _number(realism['printGrain'], 'realism.printGrain', 0, 1)
+    _number(realism['grainMm'], 'realism.grainMm', 0.01, 10)
+    _number(realism['halftonePitchMm'], 'realism.halftonePitchMm', 0, 5)
+    _number(realism['inkCoverage'], 'realism.inkCoverage', 0.5, 1)
+    _number(realism['sharpenAmount'], 'realism.sharpenAmount', 0, 5)
+    _number(realism['sharpenSigmaPx'], 'realism.sharpenSigmaPx', 0.3, 10)
+    _number(realism['jpegQuality'], 'realism.jpegQuality', 0, 100, integer=True)
     misprinted = option(spec, 'misprinted')
     if not isinstance(misprinted, list):
         raise SpecError('misprinted must be a list of {marker, printedMm}.')
