@@ -175,6 +175,9 @@ and model licensing are recorded in [ATTRIBUTION.md](models/fruit-fly-trap/ATTRI
 
 ## Development and verification
 
+PR titles and commit messages follow Conventional Commits (`feat(calibration): …`, `fix: …`): see
+[CONTRIBUTING.md](CONTRIBUTING.md#commit-messages-and-pr-titles).
+
 Use Node.js 22.22 or newer, then install the locked dependencies:
 
 ```sh

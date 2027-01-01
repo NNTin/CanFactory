@@ -18,6 +18,11 @@ export default defineConfig(
     }
   },
   {
+    // Plain Node scripts that run without `npm ci` (tools/commit-lint): no TypeScript project, so no type-aware rules.
+    files: ['**/*.mjs'],
+    ...tseslint.configs.disableTypeChecked,
+  },
+  {
     // The catio's pure domain: it takes every input explicitly, so that the planner's evaluation depends on the project alone. No
     // drawing, no UI, no browser globals and no saved settings; its tsconfig.json also leaves out the DOM library.
     files: ['packages/catio/**/*.ts'],
