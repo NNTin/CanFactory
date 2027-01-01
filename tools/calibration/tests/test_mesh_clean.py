@@ -8,11 +8,13 @@ import numpy as np
 import pytest
 import trimesh
 
-from cfcal import meshes
+from cfcal import meshclean, meshes
+from cfcal.validation import sizes
 from cfcal.cli import main
 from cfcal.session import read_session, validate
 from cfcal.transforms import Pose
 from dense_helpers import fixture
+from test_sizes import voxel_mesh
 from test_validate import needs_gate
 
 #: ring-seed-1's proxy: a 60 × 45 × 50 mm box.
@@ -140,3 +142,125 @@ def test_fix_winding_turns_an_inside_out_solid_outwards():
     fixed, flipped, inverted = meshes.fix_winding(inside_out)
     assert (flipped, inverted) == (12, 1)  # every face re-wound; one component was inside out
     assert fixed.volume == pytest.approx(24)
+
+
+# --- an uneven, soft support (#218) -------------------------------------------------------------------------------------
+
+SUPPORT_DOC = {'solution': {'gauge': {'ground': 'anchor-on-support'}, 'markerPoses': []}, 'markers': []}
+
+
+def carpet(seed: int = 1, pile_mm: float = 0.5, wave_mm: float = 1.0, sunk_mm: float = 3.0, size=(30.0, 20.0, 25.0),
+           cell_mm: float = 1.0, extent=(70.0, 56.0), dome: bool = False) -> trimesh.Trimesh:
+    """A box standing in a carpet, fused with it as a dense mesh is: one height field over the scene, the carpet's pile a
+    grain of σ pile_mm on an undulation of ±wave_mm round the support plane z = 0 (the markers' plane), the box's top
+    size[2] − sunk_mm above it (its bottom sunk_mm into the pile, unseen), its walls vertical (the carpet starts 0.02 mm
+    outside the footprint). The pile reaches 1–2.5 mm above the plane in places, above the 1 mm support band. With `dome`,
+    the object is a rounded body (an ellipsoid of size, sunk by sunk_mm) that narrows all the way up: --remove-skirt finds no
+    base edge on it and cuts nothing, as on the real-photo trial's figurine."""
+    rng = np.random.default_rng(seed)
+
+    def axis(half_extent, half_size):
+        ticks = np.arange(-half_extent, half_extent + 1e-9, cell_mm)
+        return np.unique(np.concatenate([ticks, [-half_size - 0.02, -half_size, half_size, half_size + 0.02]]))
+
+    xs, ys = axis(extent[0] / 2, size[0] / 2), axis(extent[1] / 2, size[1] / 2)
+    X, Y = np.meshgrid(xs, ys, indexing='ij')
+    pile = rng.normal(0, pile_mm, X.shape) + wave_mm * np.sin(X / 7.0 + seed) * np.cos(Y / 9.0 + 0.4)
+    if dome:  # a figurine's rounded body: an ellipsoid cap over the footprint, narrowing all the way up
+        r2 = (X / (size[0] / 2)) ** 2 + (Y / (size[1] / 2)) ** 2
+        inside = r2 <= 1
+        body = (size[2] + sunk_mm) * np.sqrt(np.clip(1 - r2, 0, None)) - sunk_mm
+        Z = np.where(inside, np.maximum(body, pile), pile)
+    else:
+        inside = (np.abs(X) <= size[0] / 2 + 1e-9) & (np.abs(Y) <= size[1] / 2 + 1e-9)
+        Z = np.where(inside, size[2] - sunk_mm, pile)
+    ids = np.arange(X.size).reshape(X.shape)
+    a, b, c, d = ids[:-1, :-1].ravel(), ids[1:, :-1].ravel(), ids[1:, 1:].ravel(), ids[:-1, 1:].ravel()
+    v, f = trimesh.remesh.subdivide_to_size(np.c_[X.ravel(), Y.ravel(), Z.ravel()], np.vstack([np.c_[a, b, c], np.c_[a, c, d]]),
+                                            max_edge=1.0)  # the walls in triangles of about 1 mm, as a dense mesh has
+    return meshes.merged(trimesh.Trimesh(v, f, process=False))
+
+
+def open_edges(mesh: trimesh.Trimesh) -> int:
+    loops, stray = meshes.boundary_loops(mesh)
+    return sum(len(loop) for loop in loops) + stray
+
+
+@pytest.mark.parametrize('seed', [1, 2])
+@pytest.mark.parametrize('skirt', [False, True])
+def test_an_object_sunk_into_an_uneven_support_cleans_to_one_closed_body(seed, skirt):
+    """The support removal cuts the mesh at the plane 1 mm above the support, so the footprint is a flat loop whatever the pile
+    does there; the cap closes it. Dropping whole faces left a jagged boundary above the plane that no cap closed."""
+    scene = carpet(seed)
+    above = scene.vertices[:, 2] > 1.0
+    assert np.count_nonzero(above & (scene.vertices[:, 2] < 5)) > 50  # the pile crosses the band in places
+    result = meshclean.clean(scene, SUPPORT_DOC, 0, meshclean.Options(remove_support=True, cap_support=True,
+                                                                        remove_skirt=skirt))
+    ops = {op['op']: op for op in result.operations}
+    support = ops['remove-support']
+    assert support['cutZMm'] == 1 and support['cut'] > 0 and support['walls'] >= 1
+    assert 'cut the mesh at z = 1 mm' in support['summary']
+    fill = ops['fill-holes']
+    assert fill['capped'] >= 1 and fill['cappedFan'] == 0 and fill['strayBoundaryEdges'] == 0
+    m = result.mesh
+    assert open_edges(m) == 0 and m.is_watertight and m.is_winding_consistent and m.volume > 0
+    assert int(meshes.face_components(m).max()) == 0  # one body
+    assert abs(m.vertices[:, 2].min()) < 1e-9  # standing on the support plane
+    # Its sides are the box's: the pile that rose against the walls stays as a few small bumps at the base.
+    x, y, z = sizes.measure(m, np.eye(3))['sizeMm']
+    assert abs(x - 30) < 0.3 and abs(y - 20) < 0.3 and abs(z - 22) < 1e-6, (x, y, z)
+
+
+def test_a_rounded_body_on_the_carpet_is_closed_though_the_skirt_step_cuts_nothing():
+    """The real-photo trial's case: the skirt step finds no base edge on a body that narrows all the way up, so only the
+    support cut leaves a planar footprint; before it, the cap found no loop on the plane and the mesh stayed open."""
+    result = meshclean.clean(carpet(1, dome=True), SUPPORT_DOC, 0, meshclean.Options(remove_support=True, cap_support=True,
+                                                                                      remove_skirt=True))
+    ops = {op['op']: op for op in result.operations}
+    assert ops['remove-skirt']['cutHeightMm'] is None and 'nothing cut' in ops['remove-skirt']['summary']
+    assert ops['fill-holes']['capped'] >= 1 and ops['fill-holes']['cappedFan'] == 0
+    m = result.mesh
+    assert open_edges(m) == 0 and m.is_watertight and m.is_winding_consistent and m.volume > 0
+    assert int(meshes.face_components(m).max()) == 0
+
+
+def u_shape() -> trimesh.Trimesh:
+    """A 30 × 20 × 10 mm U (a 10 × 12 mm notch in one long side): a footprint a fan from its centroid cannot close."""
+    occ = np.zeros((15, 10, 5), bool)
+    occ[:, :, :] = True
+    occ[5:10, 4:, :] = False
+    return voxel_mesh(occ, 2.0, max_edge_mm=1.0)
+
+
+def test_the_cap_closes_non_convex_footprints_and_footprints_with_holes():
+    u = u_shape()
+    ring = trimesh.creation.annulus(r_min=8, r_max=15, height=10, sections=64).apply_translation((0, 0, 5))
+    for name, mesh in (('U', u), ('ring', ring)):
+        result = meshclean.clean(mesh, SUPPORT_DOC, 0, meshclean.Options(remove_support=True, cap_support=True))
+        fill = next(op for op in result.operations if op['op'] == 'fill-holes')
+        assert fill['cappedFlat'] == fill['capped'] == (2 if name == 'ring' else 1) and fill['cappedFan'] == 0, fill
+        m = result.mesh
+        assert m.is_watertight and m.is_winding_consistent, name
+        assert m.volume == pytest.approx(mesh.volume, rel=1e-9), name
+        assert np.allclose(m.bounds, mesh.bounds, atol=1e-9), name
+
+
+def test_the_cap_falls_back_to_a_fan_for_an_outline_it_cannot_triangulate():
+    """A loop with no area in the plane (out and back along a line) has no ear: it is fanned, and counted as such."""
+    v = np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0], [1, 0, 0.0]])
+    mesh = trimesh.Trimesh(v, np.zeros((0, 3), int), process=False)
+    out, capped, fanned = meshes.cap_planar(mesh, [[0, 1, 2, 3]])
+    assert (capped, fanned) == (0, 1) and len(out.faces) == 4
+
+
+@needs_gate
+def test_an_object_sunk_into_an_uneven_support_passes_the_mesh_gate(tmp_path):
+    session = fixture('ring-seed-1', tmp_path)
+    doc = json.loads(session.read_text())
+    (tmp_path / 'dense.stl').write_bytes(meshes.to_stl(carpet(3)))
+    doc['reconstruction'].pop('mesh')
+    session.write_text(json.dumps(doc))
+    assert clean(tmp_path, session, '--remove-support', '--remove-skirt', '--cap-support') == 0
+    main(['validate', str(tmp_path / 'clean.json'), '-o', str(tmp_path / 'checked.json'), '--holdout', '1'])
+    checks = {c['id']: c for c in read_session(tmp_path / 'checked.json')['validation']['checks']}
+    assert checks['mesh-integrity']['status'] == 'pass', checks['mesh-integrity']

@@ -201,7 +201,10 @@ $PY -m cfcal mesh-clean $W/dense/session.json -o $W/dense/cleaned.json --stl $W/
   --remove-markers --remove-support --remove-skirt --cap-support   # the last three need --ground-anchor in step 3, or --support-z
 ```
 
-It judges nothing; holes over `--max-hole-mm` stay open and are listed. `--remove-skirt` cuts off the skirt where the dense
+It judges nothing; holes over `--max-hole-mm` stay open and are listed. `--remove-support` cuts the mesh with the plane
+1 mm (`--support-tolerance`) above the support and carries the cut straight down to it, so on an uneven or soft support (a
+carpet, the object sunk into it) the footprint is still one flat loop, which `--cap-support` closes as a flat polygon: its
+line reads `capped N footprint loop(s)` with N ≥ 1. `--remove-skirt` cuts off the skirt where the dense
 surface blends into the table (it is 2–3 mm high and reaches out 3–5 mm on the rehearsal): at the height where the
 cross-section stops shrinking, the cut carried straight down to the support plane, then capped. Its line says where it cut
 (`cut the mesh 2.5 mm above the support plane …`); "no base edge found … nothing cut" means the object tapers all the way up,
