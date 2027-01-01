@@ -200,9 +200,10 @@ Read `solution.issues`, `solution.residuals` and `extensions["cfcal.solve"].sigm
   its start. Usually a minority resolution: see [Mixed resolutions](#mixed-resolutions).
 - **fx = fy.** `--refine-intrinsics` ties fx = fy **at their mean**, whatever the start, a board profile with fx ≠ fy
   included. Keep a board profile's fx ≠ fy by not refining, or pass `--free-aspect`.
-- **Bent or twisted cards.** A card that is not planar misfits in every view of it, and its observations are currently
-  rejected wholesale: the error model has no per-card twist parameter (a current limitation). Each card must be rigid: the
-  paper fully glued to stiff board. Its height and angle do not matter.
+- **Bent or twisted cards.** The solve fits each card's slight twist (#227), so a card that is not planar is no longer
+  rejected wholesale, and `card-not-flat` (above) names one bent by more than 1 % of its edge. Each card must still be
+  rigid during the shoot: the paper fully glued to stiff board, so that it does not flex or rock between photos, which no
+  twist describes. Its height and angle do not matter.
 - **`outliers-rejected`** (info): observations the χ² test set aside (the rehearsal: 5 of 130, oblique or partly covered
   tags). They are flagged `outlier` in `observations[]` and not used.
 
@@ -464,7 +465,7 @@ Capture advice for the pilot, in order of impact:
 2. **A board calibration** at the shooting resolution (`cfcal intrinsics board`, the `camera-calibration` skill), saved as a
    profile. The trial's self-calibration was the weakest link (fx ± 0.7 %, residuals growing to 1.5 px at the edge).
 3. **Rigid, stationary markers** round the object at mixed heights and angles, each print fully glued to stiff board
-   (bent or twisted cards are currently rejected). A hard surface under the object gives a cleaner footprint than a carpet
+   (a slight bend or twist is fitted, #227, but a card that flexes between photos is not). A hard surface under the object gives a cleaner footprint than a carpet
    ([The object's support](#the-objects-support)): a quality tip, not a requirement.
 4. **Bigger tags near the object**: each ≥ 60–80 px across at the resolution sent (30 mm tags at 30–45 px limited the poses).
    Print with the full quiet zone and cut outside it.
