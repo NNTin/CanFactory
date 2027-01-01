@@ -24,13 +24,15 @@ def configure(parser: argparse.ArgumentParser) -> None:
                         help='also refine fx, fy, cx, cy, k1, k2, p1, p2 (kept only where the views constrain them)')
     parser.add_argument('--free-aspect', action='store_true',
                         help='with --refine-intrinsics, refine fx and fy apart (default: fx = fy, square pixels)')
+    parser.add_argument('--rigid-cards', action='store_true',
+                        help='hold every card perfectly flat (default: each card has a twist, fitted with a prior around 0)')
 
 
 def run(args: argparse.Namespace, argv: list[str]) -> int:
     doc = read_session(args.session)
     try:
         summary = solve(doc, Options(anchor=args.anchor, ground=args.ground_anchor, refine_intrinsics=args.refine_intrinsics,
-                                     square_pixels=not args.free_aspect))
+                                     square_pixels=not args.free_aspect, rigid_cards=args.rigid_cards))
     except SolveError as error:
         print(f'cfcal solve: {error}', file=sys.stderr)
         return 2

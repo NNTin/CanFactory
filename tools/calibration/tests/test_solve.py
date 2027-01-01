@@ -29,8 +29,8 @@ from cfcal.solve import noise
 from cfcal.solve.ba import Observation, Problem
 from cfcal.solve.init import ippe
 from cfcal.transforms import Pose
-from solve_helpers import (DISTANCE_REL, ROTATION_DEG, TRANSLATION_MM, allowance, rejection_by, scene, solve_and_compare, strip,
-                           trial_like)
+from solve_helpers import (DISTANCE_REL, ROTATION_DEG, TRANSLATION_MM, allowance, propped, rejection_by, scene, solve_and_compare,
+                           strip, trial_like)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -67,12 +67,16 @@ def test_the_analytic_jacobian_matches_finite_differences(square):
     wfm = {marker_key(p): Pose.from_json(p['worldFromMarker']) for p in truth['solution']['markerPoses']}
     anchor = marker_key(truth['solution']['components'][0]['anchor'])
     free = [k for k in wfm if k != anchor]
-    # Poses, intrinsics and two free scales (one of them the anchor's), away from the solution.
+    # Poses, intrinsics, two free scales (one of them the anchor's) and every card's twist (#227, the anchor's too, with its prior
+    # rows), away from the solution.
+    seen = sorted({o.marker for o in obs})
     problem = Problem(obs, {'synth': camera}, sizes, wfc, wfm, list(wfc), free, ['synth'], scale_markers=[anchor, free[0]],
-                      scales={anchor: 1.01, free[0]: 0.98}, square_pixels=square)
+                      scales={anchor: 1.01, free[0]: 0.98}, square_pixels=square,
+                      twist_prior={k: 2.0 for k in seen}, twists={k: 3.0 * (-1) ** n for n, k in enumerate(seen)})
+    assert anchor in problem.twist_free and problem.n_prior == len(seen)
     rng = np.random.default_rng(0)
     x = problem.initial_vector()
-    poses = problem.n_params - (7 if square else 8) - 2
+    poses = problem.n_params - (7 if square else 8) - 2 - len(seen)
     x[:poses] += rng.normal(0, 0.03, poses)
     J = problem.jacobian(x).toarray()
     numeric = np.zeros_like(J)
@@ -553,6 +557,67 @@ def test_intrinsics_the_views_cannot_determine_are_held_with_a_warning(tmp_path)
     for k in ('fx', 'cx', 'cy'):
         assert abs(out[k] - true[k]) <= 3 * out['stddev'][k], k
     assert not validate(tied)
+
+
+# --- cards that are not flat (#227) ----------------------------------------------------------------------------------------
+
+
+def _true_twist(truth: dict) -> dict[str, float]:
+    """Each card's twist as its corners show it (synth's card shape, cfcal.synth.generate.warped_corners, onto the twist mode)."""
+    from cfcal.markers import TWIST
+    from cfcal.synth.generate import warped_corners
+    sizes = {m['id']: m['sizeMm'] for m in truth['markers']}
+    return {f"tag36h11:{m['markerId']}": float(warped_corners(sizes[m['markerId']], m.get('warpMm', 0.0), m.get('bendMm', 0.0),
+                                                              m.get('bendAxisDeg', 0.0))[:, 2] @ TWIST / 4)
+            for m in truth['extensions']['cfcal.synth']['markers']}
+
+
+def _rejected(doc: dict) -> float:
+    return float(np.mean(['outlier' in o.get('flags', []) for o in doc['observations']]))
+
+
+def test_flat_cards_solve_as_before():
+    """#227 done-when: on flat cards the twists change nothing that matters: the same observations are rejected, every pose
+    moves by a small fraction of its σ, and no card is called bent."""
+    for truth in (scene('metric', 1), propped(1)):
+        free = solve_and_compare(truth)
+        rigid = solve_and_compare(truth, Options(rigid_cards=True))
+        assert [o['used'] for o in free.doc['observations']] == [o['used'] for o in rigid.doc['observations']]
+        assert 'card-not-flat' not in codes(free.doc) and not validate(free.doc)
+        cards = {k: v for k, v in free.doc['extensions']['cfcal.solve']['cards'].items() if k != 'meaning'}
+        assert all(abs(v['twistMm']) < 3 * v['sigmaMm'] for v in cards.values())
+        poses = {p['imageId']: p for p in rigid.doc['solution']['cameraPoses']}
+        for p in free.doc['solution']['cameraPoses']:
+            q = poses[p['imageId']]
+            shift = np.abs(np.array(p['worldFromCamera']['tMm']) - q['worldFromCamera']['tMm']) / q['sigma']['translationMm']
+            assert shift.max() < 0.35, (p['imageId'], shift)
+        assert free.doc['extensions']['cfcal.solve']['sigmaScale'] == pytest.approx(rigid.doc['extensions']['cfcal.solve']['sigmaScale'], rel=0.03)
+        assert 'cards' not in rigid.doc['extensions']['cfcal.solve'] and rigid.doc['extensions']['cfcal.solve']['settings']['rigidCards']
+
+
+@pytest.mark.parametrize('warp, bend', [(1.0, 0.0), (0.0, 2.0), (1.0, 1.0)])
+def test_twisted_and_bent_cards_are_fitted_not_rejected(warp, bend):
+    """#227 done-when: cards at mixed heights and angles, twisted by up to ±warp mm or bent as paper bends by up to ±bend mm
+    (over 30 and 50 mm). Held flat (--rigid-cards, as before) a large part of the observations is rejected and the poses miss
+    the thresholds; with each card's twist they pass, the rejections are those of flat cards, the fitted twists are the
+    cards' own, and `card-not-flat` names the strongly bent ones."""
+    truth = propped(1, warp, bend)
+    rigid = solve_and_compare(truth, Options(rigid_cards=True))
+    c = solve_and_compare(truth)
+    assert not validate(c.doc) and c.doc['solution']['solver']['converged']
+    assert _rejected(rigid.doc) > 0.3 and _rejected(c.doc) < 0.03, (_rejected(rigid.doc), _rejected(c.doc))
+    assert_thresholds(c, scaled=True)
+    true = _true_twist(truth)
+    cards = {k: v for k, v in c.doc['extensions']['cfcal.solve']['cards'].items() if k != 'meaning'}
+    sizes = {f"tag36h11:{m['id']}": m['sizeMm'] for m in truth['markers']}
+    for key, v in cards.items():
+        assert abs(v['twistMm'] - true[key]) < max(4 * v['sigmaMm'], 0.002 * sizes[key]), (key, v, true[key])
+    flagged = {i['marker']['markerId'] for i in c.doc['solution']['issues'] if i['code'] == 'card-not-flat'}
+    strong = {int(k.split(':')[1]) for k, w in true.items() if abs(w) > 0.02 * sizes[k] and k in cards}
+    slight = {int(k.split(':')[1]) for k, w in true.items() if abs(w) < 0.005 * sizes[k]}
+    assert strong and strong <= flagged and not flagged & slight, (strong, flagged, slight)
+    message = next(i['message'] for i in c.doc['solution']['issues'] if i['code'] == 'card-not-flat')
+    assert 'not flat' in message and 'stiffen' in message
 
 
 # --- end to end through cfcal detect and the CLI ------------------------------------------------------------------------------

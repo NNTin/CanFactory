@@ -12,6 +12,10 @@ Stages:
    are outliers for the next round, those under (again) inliers. A round that splits a component re-solves the parts apart.
 3. A final linear least-squares polish on the inliers (and the intrinsics, with --refine-intrinsics, kept only where the
    views constrain them), then the covariance (JᵀJ)⁻¹·s², s² = Σr² / (m − n), and the diagnostics.
+
+Every card has a twist throughout (#227; cfcal.solve.ba): the one out-of-plane shape of its four corners, with a Gaussian prior
+of σ TWIST_PRIOR_REL × its edge around 0, so that a card that is bent, twisted or propped on a soft support is fitted, not
+rejected wholesale. --rigid-cards holds every card flat (as before #227).
 """
 from __future__ import annotations
 
@@ -73,6 +77,12 @@ CORRELATION_P = 1e-3
 #: A duplicate id's second pose must be this far from the first (in marker sizes) or turned this much from it.
 DUPLICATE_APART = 1.0
 DUPLICATE_TURN_DEG = 15.0
+#: Each card's twist (#227): the prior's σ, a fraction of the card's edge (1 mm on a 50 mm card: a realistic bend of 0.5–2 mm
+#: is well inside it). `card-not-flat` warns of a card twisted by more than CARD_WARN_REL of its edge (its corners that far out
+#: of one plane; 0.5 mm on a 50 mm card) and by more than CARD_WARN_SIGMAS σ.
+TWIST_PRIOR_REL = 0.02
+CARD_WARN_REL = 0.01
+CARD_WARN_SIGMAS = 3.0
 
 
 @dataclass
@@ -83,6 +93,8 @@ class Options:
     #: Self-calibration ties fx = fy (square pixels, #216): a phone's pixels are square, and one parameter fewer helps a weakly
     #: constrained solve. False (--free-aspect) refines fx and fy apart.
     square_pixels: bool = True
+    #: True (--rigid-cards): every card held perfectly flat, no twist (as before #227).
+    rigid_cards: bool = False
 
 
 class SolveError(ValueError):
@@ -167,7 +179,7 @@ def solve(doc: dict, options: Options | None = None) -> dict:
                                           'its intrinsics were not refined.'})
     intrinsics_report: dict = {}
     while True:
-        run = _run(candidates, ippes, cameras, sizes, anchor_key, refine, options.square_pixels)
+        run = _run(candidates, ippes, cameras, sizes, anchor_key, refine, options.square_pixels, not options.rigid_cards)
         failed = []
         if refine:
             if run.lu is None:
@@ -218,6 +230,7 @@ def solve(doc: dict, options: Options | None = None) -> dict:
     final_cameras = problem.cameras
     wfc, wfm = problem.world_from_camera, problem.world_from_marker
     scales = dict(problem.scales)
+    twists = dict(problem.twists)
     stated_s2 = run.stated_s2
     sigma = math.sqrt(stated_s2)  # the residuals ÷ the stated σ
     scale_sigma = {}
@@ -225,6 +238,11 @@ def solve(doc: dict, options: Options | None = None) -> dict:
         spans = problem.blocks('scale')
         for (key, _, _), block in zip(spans, diagonal_blocks(lu, n, [(c, w) for _, c, w in spans])):
             scale_sigma[key] = math.sqrt(max(float(block[0, 0]) * cov_factor, 0.0))
+    twist_sigma = {}
+    if lu is not None:
+        spans = problem.blocks('twist')
+        for (key, _, _), block in zip(spans, diagonal_blocks(lu, n, [(c, w) for _, c, w in spans])):
+            twist_sigma[key] = math.sqrt(max(float(block[0, 0]) * cov_factor, 0.0))
 
     pose_sigma: dict[tuple[str, str], tuple[np.ndarray, np.ndarray]] = {}
     unconstrained_cov = lu is None
@@ -244,10 +262,10 @@ def solve(doc: dict, options: Options | None = None) -> dict:
     # --- diagnostics -------------------------------------------------------------------------------------------------
     errors = problem.pixel_errors()  # (n, 4) px
     whitened = problem.whitened()
-    q_all = _chi2_all(candidates, final_cameras, sizes, wfc, wfm, comps, scales)
+    q_all = _chi2_all(candidates, final_cameras, sizes, wfc, wfm, comps, scales, twists)
     scale = _scale_factors(problem, J, lu, whitened, cov_factor, active, cameras=final_cameras, sizes=sizes, anchors=anchors, refine=refined,
                            square=options.square_pixels,
-                           free_scale=free_scale, scale_sigma=scale_sigma)
+                           free_scale=free_scale, scale_sigma=scale_sigma, twist=run.twist)
     duplicates = [{'marker': t['marker'], 'twins': t['twins']} for _, t in sorted(run.twins.items())]
 
     comp_of_image = {i: c for c, comp in enumerate(comps) for i in comp.images}
@@ -327,6 +345,17 @@ def solve(doc: dict, options: Options | None = None) -> dict:
                                       'or correct the inventory, and solve again.'
                                       + (' Its observations do not fit its size, so it was solved with this scale free: it does not set the '
                                          'metric scale.' if info.get('method') == 'free-scale' else '')})
+    cards = {}
+    for key in sorted(problem.twist_free, key=lambda k: int(k.split(':')[1])):
+        w, sd = twists.get(key, 0.0), twist_sigma.get(key)
+        edge = sizes[key] * scales.get(key, 1.0)
+        flagged = bool(abs(w) > CARD_WARN_REL * edge and sd is not None and abs(w) > CARD_WARN_SIGMAS * sd)
+        cards[key] = {'twistMm': w, 'sigmaMm': sd, 'flagged': flagged}
+        if flagged:
+            issues.append({'code': 'card-not-flat', 'severity': 'warning', 'marker': _ref(key),
+                           'message': f'Card {key} ({sizes[key]:g} mm) is not flat: bent or twisted by about {2 * abs(w):.2g} mm across it '
+                                      f'(its corners {abs(w):.2g} ± {sd:.1g} mm out of one plane). The solve modelled it, but a card that '
+                                      'bends may also move between photos: reprint it on stiffer card, or stiffen or flatten it.'})
     for dup in duplicates:
         for twin in dup['twins']:
             issues.append({'code': 'duplicate-marker-id', 'severity': 'error', 'marker': _ref(dup['marker']),
@@ -461,7 +490,8 @@ def solve(doc: dict, options: Options | None = None) -> dict:
     extension = {
         'settings': {'defaultSigmaPx': DEFAULT_SIGMA_PX, 'huberK': HUBER_K, 'grossGate': GROSS_GATE, 'outlierAlpha': OUTLIER_ALPHA, 'outlierChi2': _clean(OUTLIER_CHI2, 4),
                      'scaleTolerance': SCALE_TOLERANCE, 'scaleSigmas': SCALE_SIGMAS, 'maxRounds': MAX_ROUNDS,
-                     'squarePixels': options.square_pixels,
+                     'squarePixels': options.square_pixels, 'rigidCards': options.rigid_cards,
+                     'twistPriorRel': TWIST_PRIOR_REL, 'cardWarnRel': CARD_WARN_REL, 'cardWarnSigmas': CARD_WARN_SIGMAS,
                      'intrinsicsLimits': {'fRel': INTRINSICS_F_REL, 'cPx': INTRINSICS_C_PX, 'revertFRel': INTRINSICS_REVERT_F_REL,
                                           'revertCRel': INTRINSICS_REVERT_C_REL, 'minImages': MIN_INTRINSICS_IMAGES}},
         'worldFrame': 'Each component’s world frame is its anchor marker’s frame: the scale is metric (from the marker sizes), '
@@ -485,6 +515,11 @@ def solve(doc: dict, options: Options | None = None) -> dict:
                       'reason': 'duplicate-id' if int(n) in run.excluded else 'chi2'}
                      for n, o in zip(np.flatnonzero(~inlier), outliers)],
         'scale': {k: {kk: (_clean(vv, 9) if isinstance(vv, float) else vv) for kk, vv in v.items()} for k, v in sorted(scale.items())},
+        'cards': {'meaning': 'Each card’s twist w (mm, #227): c0 and c2 w out of the card’s plane, c1 and c3 −w (a bend or twist across '
+                             'it of about 2|w|), fitted with a prior of σ twistPriorRel × its edge around 0; flagged (card-not-flat) '
+                             'over cardWarnRel × its edge and cardWarnSigmas σ. Absent with --rigid-cards.',
+                  **{k: {kk: (_clean(vv, 6) if isinstance(vv, float) else vv) for kk, vv in v.items()} for k, v in cards.items()}}
+                 if cards else None,
         'anchorDistances': distances,
         'duplicates': duplicates,
         'errorBudget': {
@@ -532,6 +567,7 @@ class _Run:
     candidates: list  # with the error model's σ
     model: noise.ErrorModel
     stated_s2: float  # Σr²/(m − n) whitened by the stated σ: what `residuals-above-sigma` and sigmaScale report
+    twist: bool  # each card's twist free (#227)
 
 
 def _effective(stated: list[Observation], model: noise.ErrorModel, edge: np.ndarray) -> list[Observation]:
@@ -542,9 +578,16 @@ def _effective(stated: list[Observation], model: noise.ErrorModel, edge: np.ndar
     return [dataclasses.replace(o, sigma=float(v)) for o, v in zip(stated, sig)]
 
 
-def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = True) -> _Run:
+def _twist_prior(markers, sizes, scales, twist: bool) -> dict | None:
+    """Each card's twist prior σ (mm), TWIST_PRIOR_REL × its edge; None with rigid cards."""
+    if not twist:
+        return None
+    return {m: TWIST_PRIOR_REL * sizes[m] * scales.get(m, 1.0) for m in markers}
+
+
+def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = True, twist: bool = True) -> _Run:
     """The rounds (stage 2) and the final polish (stage 3), with the intrinsics of `refine` free throughout (fx = fy with
-    `square`)."""
+    `square`) and, with `twist`, each card's twist (#227)."""
     stated = list(candidates)
     edge = noise.edges(np.array([o.corners for o in stated]))
     model = noise.ErrorModel()
@@ -558,7 +601,9 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = T
     variance_factor = 1.0
     free_scale: list[str] = []  # markers whose size the views contradict: solved with a free scale, flagged
     scales: dict[str, float] = {}
+    twists: dict[str, float] = {}  # each card's twist (mm), carried from round to round
     twins: dict[str, dict] = {}  # markers whose id two physical markers share
+    dropped_anchors: set[str] = set()  # default anchors that lost most of their observations: not chosen again
     excluded: set[int] = set()  # the twins' observations, kept out
     restarts = 0
     rounds = []
@@ -580,7 +625,7 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = T
                 anchor = anchor_key
             else:
                 kept = [m for m in comp.markers if m in anchors_prev]
-                anchor = kept[0] if len(kept) == 1 else default_anchor(comp, active, avoid=set(twins))
+                anchor = kept[0] if len(kept) == 1 else default_anchor(comp, active, avoid=set(twins) | dropped_anchors)
             anchors.append(anchor)
             start = (wfc, wfm) if wfc and anchor in anchors_prev else None
             ci, cm, record = initialiser.run(Component(comp.images, comp.markers, [int(active_index[n]) for n in comp.observations]),
@@ -591,7 +636,7 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = T
         # Gross errors (an observation of another physical marker, a wrong id) at the initial poses sit this adjustment out:
         # Huber bounds their pull but does not remove it, and against a marker's few good views a few gross ones can drag
         # it. The χ² test after the adjustment decides, as for every observation, whether they come back.
-        gate = Problem(active, cams, sizes, new_wfc, new_wfm, [], [], scales=scales).whitened()
+        gate = Problem(active, cams, sizes, new_wfc, new_wfm, [], [], scales=scales, twists=twists).whitened()
         scale0 = max(1.4826 * float(np.median(np.abs(gate))), 1e-12)
         rms0 = np.sqrt((gate ** 2).mean(axis=(1, 2)))
         gross = rms0 > GROSS_GATE * scale0
@@ -601,12 +646,14 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = T
         fitted = np.zeros(len(candidates), dtype=bool)  # the observations this round's poses are solved from
         fitted[active_index[~gross]] = True
         problem = Problem(fit, cams, sizes, new_wfc, new_wfm, list(new_wfc), [m for m in new_wfm if m not in anchors], refine,
-                          scale_markers=[m for m in free_scale if m in new_wfm], scales=scales, square_pixels=square)
+                          scale_markers=[m for m in free_scale if m in new_wfm], scales=scales, square_pixels=square,
+                          twist_prior=_twist_prior(new_wfm, sizes, scales, twist), twists=twists)
         result = problem.optimize(loss='huber', f_scale=HUBER_K * math.sqrt(variance_factor), max_nfev=200)
         # Nodes that only gross observations saw keep their initial poses (the χ² test then rejects those observations).
         problem.world_from_camera = {**new_wfc, **problem.world_from_camera}
         problem.world_from_marker = {**new_wfm, **problem.world_from_marker}
         scales.update(problem.scales)
+        twists.update(problem.twists)
         cams = dict(problem.cameras)
         if result is not None:
             iterations += result.nfev
@@ -624,7 +671,7 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = T
         candidates = _effective(stated, model, edge)
         r = r_px / np.array([candidates[n].sigma for n in fit_index])[:, None, None]
         variance_factor = max((1.4826 * float(np.median(np.abs(r)))) ** 2, 1e-12)
-        q = _chi2_all(candidates, cams, sizes, wfc, wfm, comps, scales)
+        q = _chi2_all(candidates, cams, sizes, wfc, wfm, comps, scales, twists)
         new_inlier = q <= OUTLIER_CHI2 * variance_factor
         new_inlier[list(excluded)] = False
         # A marker with rejected observations in two or more images may be two physical markers with one id.
@@ -653,6 +700,23 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = T
                     excluded |= twin['observations']
                     found_twins.append(key)
                     break
+        # A card that loses most of its observations may have been posed on the wrong planar branch: a twisted card's two IPPE
+        # branches fit a near-frontal view about equally, the initialisation scores them as if it were flat, and the adjustment
+        # does not undo a wrong one (#227). Its pose and twist are fitted again from each of its views' branches, the cameras
+        # held; if one then explains most of its observations, it is taken and they are inliers again.
+        reposed = []
+        if twist:
+            for key in sorted({o.marker for o in candidates}):
+                if key in anchors or key in twins or key in free_scale or key not in wfm:
+                    continue
+                mine = [n for n, o in enumerate(candidates) if o.marker == key and o.image in wfc and n not in excluded]
+                if len({candidates[n].image for n in mine}) < 2 or np.mean(~new_inlier[mine]) <= 0.5:
+                    continue
+                found = _repose_test(key, mine, candidates, ippes, cams, sizes, wfc, wfm, variance_factor, scales, twists)
+                if found is not None:
+                    reposed.append(key)
+                    wfm[key], twists[key] = found['pose'], found['twist']
+                    new_inlier[[n for n, ok in zip(mine, found['inlier']) if ok]] = True
         # A marker that loses most of its observations may be mis-sized rather than wrongly seen: if a free scale explains
         # them, it stays in the solve with that scale (so its size no longer sets the metric scale) and is flagged.
         sized = []
@@ -662,18 +726,29 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = T
             mine = [n for n, o in enumerate(candidates) if o.marker == key and o.image in wfc]
             if len({candidates[n].image for n in mine}) < 2 or np.mean(~new_inlier[mine]) < 0.5:
                 continue
-            test = _size_test(key, [candidates[n] for n in mine], cams, sizes, wfc, wfm, key in anchors, variance_factor)
+            test = _size_test(key, [candidates[n] for n in mine], cams, sizes, wfc, wfm, key in anchors, variance_factor, twists)
             if test is not None:
                 sized.append(key)
                 free_scale.append(key)
                 scales[key] = test['scale']
                 if key not in anchors:
                     wfm[key] = test['pose']
-        restart = bool((found_twins or sized) and restarts < MAX_RESTARTS)
+        # An anchor whose own observations the χ² test rejects (most of them, in two or more images) leaves the world frame on
+        # what is left of it, and the poses were built out from it: a twisted anchor card's IPPE branches fit its views about
+        # equally, and a wrong start there is not undone by the adjustment (#227). Start again from another anchor; a named
+        # --anchor is kept. With rigid cards (--rigid-cards) the rounds are as before #227.
+        lost = []
+        for key in anchors if twist else ():
+            mine = [n for n, o in enumerate(candidates) if o.marker == key and n not in excluded]
+            if (key != anchor_key and key not in dropped_anchors and len({candidates[n].image for n in mine}) >= 2
+                    and np.mean(~new_inlier[mine]) > 0.5):
+                lost.append(key)
+        dropped_anchors |= set(lost)
+        restart = bool((found_twins or sized or lost) and restarts < MAX_RESTARTS)
         rounds.append({'round': round_, 'components': len(comps), 'inliers': int(inlier.sum()), 'errorModel': model.to_json(),
                        'grossGated': int(gross.sum()), 'robustScale': _clean(math.sqrt(variance_factor), 6), 'nfev': result.nfev if result is not None else 0,
                        'irlsSteps': result.steps if result is not None else 0, 'freeScale': sized, 'refined': list(refine),
-                       'duplicateIds': found_twins, 'restart': restart,
+                       'duplicateIds': found_twins, 'anchorsRejected': lost, 'reposed': reposed, 'restart': restart,
                        'init': init_records})
         anchors_prev = set(anchors)
         if restart:
@@ -683,6 +758,7 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = T
             inlier = np.ones(len(candidates), dtype=bool)
             inlier[list(excluded)] = False
             wfc, wfm, anchors_prev = {}, {}, set()
+            twists = {}
             continue
         if np.array_equal(new_inlier, inlier):
             break
@@ -702,7 +778,7 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = T
     comp_anchor = {}
     for c, comp in enumerate(comps):
         found = [m for m in comp.markers if m in anchors_prev]
-        comp_anchor[c] = found[0] if found else default_anchor(comp, active, avoid=set(twins))
+        comp_anchor[c] = found[0] if found else default_anchor(comp, active, avoid=set(twins) | dropped_anchors)
         # The world frame is the anchor's frame, so the anchor is held at exactly the identity: re-express the component
         # in it (a no-op when the anchor was the one the rounds held fixed).
         to_anchor = wfm[comp_anchor[c]].inverse()
@@ -717,24 +793,26 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = T
     wfc = {i: wfc[i] for comp in comps for i in comp.images}
     wfm = {m: wfm[m] for comp in comps for m in comp.markers}
     problem = Problem(active, cams, sizes, wfc, wfm, list(wfc), [m for m in wfm if m not in anchors], refine,
-                      scale_markers=[m for m in free_scale if m in wfm], scales=scales, square_pixels=square)
+                      scale_markers=[m for m in free_scale if m in wfm], scales=scales, square_pixels=square,
+                      twist_prior=_twist_prior(wfm, sizes, scales, twist), twists=twists)
     result = problem.optimize(loss='linear', max_nfev=200)
     if result is not None:
         iterations += result.nfev
         converged &= result.converged
     r = problem.whitened()
-    dof = r.size - problem.n_params
-    s2 = float((r ** 2).sum() / dof) if dof > 0 else 1.0
+    prior = problem.prior_residuals()  # the twists' prior rows: one residual and one parameter each
+    dof = r.size + prior.size - problem.n_params
+    s2 = float(((r ** 2).sum() + (prior ** 2).sum()) / dof) if dof > 0 else 1.0
     stated_w = 1.0 / np.array([stated[n].sigma for n in np.flatnonzero(inlier)])
     r_stated = r / problem.w[:, None, None] * stated_w[:, None, None]
-    stated_s2 = float((r_stated ** 2).sum() / dof) if dof > 0 else 1.0
+    stated_s2 = float(((r_stated ** 2).sum() + (prior ** 2).sum()) / dof) if dof > 0 else 1.0
     # The covariance's scale. Residuals show only the part of the corner error the model cannot absorb: a uniform bias of
     # a tag's edges is absorbed by its depth. So a variance factor under 1 is not taken as evidence that the corners are
     # better than their stated σ; one over 1 (σ optimistic, or a misfit) inflates every σ.
     cov_factor = max(s2, 1.0)
     J, lu = problem.normal_factor()
     return _Run(problem, J, lu, inlier, comps, comp_anchor, free_scale, variance_factor, s2, cov_factor, int(dof), rounds,
-                iterations, converged, twins, excluded, candidates, model, stated_s2)
+                iterations, converged, twins, excluded, candidates, model, stated_s2, twist)
 
 
 def _outlier_correlation(candidates: list[Observation], inlier: np.ndarray, cameras: dict[str, Camera]) -> dict:
@@ -772,7 +850,7 @@ def _drop_none(value):
     return value
 
 
-def _chi2_all(candidates, cameras, sizes, wfc, wfm, comps, scales=None) -> np.ndarray:
+def _chi2_all(candidates, cameras, sizes, wfc, wfm, comps, scales=None, twists=None) -> np.ndarray:
     """Each candidate's χ² (Σ of its 8 squared whitened residuals) at the poses; ∞ when its image or marker has no pose, or
     they are in different components (nothing relates their frames)."""
     comp_of = {}
@@ -786,16 +864,16 @@ def _chi2_all(candidates, cameras, sizes, wfc, wfm, comps, scales=None) -> np.nd
           and comp_of.get(('i', o.image)) is not None and comp_of.get(('i', o.image)) == comp_of.get(('m', o.marker))]
     if ok:
         sub = [candidates[n] for n in ok]
-        problem = Problem(sub, cameras, sizes, wfc, wfm, [], [], scales=scales)
+        problem = Problem(sub, cameras, sizes, wfc, wfm, [], [], scales=scales, twists=twists)
         r = problem.whitened()
         q[ok] = (r ** 2).sum(axis=(1, 2))
     return q
 
 
-def _size_test(key, mine, cameras, sizes, wfc, wfm, is_anchor, variance_factor) -> dict | None:
+def _size_test(key, mine, cameras, sizes, wfc, wfm, is_anchor, variance_factor, twists=None) -> dict | None:
     """Whether a free scale explains a marker's rejected observations: its pose (unless it is the anchor) and λ fitted to all
     of them with the cameras held. Yes when most then pass the χ² test and λ is off by more than the scale tolerance and 3σ."""
-    problem = Problem(mine, cameras, sizes, wfc, wfm, [], [] if is_anchor else [key], scale_markers=[key])
+    problem = Problem(mine, cameras, sizes, wfc, wfm, [], [] if is_anchor else [key], scale_markers=[key], twists=twists)
     problem.optimize(loss='huber', f_scale=HUBER_K * math.sqrt(variance_factor), max_nfev=60)
     q = (problem.whitened() ** 2).sum(axis=(1, 2))
     lam = problem.scales[key]
@@ -811,8 +889,41 @@ def _size_test(key, mine, cameras, sizes, wfc, wfm, is_anchor, variance_factor) 
     return {'scale': float(lam), 'sigma': sigma, 'pose': problem.world_from_marker[key]}
 
 
+#: The re-pose test (#227) tries at most this many distinct branch proposals, distinct when this far apart (as the twin test's).
+REPOSE_PROPOSALS = 8
+
+
+def _repose_test(key, mine, candidates, ippes, cameras, sizes, wfc, wfm, variance_factor, scales, twists) -> dict | None:
+    """Whether another planar branch explains a card's rejected observations: its pose and twist fitted to all of them, the
+    cameras held, from each distinct proposal of its views (both IPPE branches, through their solved cameras) and from its
+    current pose. Yes when the best fit passes the χ² test for most of them (the current pose passes fewer: it lost most)."""
+    size = sizes[key] * scales.get(key, 1.0)
+    obs = [candidates[n] for n in mine]
+    proposals = [wfm[key]]
+    for n in mine:
+        for P in ippes[n].poses:
+            Q = wfc[candidates[n].image] @ Pose(P.R, P.t * scales.get(key, 1.0))
+            if all(np.linalg.norm(Q.t - R.t) > CLUSTER_SIZE_REL * size or math.degrees(_rotation_angle(Q.R @ R.R.T)) > CLUSTER_DEG
+                   for R in proposals):
+                proposals.append(Q)
+    gate = OUTLIER_CHI2 * variance_factor
+    best = None
+    for start in proposals[:REPOSE_PROPOSALS + 1]:
+        problem = Problem(obs, cameras, sizes, wfc, {**wfm, key: start}, [], [key], scales=scales,
+                          twist_prior={key: TWIST_PRIOR_REL * size}, twists={key: twists.get(key, 0.0)})
+        problem.optimize(loss='huber', f_scale=HUBER_K * math.sqrt(variance_factor), max_nfev=60)
+        q = (problem.whitened() ** 2).sum(axis=(1, 2))
+        score = (int((q <= gate).sum()), -float(np.minimum(q, 10 * gate).sum()))
+        if best is None or score > best[0]:
+            best = (score, problem.world_from_marker[key], problem.twists[key], q <= gate)
+    (passing, _), pose, w, inlier = best
+    if passing <= len(obs) / 2:
+        return None
+    return {'pose': pose, 'twist': float(w), 'inlier': inlier}
+
+
 def _scale_factors(problem: Problem, J, lu, r, s2, active, cameras, sizes, anchors, refine, square=True, free_scale=(),
-                   scale_sigma=None) -> dict:
+                   scale_sigma=None, twist: bool = True) -> dict:
     """Per marker, the free scale λ the views suggest (the size they imply over the size used), with every pose (and the
     refined intrinsics) free with it: one Gauss–Newton step from the solution (where Jᵀr = 0),
         δλ = −jᵀr / (jᵀj − (Jᵀj)ᵀ(JᵀJ)⁻¹(Jᵀj)),  σ_λ² = s² / (the same denominator),
@@ -821,6 +932,7 @@ def _scale_factors(problem: Problem, J, lu, r, s2, active, cameras, sizes, ancho
     if lu is None:
         return out
     dl = problem.scale_derivatives()  # (n, 4, 2)
+    prior = problem.prior_residuals()  # J's last rows: the twists' priors, which λ does not touch
     markers = sorted({o.marker for o in active}, key=lambda k: int(k.split(':')[1]))
     rows = np.arange(len(active))
     for key in markers:
@@ -831,19 +943,21 @@ def _scale_factors(problem: Problem, J, lu, r, s2, active, cameras, sizes, ancho
             continue
         j = np.zeros_like(r)
         j[mask] = dl[mask]
-        j = j.ravel()
+        j = np.concatenate([j.ravel(), np.zeros(prior.size)])
         b = J.T @ j
         denominator = float(j @ j - b @ lu.solve(b))
         if not np.isfinite(denominator) or denominator <= 1e-9 * max(float(j @ j), 1e-300):
             out[key] = {'scaleFactor': None, 'note': 'undetermined: the views do not separate this marker’s size from its distance'}
             continue
-        delta = -float(j @ r.ravel()) / denominator
+        delta = -float(j @ np.concatenate([r.ravel(), prior])) / denominator
         sigma = math.sqrt(s2 / denominator)
         lam, method = 1 + delta, 'gauss-newton'
         if abs(delta) > 0.002:
             sub = Problem(active, cameras, sizes, problem.world_from_camera, problem.world_from_marker, list(problem.world_from_camera),
                           [m for m in problem.world_from_marker if m not in anchors], refine, scale_markers=[*free_scale, key],
-                          scales={**problem.scales, key: lam}, square_pixels=square)
+                          scales={**problem.scales, key: lam}, square_pixels=square,
+                          twist_prior=_twist_prior(problem.world_from_marker, sizes, problem.scales, twist) if problem.twist_free else None,
+                          twists=problem.twists)
             sub.optimize(loss='linear', max_nfev=100)
             lam, method = sub.scales[key], 'refit'
         flagged = abs(lam - 1) > SCALE_TOLERANCE and abs(lam - 1) > SCALE_SIGMAS * sigma

@@ -157,3 +157,21 @@ def rejection_by(doc: dict, camera: dict) -> dict:
     big = e >= np.quantile(e, 0.75)
     return {'outer': float(bad[r >= 0.5].mean()), 'inner': float(bad[r < 0.5].mean()),
             'large': float(bad[big].mean()), 'small': float(bad[~big].mean()), 'overall': float(bad.mean())}
+
+
+#: Cards at mixed heights and angles, as the owner places them (#181, #227): the trial-like scene's camera and shoot, with ten
+#: 30 mm and seven 50 mm cards propped up to 60 and 100 mm high and tilted up to 40° and 60°, none assumed flat on the support.
+#: The stated σ is right (cfcal detect's model, no floor), so that what is left is the cards' own shape (spec.cornerErrors
+#: warpMm, bendMm), set per test.
+PROPPED = {**copy.deepcopy(TRIAL_LIKE),
+           'markers': [{'layout': 'scattered', 'count': 10, 'sizesMm': [30], 'radiusMm': [70, 230], 'heightMm': [0, 60], 'maxTiltDeg': 40},
+                       {'layout': 'scattered', 'count': 7, 'sizesMm': [50], 'radiusMm': [120, 300], 'heightMm': [0, 100], 'maxTiltDeg': 60}],
+           'observations': {**TRIAL_LIKE['observations'], 'cornerNoisePx': 0.1},
+           'cornerErrors': {'statedSigma': 'detect', 'floorPx': 0.0, 'warpMm': 0, 'bendMm': 0}}
+
+
+def propped(seed: int, warp_mm: float = 0.0, bend_mm: float = 0.0) -> dict:
+    """The propped-cards scene's ground truth, its cards twisted by up to ±warp_mm and bent by up to ±bend_mm."""
+    spec = copy.deepcopy(PROPPED)
+    spec['cornerErrors'].update(warpMm=warp_mm, bendMm=bend_mm)
+    return scene('ring', seed, **spec)

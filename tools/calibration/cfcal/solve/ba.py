@@ -1,18 +1,26 @@
 """The marker bundle adjustment: camera and marker poses (and optionally intrinsics) from marker corners, at metric scale.
 
 For observation o of marker j in image i, corner k gives the residual
-    r = (π(K, d, cameraFromWorld_i · worldFromMarker_j · λ·X_k(s_j)) − x_ok) / σ_o        (2 numbers, whitened)
+    r = (π(K, d, cameraFromWorld_i · worldFromMarker_j · (c_j·λ·X_k(s_j) + w_j·T_k)) − x_ok) / σ_o        (2 numbers, whitened)
 where X_k(s) is the canonical corner model (cfcal.markers.corner_model), s_j the marker's `measuredSizeMm` or `sizeMm` and
 λ_j = 1 unless marker j has a free scale (the scale diagnostic's refit, or a marker whose size the views contradict). The known s_j fix the metric scale; the six
-gauge freedoms are fixed by holding each component's anchor marker at the identity (it has no parameters).
+gauge freedoms are fixed by holding each component's anchor marker at the identity (it has no pose parameters).
+
+w_j is card j's twist (mm, #227): T_k = (0, 0, +1) for c0 and c2 and (0, 0, −1) for c1 and c3, out of the card's plane. Four
+corners have exactly one shape that no plane absorbs (12 coordinates − 6 of the pose − 1 of the scale − 4 in the plane), and a
+card that is bent, twisted or lifted off its support shows it: a bend along a diagonal is a twist at the corners, a bend along
+an edge leaves them coplanar (it only draws them in by its second-order excess). c_j = √(1 − (w_j / (λ_j·s_j/2))²) draws the
+corners in as the card twists, so that every edge keeps its printed length (paper does not stretch; cfcal.markers.card_corners):
+the scale stays the printed edge's. A free twist has a Gaussian prior around 0, one more residual row (w_j / σ_w,j) per card. A
+held twist is a number (0 by default).
 
 Parameters, in this order: each free image's [φ, c] (worldFromCamera: R = exp([φ]×)·R₀, c the camera centre, mm), each free
 marker's [φ, t] (worldFromMarker), each refined camera's [fx, fy, cx, cy, k1, k2, p1, p2] (k3 held; with square pixels, #216,
-[f, cx, cy, k1, k2, p1, p2] and fx = fy = f), and each free λ_j. Rotations are
+[f, cx, cy, k1, k2, p1, p2] and fx = fy = f), each free λ_j and each free w_j. Rotations are
 rebased (R₀ ← R, φ ← 0) after every optimisation, so the Jacobian at the solution, and the covariance taken from it, are in
 the schema's σ convention: δ about the world axes.
 
-The Jacobian is analytic and sparse (each corner touches ≤ 6 + 6 + 8 + 1 parameters); `tests/test_solve.py` checks it
+The Jacobian is analytic and sparse (each corner touches ≤ 6 + 6 + 8 + 1 + 1 parameters); `tests/test_solve.py` checks it
 against finite differences.
 """
 from __future__ import annotations
@@ -25,7 +33,7 @@ from scipy.optimize import least_squares
 from scipy.sparse.linalg import splu
 
 from cfcal.camera import Camera
-from cfcal.markers import corner_model
+from cfcal.markers import TWIST, corner_model
 from cfcal.solve.geometry import exp_many, left_jacobian_many, skew_many
 from cfcal.transforms import Pose
 
@@ -39,6 +47,10 @@ LSMR_OPTIONS = {'atol': 1e-12, 'btol': 1e-12, 'maxiter': 5000}
 #: Huber by reweighting: at most this many weighted solves, until no weight moves by more than the tolerance.
 IRLS_STEPS = 30
 IRLS_TOLERANCE = 1e-6
+#: The twist mode T_k (#227): c0 and c2 out of the card's plane by +w, c1 and c3 by −w.
+TWIST_MODE = np.outer(TWIST, [0.0, 0.0, 1.0])
+#: The most a twist may be of the card's half-size in the model (w / (λ·s/2)); the prior keeps real ones far below it.
+MAX_TWIST_REL = 0.5
 
 
 @dataclass
@@ -64,7 +76,8 @@ class Problem:
 
     def __init__(self, observations: list[Observation], cameras: dict[str, Camera], sizes: dict[str, float],
                  world_from_camera: dict[str, Pose], world_from_marker: dict[str, Pose], free_images, free_markers,
-                 free_intrinsics=(), scale_markers=(), scales: dict[str, float] | None = None, square_pixels: bool = False):
+                 free_intrinsics=(), scale_markers=(), scales: dict[str, float] | None = None, square_pixels: bool = False,
+                 twist_prior: dict[str, float] | None = None, twists: dict[str, float] | None = None):
         self.obs = observations
         self.cameras = dict(cameras)
         self.world_from_camera = dict(world_from_camera)
@@ -76,6 +89,9 @@ class Problem:
         self.cam_width = len(SQUARE_INTRINSICS) if self.square_pixels else len(INTRINSICS)
         # λ per marker: free for scale_markers; any other marker's λ in `scales` is held (1 by default).
         self.scales = {k: float(v) for k, v in (scales or {}).items()}
+        # w per marker: free, with the prior σ (mm), for the markers of twist_prior; any other's w in `twists` is held (0 by default).
+        self.twists = {k: float(v) for k, v in (twists or {}).items()}
+        prior = dict(twist_prior or {})
 
         n = len(observations)
         self.n_obs = n
@@ -92,6 +108,7 @@ class Problem:
         self.x_obs = np.array([o.corners for o in observations], dtype=float).reshape(n, 4, 2)
         self.w = 1.0 / np.array([o.sigma for o in observations], dtype=float)
         self.X0 = np.array([corner_model(sizes[o.marker]) for o in observations]).reshape(n, 4, 3)
+        self.half = np.array([sizes[o.marker] / 2 for o in observations], dtype=float)  # s / 2 of each observation's card
 
         # Parameter layout: block start for each free node (−1 when fixed).
         start = 0
@@ -116,6 +133,14 @@ class Problem:
             self.mk_scale_col[mk_index[k]] = start
             start += 1
         self.is_scaled = self.mk_scale_col[self.om] >= 0
+        self.twist_free = [k for k in marker_ids if k in prior]
+        self.mk_twist_col = np.full(len(marker_ids), -1)
+        for k in self.twist_free:
+            self.mk_twist_col[mk_index[k]] = start
+            start += 1
+        self.is_twisted = self.mk_twist_col[self.om] >= 0
+        self.twist_prior_w = np.array([1.0 / prior[k] for k in self.twist_free])  # the prior rows' weights (1 / σ_w)
+        self.n_prior = len(self.twist_free)
         self.n_params = start
         self._load_references()
 
@@ -130,11 +155,14 @@ class Problem:
         self.k0 = np.array([[c.fx, c.fy, c.cx, c.cy, c.distortion[0], c.distortion[1], c.distortion[2], c.distortion[3]] for c in cams])
         self.k3 = np.array([c.distortion[4] for c in cams])
         self.lambda0 = np.array([self.scales.get(k, 1.0) for k in self._markers])
+        self.twist0 = np.array([self.twists.get(k, 0.0) for k in self._markers])
 
     def x0(self) -> np.ndarray:
         x = np.zeros(self.n_params)
         free = self.mk_scale_col >= 0
         x[self.mk_scale_col[free]] = self.lambda0[free]
+        free = self.mk_twist_col >= 0
+        x[self.mk_twist_col[free]] = self.twist0[free]
         return x
 
     def _unpack(self, x: np.ndarray):
@@ -160,11 +188,14 @@ class Problem:
         lam = self.lambda0.copy()
         free = self.mk_scale_col >= 0
         lam[free] = x[self.mk_scale_col[free]]
-        return phi_i, dc_i, phi_m, dt_m, K, lam
+        tw = self.twist0.copy()
+        free = self.mk_twist_col >= 0
+        tw[free] = x[self.mk_twist_col[free]]
+        return phi_i, dc_i, phi_m, dt_m, K, lam, tw
 
     def update(self, x: np.ndarray) -> None:
         """Take x as the new state: rebase rotations, write poses, intrinsics and λ back."""
-        phi_i, dc_i, phi_m, dt_m, K, lam = self._unpack(x)
+        phi_i, dc_i, phi_m, dt_m, K, lam, tw = self._unpack(x)
         R_i = exp_many(phi_i) @ self.R0_img
         c_i = self.c0_img + dc_i
         R_m = exp_many(phi_m) @ self.R0_mk
@@ -184,6 +215,9 @@ class Problem:
         for n, k in enumerate(self._markers):
             if self.mk_scale_col[n] >= 0 or k in self.scales:
                 self.scales[k] = float(lam[n])
+        for n, k in enumerate(self._markers):
+            if self.mk_twist_col[n] >= 0 or k in self.twists:
+                self.twists[k] = float(tw[n])
         self._load_references()
 
     def initial_vector(self) -> np.ndarray:
@@ -200,14 +234,17 @@ class Problem:
     # --- the model ------------------------------------------------------------------------------------------------------
 
     def _forward(self, x: np.ndarray, with_jacobian: bool, scale_all: bool = False):
-        phi_i, dc_i, phi_m, dt_m, K, lam = self._unpack(x)
+        phi_i, dc_i, phi_m, dt_m, K, lam, tw = self._unpack(x)
         Ri_all = exp_many(phi_i) @ self.R0_img
         ci_all = self.c0_img + dc_i
         Rm_all = exp_many(phi_m) @ self.R0_mk
         tm_all = self.t0_mk + dt_m
         Rc, cc = Ri_all[self.oi], ci_all[self.oi]  # (n, 3, 3), (n, 3)
         Rm, tm = Rm_all[self.om], tm_all[self.om]
-        X = self.X0 * lam[self.om][:, None, None]
+        lam_o, tw_o = lam[self.om], tw[self.om]
+        q = np.clip(tw_o / (lam_o * self.half), -MAX_TWIST_REL, MAX_TWIST_REL)  # the twist over the card's half-size
+        c = np.sqrt(1 - q * q)  # the draw-in that keeps the edges at their printed length
+        X = self.X0 * (c * lam_o)[:, None, None] + tw_o[:, None, None] * TWIST_MODE
         RmX = np.einsum('nij,nkj->nki', Rm, X)  # (n, 4, 3)
         d = RmX + (tm - cc)[:, None, :]
         pc = np.einsum('nji,nkj->nki', Rc, d)  # Rcᵀ·d
@@ -266,14 +303,29 @@ class Problem:
                 ki = np.concatenate([ki[..., :1] + ki[..., 1:2], ki[..., 2:]], axis=-1)
             blocks['cam'] = ki * w
         if self.is_scaled.any() or scale_all:
-            RmX0 = np.einsum('nij,nkj->nki', Rm, self.X0)
+            RmX0 = np.einsum('nij,nkj->nki', Rm, self.X0) / c[:, None, None]  # d(c·λ)/dλ = 1 / c
             blocks['scale'] = (GRt @ RmX0[..., None])[..., 0] * self.w[:, None, None]  # (n, 4, 2)
             if not scale_all:
                 blocks['scale'] = blocks['scale'] * self.is_scaled[:, None, None]
+        if self.is_twisted.any():
+            dX = TWIST_MODE - self.X0 * (q / (self.half * c))[:, None, None]  # d(c·λ·X0 + w·T)/dw
+            RmT = np.einsum('nij,nkj->nki', Rm, dX)
+            blocks['twist'] = (GRt @ RmT[..., None])[..., 0] * self.w[:, None, None]  # (n, 4, 2)
         return res, blocks
 
+    def _prior(self, x: np.ndarray) -> np.ndarray:
+        """The twists' prior rows: w_j / σ_w,j."""
+        if not self.n_prior:
+            return np.zeros(0)
+        return x[self.mk_twist_col[self.mk_twist_col >= 0]] * self.twist_prior_w
+
     def residuals(self, x: np.ndarray) -> np.ndarray:
-        return self._forward(x, False)[0].ravel()
+        """The whitened corner residuals, then the twists' prior rows."""
+        return np.concatenate([self._forward(x, False)[0].ravel(), self._prior(x)])
+
+    def prior_residuals(self) -> np.ndarray:
+        """The twists' prior rows at the current state."""
+        return self._prior(self.initial_vector())
 
     def jacobian(self, x: np.ndarray) -> sparse.csr_matrix:
         _, blocks = self._forward(x, True)
@@ -297,12 +349,18 @@ class Problem:
             add(blocks['cam'], self.cam_col[self.oc], self.cam_col[self.oc] >= 0)
         if 'scale' in blocks:
             add(blocks['scale'][..., None], self.mk_scale_col[self.om], self.is_scaled)
+        if 'twist' in blocks:
+            add(blocks['twist'][..., None], self.mk_twist_col[self.om], self.is_twisted)
+        if self.n_prior:
+            rows.append(n * 8 + np.arange(self.n_prior))
+            cols.append(self.mk_twist_col[self.mk_twist_col >= 0])
+            vals.append(self.twist_prior_w)
         if rows:
             r, c, v = np.concatenate(rows), np.concatenate(cols), np.concatenate(vals)
         else:
             r = c = np.zeros(0, dtype=int)
             v = np.zeros(0)
-        return sparse.csr_matrix((v, (r, c)), shape=(n * 8, self.n_params))
+        return sparse.csr_matrix((v, (r, c)), shape=(n * 8 + self.n_prior, self.n_params))
 
     # --- solving ----------------------------------------------------------------------------------------------------------
 
@@ -344,10 +402,10 @@ class Problem:
             fun, jac = self.residuals, self.jacobian
         else:
             root = np.sqrt(weights)
-            rows = sparse.diags(np.repeat(root.ravel(), 2))
+            rows = sparse.diags(np.concatenate([np.repeat(root.ravel(), 2), np.ones(self.n_prior)]))  # the prior rows unweighted
 
             def fun(x):
-                return (self._forward(x, False)[0] * root[..., None]).ravel()
+                return np.concatenate([(self._forward(x, False)[0] * root[..., None]).ravel(), self._prior(x)])
 
             def jac(x):
                 return rows @ self.jacobian(x)
@@ -377,13 +435,15 @@ class Problem:
         return J, lu
 
     def blocks(self, kind: str):
-        """(key, column start, width) of each free parameter block of a kind: image, marker, camera."""
+        """(key, column start, width) of each free parameter block of a kind: image, marker, scale, twist, camera."""
         if kind == 'image':
             return [(k, int(c), 6) for k, c in zip(self._images, self.img_col) if c >= 0]
         if kind == 'marker':
             return [(k, int(c), 6) for k, c in zip(self._markers, self.mk_col) if c >= 0]
         if kind == 'scale':
             return [(k, int(c), 1) for k, c in zip(self._markers, self.mk_scale_col) if c >= 0]
+        if kind == 'twist':
+            return [(k, int(c), 1) for k, c in zip(self._markers, self.mk_twist_col) if c >= 0]
         return [(k, int(c), self.cam_width) for k, c in zip(self._cams, self.cam_col) if c >= 0]
 
     def intrinsics_sigma(self, sd: np.ndarray) -> np.ndarray:
