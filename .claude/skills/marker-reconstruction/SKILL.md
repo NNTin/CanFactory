@@ -6,7 +6,8 @@ description: Spatial reconstruction from tag36h11 marker observations with `cfca
 # Spatial reconstruction (`cfcal solve`)
 
 The solve turns 2D marker corners into 3D: where each photo was taken and where each marker lies, in millimetres. It needs
-only the observations and the cameras. **Marker positions are never an input**: place the markers anywhere they stay still.
+only the observations and the cameras. **Marker positions are never an input**: place the markers anywhere they stay still,
+at mixed heights and angles. No card is assumed flat: each card's slight bend or twist is fitted (#227).
 
 Full reference: `tools/calibration/README.md`, section "cfcal solve". Conventions: `docs/calibration.md` ("World frame, gauge
 and ground", "Components"). Before it: the `apriltag-detection` skill (observations) and the `camera-calibration` skill
@@ -24,6 +25,7 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | `--ground-anchor` | The user **says** the anchor lies flat on the table. World +z is then up. Never assume it. |
 | `--refine-intrinsics` | The camera is only an `exif-estimate`, or the residuals look like distortion. It is kept only where the views constrain it, with fx = fy (square pixels, `solution.solver.squarePixels`). |
 | `--free-aspect` | With `--refine-intrinsics`, refine fx and fy apart. Only for a camera whose pixels are not square; a phone's are. Without it the tie starts at the **mean** of fx and fy, also from a board profile with fx ≠ fy: to keep such a profile as calibrated, don't refine. |
+| `--rigid-cards` | Hold every card perfectly flat, as before #227. Only to compare with an older solve; by default each card has a twist. |
 
 Use `ao-heavy` on the NUC. A 60-image, 20-marker scene took 11.8 s and 143 MB on two threads (`tests/test_solve.py` records
 it and holds it under 3 minutes and 2 GB). Running it again on its
@@ -53,7 +55,14 @@ own output is safe: the previous outliers are tried again.
 5. **Outliers.** These are observations with `used: false` and the `outlier` flag, listed with a reason in
    `extensions["cfcal.solve"].outliers`. A few percent is normal; many in one image means the image itself is bad (blur, a
    moved marker). Many at the image's edge or on the large tags is `outliers-correlated`: the intrinsics are likely wrong.
-6. **Issues.** Read `solution.issues`, as in the next section.
+6. **Cards.** Every card has a fitted twist, `extensions["cfcal.solve"].cards["tag36h11:N"].twistMm` with its `sigmaMm`: c0
+   and c2 that far out of the card's plane, c1 and c3 the other way, so a bend or twist across it of about 2 × |twistMm|. The
+   corners are drawn in so that every edge keeps its printed length, so the scale is still the printed edges'. The prior is
+   σ 2 % of the edge around 0, so a flat card fits as before. `card-not-flat` names a card twisted by more than 1 % of its
+   edge (0.5 mm on a 50 mm card) and 3σ. The solve fitted it, but a card that bends may also flex or rock between photos,
+   which no twist describes. Pass the warning on with its number ("card N is bent by about X mm: reprint it on stiffer card
+   or stiffen it").
+7. **Issues.** Read `solution.issues`, as in the next section.
 
 ## Failure modes and fixes
 
@@ -66,6 +75,7 @@ own output is safe: the previous outliers are tried again.
 | `marker-scale` (`scaleFactor` ≠ 1) | The printed size is not the inventory's `sizeMm` (printer scaling) | Measure the black square with calipers, set `measuredSizeMm` in the inventory, and solve again. Never "fix" it by editing the scale factor. |
 | `duplicate-marker-id` (error) | Two printed markers share an id | Remove or replace one, then re-shoot or re-detect. The rejected twin's observations are listed. |
 | `residuals-above-sigma`, errors growing towards the edges of the image | Wrong intrinsics or distortion | Use a board calibration or a profile (the `camera-calibration` skill), or `--refine-intrinsics`. |
+| `card-not-flat` | The card is bent or twisted (paper on card, a soft or uneven support, a propped card that flexes) | The solve fitted the twist, so its poses still hold. Tell the user the card's number and how much it is bent, and to reprint it on stiffer card or stiffen it. If it also has many outliers, it moved between photos: fix it in place and re-shoot. |
 | `outliers-correlated` | The rejections concentrate at the image's edge or on the largest tags: the views that pin the distortion are thrown away | Wrong intrinsics (or large cards that are not flat): calibrate a board or use a profile; with an EXIF estimate, `--refine-intrinsics`. |
 | `intrinsics-estimated` | The camera is only an EXIF guess | `--refine-intrinsics` with at least 5 varied images, or calibrate a board. |
 | `intrinsics-not-refined` | The camera is in fewer than 5 images (`MIN_INTRINSICS_IMAGES`), usually a minority image size | Downscale those photos to the common size, or drop them (workflow doc, "Mixed resolutions"). |
