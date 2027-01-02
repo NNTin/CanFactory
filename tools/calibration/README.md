@@ -1513,6 +1513,9 @@ their own thresholds (`extensions["cfcal.detect"].thresholds`, `extensions["cfca
 | watch | **The summary's own thresholds, advisory only** (no check, gate or tolerance uses them): `WATCH_FRACTION` (0.8) of the scale or twist limit, beyond the same σ; `WATCH_SET_ASIDE_SHARE` (a quarter) set aside; a χ² rejection rate `CORRELATION_RATIO` (2) × the other tags' and `CORRELATION_EXCESS` (10 points) more, or most views rejected when `outliers-correlated` says the intrinsics are the cause; a median edge under `SMALL_WATCH_FACTOR` (2) × `smallEdgePx` (40 px); `marker-single-view` |
 | ok | none of these |
 
+The stored copy is only a copy: `cfcal report` always works the summary out from the session itself, and `cfcal solve` drops
+a `cfcal.markers` it finds in its input (a detect-only summary no longer describes the solved session).
+
 A small tag's action suggests one larger size per size (the smallest inventory size, else the next 10 mm, at which its weak
 tags would reach 40 px) or closer photos. No action says to lay a marker flat: markers go at any height and angle, rigid and
 stationary. The tests are `tests/test_markers.py` (in CI): a synthetic session per verdict (an occluded-prone tag, an

@@ -313,3 +313,31 @@ def test_cfcal_markers_on_a_solved_session(solved, capsys):
     before = (tmp / 'detect.json').read_bytes()
     assert main(['markers', str(tmp / 'detect.json'), '--no-write']) == 0
     assert (tmp / 'detect.json').read_bytes() == before and capsys.readouterr().out.startswith('markers (detect): ')
+
+
+def test_a_stored_detect_only_summary_never_stands_for_a_later_solve(solved, tmp_path, capsys):
+    """Review of #239: a run that stopped at the solve leaves a detect-only summary in detect.json (so does `cfcal markers
+    detect.json` in place). The solve run afterwards drops it, and the report always works the summary out from the solved
+    session itself, even from a solve.json that carries a stale copy: the solve-based reasons (marker-scale) are there."""
+    from cfcal.commands import report
+    from cfcal.session import write_session
+    src, wrong = solved
+    work = tmp_path / 'work'
+    work.mkdir()
+    shutil.copytree(src / 'photos', work / 'photos')
+    shutil.copy(src / 'detect.json', work / 'detect.json')
+    assert main(['markers', str(work / 'detect.json')]) == 0
+    assert read_session(work / 'detect.json')['extensions']['cfcal.markers']['source'] == 'detect'
+    assert main(['solve', str(work / 'detect.json'), '-o', str(work / 'solve.json')]) == 0
+    solved_doc = read_session(work / 'solve.json')
+    assert 'cfcal.markers' not in solved_doc['extensions']
+    # A solve.json that still carries the detect-only copy (a solve from before this fix): the report ignores the copy.
+    stale = read_session(work / 'detect.json')['extensions']['cfcal.markers']
+    solved_doc['extensions']['cfcal.markers'] = stale
+    write_session(work / 'solve.json', solved_doc)
+    summary = report.marker_summary(report.gather(work))
+    assert summary['source'] == 'solve'
+    assert 'marker-scale' in codes(record(summary, wrong['id']), 'reprint')
+    text = report.markdown(report.gather(work), work / 'report.md')
+    assert "From solve's own records" in text and "From detect's own records" not in text
+    capsys.readouterr()

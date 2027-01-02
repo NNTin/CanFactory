@@ -453,13 +453,14 @@ def add_section(name: str, function: Callable[[Context], list[str]], after: str)
 
 
 def marker_summary(info: dict) -> dict | None:
-    """The per-tag summary (#235): the one `cfcal markers` wrote into this run's solve.json (else detect.json), or worked out
-    from that session when none was written (a work directory from before #235, or a run with --until before markers)."""
+    """The per-tag summary (#235) of this run's solve.json (else detect.json), always worked out from that session itself.
+    A stored extensions["cfcal.markers"] is only a copy, and may describe an earlier stage (a detect-only summary carried into
+    a later solve), so it is never read here; `summarise` is pure and cheap."""
     from cfcal import markerhealth
     for key in ('solve', 'detect'):
         doc = info.get(key)
         if doc and doc.get('observations'):
-            return ((doc.get('extensions') or {}).get(markerhealth.EXTENSION)) or markerhealth.summarise(doc)
+            return markerhealth.summarise(doc)
     return None
 
 
