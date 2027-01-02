@@ -115,22 +115,41 @@ def checks(info: dict) -> dict[str, dict]:
     return {c['id']: c for c in ((info['validated'] or {}).get('validation') or {}).get('checks', [])}
 
 
+def _pre_solve(info: dict, choice: dict | None) -> dict | None:
+    """The session the solve read its cameras from: intrinsics.json when a profile was applied, else detect.json."""
+    if choice is not None:
+        return info['intrinsics'] if choice.get('mode') == 'profile' else info['detect']
+    return info['intrinsics'] or info['detect']
+
+
 def camera(info: dict) -> tuple[str, list[str]]:
-    """(the headline, the details): how the camera was chosen, and what the solve used."""
+    """(the headline, the details): whether the camera is calibrated, how it was chosen, and what the solve made of it.
+
+    Calibrated or not comes from the cameras **before** the solve (or the recorded choice): the solve rewrites every camera it
+    refines to `source: self`, whatever it started from (a profile refined with --refine-intrinsics is still calibrated).
+    `self` in the solve only adds "refined in the solve"."""
     choice = info['run'].get('camera') or info['runExtension'].get('camera')
-    doc = info['solve'] or info['intrinsics'] or info['detect'] or {}
-    cams = doc.get('cameras', [])
-    sources = sorted({c.get('source') for c in cams})
-    if sources and set(sources) <= {'exif-estimate', 'self'}:
-        head = 'not calibrated: EXIF estimate' + (', self-calibrated in the solve' if 'self' in sources else '')
+    before = (_pre_solve(info, choice) or {}).get('cameras', [])
+    sources = sorted({c.get('source') for c in before if c.get('source')})
+    solved = (info['solve'] or {}).get('cameras', [])
+    refined = any(c.get('source') == 'self' for c in solved)
+    cams = solved or before
+    if not sources and choice and choice.get('calibrated') is not None:
+        sources = ['exif-estimate'] if choice['calibrated'] is False else [choice.get('mode', 'calibrated')]
+    if sources and set(sources) <= {'exif-estimate'}:
+        head = 'not calibrated: EXIF estimate'
     elif 'board' in sources:
         head = 'calibrated (board)'
     elif 'profile' in sources:
-        head = 'calibrated (profile ' + ', '.join(c['id'] for c in cams if c.get('source') == 'profile') + ')'
+        head = 'calibrated (profile ' + ', '.join(c['id'] for c in before if c.get('source') == 'profile') + ')'
     elif sources:
-        head = 'source ' + ', '.join(s for s in sources if s)
+        head = 'source ' + ', '.join(sources)
+    elif refined:
+        head = 'self-calibrated in the solve, from a camera of unknown origin'
     else:
         head = 'unknown (no session with cameras)'
+    if refined and sources:
+        head += ', self-calibrated in the solve' if set(sources) <= {'exif-estimate'} else ', refined in the solve'
     lines = []
     if choice:
         lines.append(f'Chosen: {choice.get("how", "?")} → {choice.get("mode", "?")}: {choice.get("reason", "")}.')

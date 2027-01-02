@@ -165,6 +165,12 @@ def test_auto_uses_a_saved_profile_that_holds(scene, tmp_path, profile_store, ca
     solve = log['steps'][2]['argv']
     assert solve[1] == str((work / 'intrinsics.json').resolve()) and '--refine-intrinsics' not in solve
     assert [c['source'] for c in read_session(work / 'solve.json')['cameras']] == ['profile']
+    # Refined in the solve, the profile's camera becomes source `self`; the report must still call it calibrated (PR #237).
+    assert _run(scene, scene.photos, work, '--from', 'solve', '--until', 'solve', '--refine-intrinsics') == 0
+    assert [c['source'] for c in read_session(work / 'solve.json')['cameras']] == ['self']
+    assert main(['report', str(work)]) == 0
+    text = (work / 'report.md').read_text()
+    assert '**calibrated (profile synthetic-480x360), refined in the solve**' in text and 'not calibrated' not in text
     # An explicit flag still wins.
     assert _run(scene, scene.photos, work, '--until', 'detect', '--exif-estimate', '--force') == 0
     assert _log(work)['camera'] == {'mode': 'exif-estimate', 'how': 'explicit', 'calibrated': False,
@@ -365,3 +371,17 @@ def test_report_sections_take_a_later_section_in_place(tmp_path, monkeypatch):
     (tmp_path / 'w').mkdir()
     text = report.markdown(report.gather(tmp_path / 'w'), tmp_path / 'w' / 'report.md')
     assert text.index('## Warnings') < text.index('## Markers to reprint') < text.index('## Size')
+
+
+def test_report_camera_headline_comes_from_the_cameras_before_the_solve(tmp_path):
+    """The solve marks every refined camera `self`: board and EXIF origins are told apart by the cameras it started from."""
+    from cfcal.commands import report
+    (tmp_path / 'w').mkdir()
+    info = report.gather(tmp_path / 'w')
+    refined = {'cameras': [{'id': 'c', 'source': 'self', 'width': 4, 'height': 3, 'fx': 1.0, 'fy': 1.0, 'cx': 1.0, 'cy': 1.0}]}
+    for source, choice, head in (('board', {'mode': 'board'}, 'calibrated (board), refined in the solve'),
+                                 ('exif-estimate', {'mode': 'exif-estimate'}, 'not calibrated: EXIF estimate, self-calibrated in the solve'),
+                                 ('board', None, 'calibrated (board), refined in the solve')):
+        info.update(detect={'cameras': [{'id': 'c', 'source': source}]}, intrinsics=None, solve=refined,
+                    run={'camera': choice} if choice else {})
+        assert report.camera(info)[0] == head
