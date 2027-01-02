@@ -33,10 +33,20 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
   When the fit finds no plane with every camera above it (a mesh of the object alone), mesh-clean refuses: ask for
   `--support-z`.
   `--remove-support` cuts the mesh with the plane 1 mm above it and carries the cut straight down, so the footprint is a
-  flat loop even on a carpet; `--cap-support` closes it (`capped N footprint loop(s) (P points)`, N ≥ 1). The cap is ear
+  flat loop on the plane; `--cap-support` closes it (`capped N footprint loop(s) (P points)`, N ≥ 1). The cap is ear
   clipping, about O(P²): a dense real footprint of 10 000+ points can take seconds to tens of seconds (`footprintPoints`).
   On a soft surface under the object, where it meets the support is uncertain by about the fitted plane's RMS (workflow
   doc, "The object's support").
+- **A soft support (a carpet, a cloth) needs manual cleanup**, and that is an accepted path (the owner, #234). The pile
+  that stands above the 1 mm cut stays joined to the object, so the largest component is the object with the carpet, and
+  there is no footprint to cap: the second real-photo trial kept 91 % of the surface (about 1 m² of carpet and a furniture
+  leg) and failed `mesh-integrity` with 11 686 open edges. Clean it with a crop box chosen from horizontal slices of the raw
+  mesh (`cfcal run … --from mesh-clean --force --crop=…`), or edit a copy of `mesh.stl` by hand without moving or scaling it
+  and pass it as `--mesh EDITED.stl`, then validate as before (workflow doc, "A soft support: manual cleanup", has the
+  slice snippet). `crop-cuts-footprint` names the loops that end at the crop walls. **`mesh-integrity` may still fail**
+  (the trial's crop: 928 open edges, 3 holes at the walls): report it as a FAIL, with which cleanup was done (the box's
+  numbers or "edited by hand"), the open edges and loops, the `support-not-planar` RMS and `mesh-cleaned.png`; never loosen
+  the tolerance. A hard support (a table, a board) stays the capture tip.
   `--remove-skirt` (with `--remove-support`) cuts off the skirt where the dense surface blends into the table: at the
   height where the cross-section stops shrinking, the cut carried straight down to the support plane. Read its line
   (`cut the mesh H mm above the support plane …, the skirt reaching W mm out`); "no base edge found … nothing cut" means
@@ -116,4 +126,6 @@ commit: the STL, the reduced session and the report. It refuses any other verdic
 
 #189's pose covariance is optimistic on detected corners: the real errors are small (under 0.5 mm in `tests/test_solve.py`'s
 end-to-end test, 0.23 mm measured) but sit 7–10 σ from the reported σ, so σ is a **lower bound**. `validate` quotes σ only next to the held-out errors, labelled as such, and
-no pass or fail depends on it. Never present σ as the accuracy; the accuracy is what the checks above measured.
+no pass or fail depends on it. Never present σ as the accuracy; the accuracy is what the checks above measured. The same
+holds for a self-calibrated camera's σ (`--refine-intrinsics`): the two real-photo trials moved fx by 9 px and cy by 14 px
+against a stated 1–2 px.

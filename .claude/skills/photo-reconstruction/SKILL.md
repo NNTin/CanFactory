@@ -58,7 +58,14 @@ directory.
   mesh-clean fits the support plane to the dense mesh (#226), so no marker needs to lie on the support; `--ground-anchor`
   (only if the user says the anchor lies on the object's support) and `--support-z` are overrides (workflow doc, "The
   object's support").
-- **σ is a lower bound, never proof.** Pass and fail come from `cfcal validate`'s measured checks only.
+- **On a soft support (a carpet, a cloth), expect manual cleanup**: an accepted path, not a dead end. mesh-clean keeps the
+  pile joined to the object (the
+  [second real-photo trial](https://gist.github.com/nntin-bot/e808dee3a5a7defbd2a578f99701e271): 11 686 open edges by
+  default, 928 with a crop box). Clean it with a crop box (`--from mesh-clean --force --crop=…`) or a hand-edited mesh,
+  validate as before, and if `mesh-integrity` still fails, report the FAIL with the cleanup that was done (workflow doc,
+  "A soft support: manual cleanup"; the `reconstruction-validation` skill). A hard support stays the capture tip.
+- **σ is a lower bound, never proof**, the poses' and a self-calibrated camera's alike (fx moved 9 px between the two
+  trials against a stated 1–2 px). Pass and fail come from `cfcal validate`'s measured checks only.
 - **Never loosen a tolerance silently**, never edit a session or a hash by hand, never merge components, never assume the
   anchor lies on the table (the fitted plane does not need it).
 - **The mesh is ReconstructMesh's, unrefined** (#209). OpenMVS RefineMesh is opt-in (`--refine`): on the phone-resolution
