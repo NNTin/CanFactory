@@ -371,7 +371,8 @@ say so). What each failure usually means:
 | `reprojection`, `reprojection-dense` | Bad intrinsics or bad photos | Calibrate; drop blurred photos |
 | `alignment` | A wrong camera in SfM or in the solve | Find it in `extensions["cfcal.dense"].alignment.residualsMm`; drop that photo and re-run. **Not fallback B**: B does not fix `alignment`, it makes it `not_checked` |
 | `alignment`: SOLVE POSE UNCERTAINTY EXCEEDS THE ALIGNMENT TOLERANCE | The median camera σ\|t\| of the solve is above 0.5 % of the cameras' spread: the poses cannot place the mesh that well | No dense option can pass (not fallback B, not dropping photos). Improve the poses: calibrate the camera (`cfcal intrinsics board`), bigger or closer markers, more markers per photo, higher resolution. The tolerance is not loosened |
-| `mesh-integrity` | Holes or pieces left after cleaning | `--crop`, `--max-hole-mm`, better coverage |
+| `alignment`: SOLVE POSE UNCERTAINTY NEAR THE ALIGNMENT TOLERANCE | The median camera σ\|t\| is above 80 % of the tolerance: the solve places its cameras barely within it, and ordinary cameras just above it are judged, not left out (the second real-photo trial: median 2.34 mm against 2.51 mm, 3.26 mm RMS) | As the row above: improve the poses. Dropping photos does not help, since no one camera is wrong. The tolerance is not loosened |
+| `mesh-integrity` | Holes or pieces left after cleaning. With mesh-clean's `crop-cuts-footprint` warning: the object is joined to a soft support (a carpet) beyond the crop box, and the loops it names stay open at the walls | `--crop`, `--max-hole-mm`, better coverage. After `crop-cuts-footprint`: tighten or move the crop, or clean the mesh by hand |
 | `completeness` | Surface seen from fewer than two cameras | More photos of the hidden sides |
 | `bbox-*` | The mesh's size disagrees with the user's reference: a skirt mesh-clean did not cut (no `--remove-skirt`, or "nothing cut"), surface noise on a side without a flat face (about 1 px on the object), or a wrong reference | Report both numbers and the measured size per axis (`extensions["cfcal.validate"].bbox`: `sizeMm`, how each side was measured, and the raw `rawSizeMm`); never mark those dimensions measured. Shoot closer or at higher resolution; check the reference |
 
@@ -379,7 +380,10 @@ INCOMPLETE names the required checks that could not run: no dense step (`alignme
 `--model`. Supply what is missing and validate again.
 
 Cameras whose solve pose is weak (a photo seen on one tag: σ|t| far above the others) are left out of the Sim3 fit and of the
-`alignment` RMS, and named in its message with their σ and error (`details.alignment.poseSigma`).
+`alignment` RMS, and named in its message with their σ and error (`details.alignment.poseSigma`). Weak means σ|t| above both
+the tolerance and 3 × the median camera σ|t| (#233): the screen is for the odd camera, never for the ordinary ones just
+above the tolerance when the median is close to it. Those stay in, and from a median of 80 % of the tolerance the message
+names the pose uncertainty as the cause (`poseSigma.nearTolerance`).
 
 ### Fallback B
 

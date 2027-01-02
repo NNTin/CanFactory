@@ -115,6 +115,20 @@ def boundary_loops(mesh: trimesh.Trimesh) -> tuple[list[list[int]], int]:
     return loops, stray
 
 
+def stray_boundary_vertices(mesh: trimesh.Trimesh) -> np.ndarray:
+    """The vertices of the boundary edges that are not part of a simple loop (boundary_loops' stray edges)."""
+    loops, stray = boundary_loops(mesh)
+    if not stray:
+        return np.zeros(0, dtype=int)
+    directed = defaultdict(int)
+    for a, b, c in mesh.faces:
+        for u, v in ((a, b), (b, c), (c, a)):
+            directed[(int(u), int(v))] += 1
+    boundary = {(u, v) for (u, v), n in directed.items() if n == 1 and (v, u) not in directed}
+    in_loops = {(loop[k], loop[(k + 1) % len(loop)]) for loop in loops for k in range(len(loop))}
+    return np.array(sorted({w for edge in boundary - in_loops for w in edge}), dtype=int)
+
+
 def loop_perimeter(mesh: trimesh.Trimesh, loop: list[int]) -> float:
     p = mesh.vertices[loop]
     return float(np.linalg.norm(np.roll(p, -1, axis=0) - p, axis=1).sum())

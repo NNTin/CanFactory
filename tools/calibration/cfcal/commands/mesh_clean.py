@@ -142,12 +142,15 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
         gauge = doc['solution']['gauge']
         gauge['ground'] = supports.solve_ground(doc)
         gauge.pop('support', None)
-    if found is not None:
-        issues = doc['solution']['issues']
-        issues[:] = [i for i in issues if i.get('code') not in ('support-not-planar', 'support-small')] + found.warnings
+    # This run's mesh warnings replace an earlier mesh-clean's (#231's crop-cuts-footprint; the support's when a plane was found).
+    if doc.get('solution') is not None:
+        issues = doc['solution'].setdefault('issues', [])
+        replaced = {'crop-cuts-footprint'} | ({'support-not-planar', 'support-small'} if found is not None else set())
+        issues[:] = ([i for i in issues if i.get('code') not in replaced] + (found.warnings if found is not None else [])
+                     + [{k: w[k] for k in ('code', 'severity', 'message')} for w in result.warnings])
     extensions = doc.setdefault('extensions', {})
     extensions[EXTENSION] = {'source': {'file': str(Path(mesh_path).name), 'sha256': meshes.sha256(source_bytes)},
-                             'operations': result.operations}
+                             'operations': result.operations, 'warnings': result.warnings}
     append_provenance(doc, provenance_entry('mesh-clean', argv, notes=result.summary()))
     write_session(args.out, doc)
     print(f'{args.stl}: {len(result.mesh.faces)} triangles, bbox {recon["mesh"]["bboxMm"]["min"]} … '
@@ -157,5 +160,7 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
     if found is not None:
         for warning in found.warnings:
             print(f'cfcal mesh-clean: WARNING ({warning["code"]}): {warning["message"]}', file=sys.stderr)
+    for warning in result.warnings:
+        print(f'cfcal mesh-clean: WARNING ({warning["code"]}): {warning["message"]}', file=sys.stderr)
     print('Not validated: run cfcal validate on the output session before using the STL.')
     return 0

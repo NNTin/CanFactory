@@ -395,8 +395,7 @@ def solve(doc: dict, options: Options | None = None) -> dict:
         issues.append({'code': 'outliers-correlated', 'severity': 'warning',
                        'message': 'The rejected observations concentrate ' + '; and '.join(parts) + '. The χ² test is throwing away '
                                   'the views that pin the distortion: the intrinsics are likely wrong (or the large cards are not '
-                                  'flat). Calibrate with a board (cfcal intrinsics board) or a profile; with an EXIF estimate, '
-                                  'solve with --refine-intrinsics.'})
+                                  'flat). ' + correlated_advice(options.refine_intrinsics)})
     if options.ground and len(comps) > 1:
         issues.append({'code': 'ground-assumed-for-every-anchor', 'severity': 'info',
                        'message': '--ground-anchor declares every component’s anchor flat on the support surface.'})
@@ -813,6 +812,15 @@ def _run(candidates, ippes, cameras, sizes, anchor_key, refine, square: bool = T
     J, lu = problem.normal_factor()
     return _Run(problem, J, lu, inlier, comps, comp_anchor, free_scale, variance_factor, s2, cov_factor, int(dof), rounds,
                 iterations, converged, twins, excluded, candidates, model, stated_s2, twist)
+
+
+def correlated_advice(refined: bool) -> str:
+    """The remedy `outliers-correlated` ends with (#232): --refine-intrinsics only when the solve did not already run with it."""
+    if refined:
+        return ('The intrinsics were already refined in this solve (--refine-intrinsics) and still do not fit the whole frame: '
+                'calibrate the camera with a board (cfcal intrinsics board) or apply a saved profile, and solve again.')
+    return ('Calibrate with a board (cfcal intrinsics board) or a profile; with an EXIF estimate, solve with '
+            '--refine-intrinsics.')
 
 
 def _outlier_correlation(candidates: list[Observation], inlier: np.ndarray, cameras: dict[str, Camera]) -> dict:
