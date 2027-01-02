@@ -6,17 +6,31 @@ description: The whole calibration workflow, from a user's photo folder and mark
 # Photo reconstruction: the whole workflow
 
 The procedure is **[docs/calibration-workflow.md](../../../docs/calibration-workflow.md)**. Read it first and follow it: the
-inputs to ask for, the setup (uv venv, `npm ci`, the COLMAP and OpenMVS CPU builds in `~/.local/opt/calibration-engines`; no
-Docker), the decision points and what to report. This skill is its index.
+inputs to ask for, the setup (`ao-heavy tools/calibration/setup.sh`: the uv venv, then `cfcal doctor` checks `npm ci` and
+the COLMAP and OpenMVS CPU builds in `~/.local/opt/calibration-engines`; no Docker, no system packages), the decision points
+and what to report. This skill is its index.
 
-**One command for the chain:** `cfcal run` calls the steps below in order, prints each command, and stops at the first failed
-gate with what failed and what to do next (workflow doc, "One command"). It is not a second implementation: re-run any step
-by hand with the command it printed.
+**One command from a photo folder to a bundle or a FAIL report, plus previews** (#230): `cfcal run` calls the steps below in
+order, prints each command, and stops at the first failed gate with what failed and what to do next (workflow doc, "One
+command"). It is not a second implementation: re-run any step by hand with the command it printed.
 
 ```sh
 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal run PHOTOS --inventory INV -o WORK \
-  (--camera FILE | --profile NAME | --exif-estimate) [--ground-anchor] [--expect x=…] [--name PART --bundle-out DIR]
+  [--expect x=…] [--name PART --bundle-out DIR]
 ```
+
+- **The camera is `--camera auto` by default**: a saved profile that holds for every photo, else a board calibration when
+  `--board-photos DIR --board-layout LAYOUT` are given, else the EXIF estimate with `--refine-intrinsics` ("not calibrated:
+  EXIF estimate"). The choice and why are printed and recorded (`run.json` `camera`, and `extensions["cfcal.run"]` in every
+  session). An explicit `--camera FILE`, `--profile NAME` or `--exif-estimate` still wins.
+- **Mixed sizes are harmonised** when they are one frame scaled (same aspect ratio, exact factor): the larger photos are
+  downscaled (INTER_AREA) to lossless PNG in `WORK/harmonised/`, the originals untouched, and the re-save is recorded and
+  reported. Other aspect ratios or orientations stop the run (exit 4) with the workflow's advice; `--no-harmonise` opts out.
+- **After the chain, also after a stop**: `cfcal preview` writes `WORK/preview/` (the raw and cleaned meshes from four sides,
+  tight marker crops; **crops only, never a full frame**: the photos can be private; `--no-preview` skips it) and `cfcal
+  report` writes `WORK/report.md` (the verdict table, camera, summaries, warnings, the size UNVERIFIED unless `bbox` passed,
+  the previews; `--compare OTHER_WORK` adds a before/after column). `run.json` has each step's start, end and seconds.
+- **Nothing is published.** There is no upload or gist step; publishing a report is the owner's deliberate manual act.
 
 ## Steps
 
@@ -38,8 +52,8 @@ directory.
 
 - **Heavy steps run through `ao-heavy`**, one at a time, in the foreground, on two threads. The dense step takes about 20
   minutes per scene; downscale phone photos (`--max-image-size 2000 --dense-max-image-size 2000`).
-- **Check the inputs first** (workflow doc, "Decision points"): originals, not messenger copies; one image size (else
-  downscale or drop the minority); rigid, stationary markers (any height or angle). The
+- **Check the inputs first** (workflow doc, "Decision points"): originals, not messenger copies; one image size or one frame
+  at several scales (`cfcal run` harmonises those; drop any other minority); rigid, stationary markers (any height or angle). The
   [first real-photo trial](https://gist.github.com/nntin-bot/df1b703bd515bba3f8e936fafc73a5d0) hit the first two.
   mesh-clean fits the support plane to the dense mesh (#226), so no marker needs to lie on the support; `--ground-anchor`
   (only if the user says the anchor lies on the object's support) and `--support-z` are overrides (workflow doc, "The

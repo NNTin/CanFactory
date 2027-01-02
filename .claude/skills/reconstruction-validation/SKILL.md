@@ -90,6 +90,17 @@ when the user asks, and tell them.
 
 Report the verdict and the table from `<name>.validation.md` (written beside the session) to the user; put it in the PR.
 
+**From a `cfcal run`** (the one-command path, #230), the run ends with `cfcal preview` and `cfcal report`, also after a stop:
+`WORK/report.md` has the verdict table (each check, status, value, tolerance), the camera and how `--camera auto` chose it
+("not calibrated: EXIF estimate" when it is), any re-saved photos, the detect, solve, dense and mesh-clean summaries, the
+warnings, the size (**UNVERIFIED** unless `bbox` passed) and the previews (`WORK/preview/`: the raw and cleaned meshes from
+four sides and tight marker crops, **never a full frame**). Start from it, then read the checks yourself: the report only
+restates the subcommands' judgements. `cfcal report WORK --compare OTHER_WORK` adds a before/after column (e.g. a re-run
+with a crop box). When mesh-clean kept part of a soft support or left the footprint open, the report's "Mesh cleanup"
+section gives the manual path (a crop box via `--from mesh-clean --force --crop=…`, or a hand-edited mesh through `cfcal
+mesh-clean … --mesh EDITED.stl` and `--from validate`): an accepted path, validated as before, not a dead end. Nothing is
+published by the tools; a report leaves the machine only when the owner decides.
+
 On PASS, `cfcal bundle <session> --name <part-id> --out parts/<directory>/references` writes the reconstruction bundle to
 commit: the STL, the reduced session and the report. It refuses any other verdict. Then follow
 [docs/adding-parts.md, "Measured dimensions"](../../../docs/adding-parts.md#measured-dimensions) and the `stl-to-scad` skill.

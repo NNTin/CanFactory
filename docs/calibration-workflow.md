@@ -28,7 +28,7 @@ From the user:
 | --- | --- | --- |
 | The photo folder | yes | The original JPEG or PNG files, unedited (no crops, filters or re-saves), from **one** camera setup (lens, zoom 1×, resolution, orientation). Photos sent through a messenger are not originals: see [Photos from a messenger](#photos-from-a-messenger-or-re-saved). Sizes mixed in one folder: see [Mixed resolutions](#mixed-resolutions). |
 | The marker inventory | yes | A `canfactory.marker-inventory` JSON exported from the Calibration page's *Marker inventory* (or any session with `markers`): every printed marker's family, id and **black-square size** `sizeMm`, and `measuredSizeMm` where the user measured a print. **The scale comes only from these sizes.** |
-| The camera | ask | One of: a saved profile's name; board photos of a printed sheet plus its sheet layout JSON; a camera file (`detect --camera`); or nothing (then the camera is an EXIF guess). See [No profile](#no-profile). |
+| The camera | ask | One of: a saved profile's name; board photos of a printed sheet plus its sheet layout JSON; a camera file (`detect --camera`); or nothing (then the camera is an EXIF guess). `cfcal run --camera auto`, the default, takes a saved profile that holds, else the board photos, else the EXIF guess, and says which. See [No profile](#no-profile). |
 | Does the anchor lie flat on the table? | no | Not needed: markers stand round the object at mixed heights and angles, and mesh-clean fits the support plane to the dense mesh (#226, [The object's support](#the-objects-support)). Only if the user says the anchor lies flat on the support may you pass `--ground-anchor` (world +z up, the support plane z = 0), as an override. Never assume it. |
 | Reference dimensions | ask | Sizes measured independently (calipers, the maker's figure), e.g. "34 mm wide, 21 mm tall". They become `--expect` and the `bbox-*` checks. **Without them no dimension can be measured**: `bbox` is `not_checked` and the report says DIMENSIONS UNVERIFIED, even on a PASS. |
 | The part id | when bundling | Where the result goes in the parts library (`parts/<directory>/references/`, the part's id). |
@@ -39,14 +39,16 @@ Check the inventory before you start: `cfcal validate inventory.json` must say `
 
 Everything runs locally, on the CPU. **There is no Docker on the NUC**, and none is needed.
 
-1. **The Python tooling**, a `uv` venv under `.data/` (README.md, "Setup"):
+1. **The Python tooling**, a `uv` venv under `.data/`, built by the one setup entry point (README.md, "Setup"), which then
+   runs `cfcal doctor`: it checks the Python, the pinned packages, the engines (point 3), npm and `node_modules` (point 2)
+   and the profile stores, and says what is missing and the command that provides it. **It never installs system
+   packages**, engines or Node.
 
    ```sh
-   ao-heavy bash -c 'uv venv .data/calibration-tools --python 3.12 && \
-     uv pip install --python .data/calibration-tools/bin/python -r tools/calibration/requirements.txt'
+   ao-heavy tools/calibration/setup.sh          # uv venv + requirements, then cfcal doctor; --no-engines without a dense step
    export PYTHONPATH=tools/calibration
    PY=.data/calibration-tools/bin/python
-   $PY -m cfcal --help
+   $PY -m cfcal doctor                          # again at any time: changes nothing
    ```
 
    Every command below is `$PY -m cfcal …` with `PYTHONPATH=tools/calibration`, from the repository root.
@@ -83,7 +85,7 @@ before it writes it, and refuses otherwise. `cfcal validate FILE` checks any of 
 | # | Step | Command | Reads | Writes | Skill | Stop when |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | detect | `cfcal detect PHOTOS… --inventory INV -o detect.json [--camera CAM]` | photos, inventory | `observations`, `images`, `cameras` | `apriltag-detection` | exit ≠ 0; no usable observation |
-| 2 | intrinsics | `cfcal intrinsics apply PROFILE detect.json -o intrinsics.json` (or `board`, or `--camera` in 1, or the EXIF estimate) | detect.json | `cameras` | `camera-calibration` | the profile does not hold (exit 2); no camera decision made |
+| 2 | intrinsics | `cfcal intrinsics apply PROFILE detect.json -o intrinsics.json` (or `board`, or `--camera` in 1, or the EXIF estimate) | detect.json | `cameras` | `camera-calibration` | the profile does not hold (exit 2); two saved profiles hold (run: exit 4) |
 | 3 | solve | `cfcal solve SESSION -o solve.json [--anchor ID] [--ground-anchor] [--refine-intrinsics [--free-aspect]]` | observations, cameras | `solution` (poses, σ, issues) | `marker-reconstruction` | exit ≠ 0; an `error` issue; `disconnected-components` (decide) |
 | 4 | dense | `cfcal dense solve.json --images PHOTOS -o dense/ [--fixed-poses]` | solution, photos | `reconstruction` (alignment, mesh), `dense/mesh.stl` | `dense-reconstruction` | exit ≠ 0 (try fallback B once) |
 | 5 | mesh-clean | `cfcal mesh-clean dense/session.json -o dense/cleaned.json --stl dense/object.stl --remove-markers [--remove-support --remove-skirt --cap-support]` | reconstruction.mesh | the cleaned `object.stl` in `reconstruction.mesh` | `reconstruction-validation` | exit ≠ 0 |
@@ -95,10 +97,38 @@ Then [docs/adding-parts.md, "Measured dimensions"](adding-parts.md#measured-dime
 
 ## One command: `cfcal run`
 
-`cfcal run` is steps 1–7 in one command. It is a convenience, not a second implementation. It calls exactly the subcommands
-above, prints each command line before it runs, and **stops at the first failed gate** with what failed and what to do next.
-Every judgement is the subcommand's own: its exit code, the solve's issues, the verdict. `run.json` in the work directory
-logs each command of the invocation and its exit code, and where and why it stopped (a resumed run starts a new log).
+`cfcal run` is steps 1–7 in one command, **from a photo folder to a bundle or a FAIL report, plus previews** (#230). It is a
+convenience, not a second implementation. It calls exactly the subcommands above, prints each command line before it runs,
+and **stops at the first failed gate** with what failed and what to do next. Every judgement is the subcommand's own: its
+exit code, the solve's issues, the verdict. The one command is:
+
+```sh
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal run shoot/photos \
+  --inventory shoot/inventory.json -o shoot/work --expect x=34±0.3 --expect z=21
+```
+
+No camera flag and no size flag are needed:
+
+- **The camera is `--camera auto`**: a saved profile that holds for every photo; else a board calibration, when
+  `--board-photos DIR --board-layout LAYOUT` are given (`cfcal intrinsics board` into `WORK/board/board.json`, which detect
+  then uses); else the EXIF estimate, with `--refine-intrinsics` turned on. `run` prints the choice and why ("camera (auto):
+  exif-estimate: not calibrated: EXIF estimate (no saved profile, no --board-photos) …") and records it in `run.json` and in
+  the sessions (`extensions["cfcal.run"].camera`). Two saved profiles that both hold stop the run (exit 4): choose one with
+  `--profile`. An explicit `--camera FILE`, `--profile NAME` or `--exif-estimate` still wins. See [No profile](#no-profile).
+- **Mixed image sizes are harmonised** when they are one frame scaled: `cfcal harmonise` downscales the larger photos to the
+  smallest size by the exact factor (INTER_AREA, lossless PNG in `WORK/harmonised/`, the EXIF block kept, the originals
+  never touched), and detect and dense read that set. It says so in the summary, `run.json` (`harmonised`), the sessions
+  (`extensions["cfcal.run"].harmonised`) and the report, as a re-save. Other aspect ratios, orientations or lenses stop the
+  run before detect (exit 4) with the advice of [Mixed resolutions](#mixed-resolutions); `--no-harmonise` opts out.
+- **After the chain, also after a stop**, `cfcal preview` writes `WORK/preview/` (the raw and cleaned meshes from four sides,
+  and tight marker-detection crops with the corners c0..c3, green used, orange rejected by the solve's χ² test, red set aside
+  in detect; **crops only, never a full frame**, because the photos can be private; `--no-preview` skips it) and `cfcal report`
+  writes `WORK/report.md` ([What to report](#what-to-report-to-the-user); `--compare OTHER_WORK` adds a before/after column).
+- **`run.json`** logs each command of the invocation, its exit code, its start, end and seconds, the camera chosen and why,
+  what was re-saved, and where and why it stopped (a resumed run starts a new log).
+- **Nothing is published.** No step uploads anything or writes a gist; publishing a report is a deliberate manual act.
+
+With a profile, phone-photo downscaling for the dense step, the size references and a bundle:
 
 ```sh
 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal run shoot/photos \
@@ -110,7 +140,8 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 
 | Flags | Step |
 | --- | --- |
-| `--camera FILE` \| `--profile NAME` \| `--exif-estimate` (exactly one; required) | 1–2: the camera decision ([No profile](#no-profile)) |
+| `--camera auto` (the default) \| `--camera FILE` \| `--profile NAME` \| `--exif-estimate` (at most one explicit); `--board-photos DIR --board-layout LAYOUT` (auto only); `--allow-missing-exif` | 1–2: the camera decision ([No profile](#no-profile)) |
+| `--no-harmonise` | before 1: keep mixed sizes as they are (one camera per size) |
 | `--anchor ID`, `--ground-anchor`, `--refine-intrinsics`, `--free-aspect`, `--rigid-cards` | 3 |
 | `--allow-disconnected` | 3: go on with one component ([Disconnected components](#disconnected-components)) |
 | `--fixed-poses`, `--component`, `--max-image-size`, `--dense-max-image-size`, `--resolution-level`, `--max-resolution`, `--refine`, `--refine-resolution-level`, `--matcher`, `--timeout` | 4 (passed to `cfcal dense`) |
@@ -118,23 +149,29 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | `--crop`, `--support-z` | 5 (and 6) |
 | `--expect`, `--bbox-frame`, `--holdout`, `--tolerance` | 6 |
 | `--name`, `--bundle-out` | 7; without `--name` the run ends after a PASS |
-| `--from STEP`, `--until STEP`, `--force` | resume from (or stop after) a step, on the outputs already in the work directory; replace earlier outputs |
+| `--no-preview`, `--compare OTHER_WORK` | after 7: `cfcal preview` and `cfcal report` |
+| `--from STEP`, `--until STEP`, `--force` | resume from (or stop after) a step (`detect` … `bundle`, `preview`, `report`), on the outputs already in the work directory; replace earlier outputs |
 
 The work directory:
 
 ```
 WORK/photos -> PHOTOS         a link to the photo folder (none if PHOTOS is inside WORK)
-WORK/detect.json              step 1          WORK/intrinsics.json   step 2 (--profile only)
+WORK/harmonise.json           before step 1, mixed sizes only: what was re-saved; WORK/harmonised/ the set detect reads
+WORK/board/board.json         before step 1, --camera auto with --board-photos and no profile holding
+WORK/detect.json              step 1          WORK/intrinsics.json   step 2 (--profile, or a profile auto chose)
 WORK/solve.json               step 3
 WORK/dense/                   step 4: cfcal dense's own (session.json, mesh.stl, colmap/, mvs/, logs/)
 WORK/dense/cleaned.json       step 5, with WORK/dense/object.stl
 WORK/dense/validated.json     step 6, with WORK/dense/validated.validation.md (the report)
+WORK/preview/                 cfcal preview: mesh-raw.png, mesh-raw-near-object.png, mesh-cleaned.png, detections.png
+WORK/report.md                cfcal report
 WORK/run.json                 the log of the last invocation
 ```
 
 Exit codes: 0 done; a failed subcommand's own (1 a validation FAIL or an invalid session, 2 bad arguments or a refusal, 3
-INCOMPLETE); 4 a gate of `run`'s own (no usable observation, an EXIF camera not accepted, an `error` issue, disconnected
-components). After a stop, fix the cause and resume with `--from <step>` (add `--force` where the step's output exists).
+INCOMPLETE); 4 a gate of `run`'s own (sizes that are not one frame scaled, two saved profiles that both hold, no usable
+observation, an EXIF camera where another was asked for, an `error` issue, disconnected components). The preview and the
+report are written after a stop too, and the exit code stays the stop's. After a stop, fix the cause and resume with `--from <step>` (add `--force` where the step's output exists).
 
 ## Step by step
 
@@ -281,14 +318,22 @@ Only a PASS is bundled. Then the `stl-to-scad` skill ("From a reconstruction bun
 
 ### No profile
 
-Which camera to use, before the solve. `cfcal run` refuses to start without one of the three choices.
+Which camera to use, before the solve. `cfcal run --camera auto` (the default) makes this decision in the table's order and
+says which row it took and why; only the question "is there a profile or board photos?" stays the user's (ask for them when
+accuracy matters). An explicit flag overrides it.
+
+| `--camera auto` takes | When |
+| --- | --- |
+| the saved profile (`cfcal intrinsics apply`) | exactly one profile, in the local store or the shared one, holds for every photo (size, orientation, and the EXIF lens fields the profile records; `--allow-missing-exif` to accept photos without EXIF). Two that hold stop the run. |
+| a board calibration of `--board-photos` with `--board-layout` | no profile holds |
+| the EXIF estimate, with `--refine-intrinsics` | no profile holds and no board photos were given: **not calibrated** |
 
 | Situation | Do | Report it as |
 | --- | --- | --- |
 | A profile exists for this phone, lens, resolution and orientation | `--profile NAME` (`cfcal intrinsics apply`; it refuses photos it does not hold for) | "calibrated (profile NAME, RMS … px)" |
 | No profile, and accuracy matters | Ask for 15–30 photos of a printed sheet and its layout JSON; `cfcal intrinsics board`, then `intrinsics save`; then `--profile` | "calibrated from N board views" |
 | A known camera file (another session's camera, a synthetic scene's) | `--camera FILE` | as its `source` says |
-| No profile and no board photos | `--exif-estimate --refine-intrinsics`. The solve self-calibrates only where the views constrain it, with fx = fy (square pixels; `--free-aspect` frees them). | "**not calibrated**: EXIF estimate", and any `intrinsics-*` issue |
+| No profile and no board photos | Nothing (`--camera auto`), or `--exif-estimate --refine-intrinsics` by hand. The solve self-calibrates only where the views constrain it, with fx = fy (square pixels; `--free-aspect` frees them). | "**not calibrated**: EXIF estimate", and any `intrinsics-*` issue |
 
 A refused profile (another resolution, orientation, lens, zoom, missing EXIF) means it does not hold: do not force it. See the
 `camera-calibration` skill, "What invalidates a profile".
@@ -315,17 +360,16 @@ WhatsApp, Signal and the like re-encode photos. Ask for the originals first.
 and for any camera in fewer than 5 images. `cameras[]` in the written session (and `images[].cameraId`) is the
 machine-readable source. A camera in fewer
 than 5 images (`MIN_INTRINSICS_IMAGES`) is never self-calibrated (`intrinsics-not-refined`) and keeps a guess.
-`cfcal run` has no option for it: fix the folder first.
+**`cfcal run` harmonises one frame at several scales itself** (#230, `cfcal harmonise`); the other cases stop it before
+detect (exit 4) with this section's advice.
 
-| Situation | Do |
-| --- | --- |
-| The sizes are one frame scaled (same aspect ratio, e.g. 3000×4000 and 1200×1600) | Downscale the larger ones to the common size by the exact factor, area interpolation, to lossless PNG, and say so in the report (a re-save). The first trial recovered its 3 HD photos this way. |
-| Another aspect ratio, lens or orientation | Drop the minority (or treat it as a second camera with its own profile). Never rescale across a crop. |
-| A board profile exists for one size | Keep that size; downscale or drop the others. |
+| Situation | What `cfcal run` does | Do |
+| --- | --- | --- |
+| The sizes are one frame scaled (same upright aspect ratio exactly, e.g. 3000×4000 and 1200×1600, and no EXIF lens field differs) | Downscales the larger ones to the smallest size by the exact factor (INTER_AREA) to lossless PNG in `WORK/harmonised/`, keeping each photo's stored orientation and EXIF block; links the others; never touches the originals. One camera for all. The second trial's 3 HD photos are this case. | Nothing; say "re-saved" in the report (`report.md` does). If the smaller photos are the few, consider dropping them instead, to keep the resolution. |
+| Another aspect ratio (a crop, another camera mode), orientation (portrait and landscape) or lens (EXIF focal length, zoom, device) | Stops: "Mixed image sizes: … not one frame scaled". | Drop the minority (or treat it as a second camera with its own profile), or pass `--no-harmonise` to go on with one camera per size. Never rescale across a crop. |
+| A board profile exists for one size | Harmonises to the smallest size, where the profile may not hold (auto then falls back). | Keep that size: drop the others (or pass `--profile` after removing them). |
 
-```sh
-$PY -c 'import sys,cv2; [cv2.imwrite(o, cv2.resize(cv2.imread(i), (1200, 1600), interpolation=cv2.INTER_AREA)) for i, o in zip(sys.argv[1::2], sys.argv[2::2])]' big.jpg big.png
-```
+By hand, the same re-save: `$PY -m cfcal harmonise PHOTOS/* -o OUT --record OUT.json`.
 
 ### The object's support
 
@@ -348,6 +392,14 @@ On a soft or uneven surface under the object (the trial's carpet), the fitted pl
 height is lost to a hand-picked `--support-z` (10 mm in the trial). But where the object meets a soft support is uncertain by
 about the fit's RMS (`support-not-planar`): say so, and do not quote the height as measured from the floor. A hard surface
 under the object gives a cleaner footprint: a quality tip, not a requirement.
+
+**Manual cleanup is an accepted path on a soft support** (the owner, #230). When mesh-clean keeps part of the support (the
+carpet's pile joined to the object) or leaves the footprint open, `report.md`'s "Mesh cleanup" section says so and gives
+the two ways on: a crop box round the object, `cfcal run … --from mesh-clean --force --crop=XMIN,YMIN,ZMIN,XMAX,YMAX,ZMAX`
+(world mm); or a copy of `WORK/dense/mesh.stl` edited by hand without moving or scaling it, then `cfcal mesh-clean
+WORK/dense/session.json -o WORK/dense/cleaned.json --stl WORK/dense/object.stl --mesh EDITED.stl --remove-markers
+--remove-support --remove-skirt --cap-support` and `cfcal run … --from validate`. Either is validated exactly as before,
+with the same tolerances; say in the report which was done.
 
 ### Disconnected components
 
@@ -426,6 +478,12 @@ always hide behind a right scale; only the direct check tells.
 The accuracy target is the owner's (#181, question 9): **±0.3 mm on features under 50 mm and ±0.5 % overall**.
 
 ## What to report to the user
+
+`cfcal run` writes `WORK/report.md` (`cfcal report WORK`, also after a stop) in this order: the verdict and the checks table,
+the camera and how it was chosen, the re-saved photos, the detect, solve, dense and mesh-clean summaries, the warnings, the
+size (**UNVERIFIED** unless `bbox` passed), the previews linked relatively, and each step's seconds. `--compare OTHER_WORK`
+adds the other run's status and value per check and per headline number, for a before/after. Start from it; the reading
+(why a check failed, what to do next) is yours. It is never published by the tools.
 
 Always, in this order, whatever the outcome:
 
@@ -569,4 +627,7 @@ only with its passed `bbox-*` check.
 
 The same chain without the engines runs in CI: `tests/test_run.py` takes four synthetic cases (mixed marker sizes, varied
 viewpoints, noisy and partly occluded tags, a disconnected group) through `cfcal run` with a stand-in for the dense step, and
-asserts every check against the ground truth.
+asserts every check against the ground truth. It gives `cfcal run` **no camera and no size flag** (#230): `--camera auto`
+takes the EXIF estimate and self-calibrates it, and two of the mixed-sizes case's photos are handed over at twice the size and
+harmonised. `tests/test_run_auto.py` covers the rest of #230: sizes harmonised and refused, each `--camera auto` branch,
+step durations, previews that hold crops only, and the report on a PASS and on a FAIL.
