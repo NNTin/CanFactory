@@ -19,6 +19,9 @@ from cfcal.synth import generate, resolve_spec, write
 from cfcal.transforms import Pose
 from cfcal.validation import Expect, Options, bbox
 from cfcal.validation.tolerances import Tolerances, length_tolerance_mm
+from dense_helpers import fake_dense
+from solve_helpers import strip
+from test_validate import needs_gate
 
 #: Markers round the object at mixed heights and angles: propped at 10–40° on the support, raised on 20–60 mm blocks (up to 15°
 #: on a wedge). None lies on the support.
@@ -140,3 +143,52 @@ def test_the_fit_agrees_with_an_anchor_that_does_lie_on_the_support(tmp_path):
                  '--mesh', str(tmp_path / 'dense.stl'), '--remove-support']) == 0
     gauge = read_session(tmp_path / 'd.json')['solution']['gauge']
     assert gauge == {'kind': 'anchor-marker', 'ground': 'anchor-on-support'}
+
+
+@needs_gate
+def test_bent_and_twisted_cards_at_mixed_heights_still_give_the_support_and_a_pass(tmp_path):
+    """#226 with #227: the cards propped and raised round the object, none on the support, each twisted and bent by up to
+    ±1 mm. cfcal solve fits each card's twist (not --rigid-cards), without --ground-anchor; the dense stand-in is the whole
+    scene; mesh-clean finds the support from the geometry with no --support-z and no crop; validate passes, the size
+    within the owner's tolerance."""
+    override = {'markers': MIXED_HEIGHTS, 'object': {'shape': 'box', 'sizeMm': SHAPE_SIZE}, 'cameras': {'count': 16},
+                'cornerErrors': {'statedSigma': 'detect', 'floorPx': 0.0, 'warpMm': 1.0, 'bendMm': 1.0},
+                'sceneMesh': {'write': True}}
+    result = generate(resolve_spec('metric', override), 2, 'metric', ['synth', '--seed', '2'])
+    write(result, tmp_path / 'scene')
+    truth = result.session
+    cards = truth['extensions']['cfcal.synth']['markers']
+    assert max(abs(m['warpMm']) for m in cards) > 0.3 and max(abs(m['bendMm']) for m in cards) > 0.3
+    assert truth['solution']['gauge']['ground'] == 'none'
+    anchor = truth['solution']['components'][0]['anchor']['markerId']
+    (tmp_path / 'observed.json').write_text(json.dumps(strip(truth)))
+    assert main(['solve', str(tmp_path / 'observed.json'), '-o', str(tmp_path / 'solve.json'), '--anchor', str(anchor)]) == 0
+    solved = read_session(tmp_path / 'solve.json')
+    assert solved['solution']['gauge']['ground'] == 'none'
+    assert not solved['extensions']['cfcal.solve']['settings'].get('rigidCards', False)
+    assert 'cards' in solved['extensions']['cfcal.solve']  # each card's twist fitted (#227)
+
+    dense = tmp_path / 'dense'
+    dense.mkdir()
+    doc = json.loads((tmp_path / 'solve.json').read_text())
+    doc['reconstruction'] = {'componentId': 0, 'pipeline': []}
+    (dense / 'object.stl').write_bytes((tmp_path / 'scene' / 'scene.stl').read_bytes())  # what the dense step returns
+    (dense / 'session.json').write_text(json.dumps(doc))
+    fake_dense(dense / 'session.json')
+    (dense / 'object.stl').unlink()
+    assert main(['mesh-clean', str(dense / 'session.json'), '-o', str(dense / 'cleaned.json'), '--stl', str(dense / 'object.stl'),
+                 '--remove-markers', '--remove-support', '--remove-skirt', '--cap-support']) == 0
+    cleaned = read_session(dense / 'cleaned.json')
+    assert cleaned['solution']['gauge']['ground'] == 'fitted-support-plane' and cleaned['solution']['gauge']['support']['planar']
+    assert meshes.load(dense / 'object.stl').is_watertight
+
+    x, y, z = SHAPE_SIZE
+    code = main(['validate', str(dense / 'cleaned.json'), '-o', str(dense / 'validated.json'), '--model', str(dense / 'model'),
+                 '--expect', f'x={max(x, y)}', '--expect', f'y={min(x, y)}', '--expect', f'z={z}', '--bbox-frame', 'upright',
+                 '--holdout', '2'])
+    validated = read_session(dense / 'validated.json')
+    checks = {c['id']: c for c in validated['validation']['checks']}
+    assert code == 0 and validated['extensions']['cfcal.validate']['verdict'] == 'pass', \
+        {k: (c['status'], c.get('value')) for k, c in checks.items() if c['status'] != 'pass'}
+    for check in ('bbox', 'bbox-x', 'bbox-y', 'bbox-z', 'mesh-integrity', 'completeness', 'holdout-marker-distance'):
+        assert checks[check]['status'] == 'pass', checks[check]
