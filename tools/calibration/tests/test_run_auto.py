@@ -319,3 +319,38 @@ def test_doctor_reports_without_installing(capsys):
     out = capsys.readouterr().out
     assert 'python 3.12' in out and 'numpy' in out and 'engine colmap' in out
     assert code in (0, 1) and ('ready' in out) == (code == 0)
+
+
+def test_report_points_to_manual_cleanup_when_the_support_is_kept_or_the_footprint_open(tmp_path):
+    """A soft support (a carpet): mesh-clean keeps pile, the footprint stays open. The report says so and gives the manual
+    path (a crop box, or a hand-edited mesh), which is validated as before: not a dead end (owner, #230)."""
+    from cfcal.commands import report
+    work = tmp_path / 'work'
+    (work / 'dense').mkdir(parents=True)
+    info = report.gather(work)
+    info['cleaned'] = {
+        'solution': {'issues': [{'code': 'support-not-planar', 'severity': 'warning', 'message': 'RMS 1.14 mm'}]},
+        'reconstruction': {'mesh': {'bboxMm': {'min': [100, -170, -30], 'max': [300, 40, 440]}}},
+        'extensions': {'cfcal.mesh-clean': {'operations': [
+            {'op': 'fill-holes', 'summary': '…', 'leftOpen': [122.0, 1051.0], 'strayBoundaryEdges': 9844}]}}}
+    info['latest'] = info['cleaned']
+    text = report.markdown(info, work / 'report.md')
+    section = text[text.index('## Mesh cleanup'):text.index('## Warnings')]
+    assert '`support-not-planar`' in section and 'fill-holes left 2 hole(s) open (largest 1051 mm' in section
+    assert 'manual cleanup is an accepted path' in section and '--from mesh-clean --force --crop=' in section
+    assert '--mesh EDITED.stl' in section and '--from validate' in section and '100, -170, -30 … 300, 40, 440' in section
+    # A clean result has no such section.
+    info['cleaned'] = {'solution': {'issues': []}, 'extensions': {}}
+    assert '## Mesh cleanup' not in report.markdown(info, work / 'report.md')
+
+
+def test_report_sections_take_a_later_section_in_place(tmp_path, monkeypatch):
+    """#235 adds "Markers to reprint" as a section: the report is an ordered list of sections with a hook to insert one."""
+    from cfcal.commands import report
+    monkeypatch.setattr(report, 'SECTIONS', list(report.SECTIONS))
+    report.add_section('markers', lambda ctx: ['## Markers to reprint', '', '- none', ''], after='warnings')
+    names = [n for n, _ in report.SECTIONS]
+    assert names.index('markers') == names.index('warnings') + 1
+    (tmp_path / 'w').mkdir()
+    text = report.markdown(report.gather(tmp_path / 'w'), tmp_path / 'w' / 'report.md')
+    assert text.index('## Warnings') < text.index('## Markers to reprint') < text.index('## Size')

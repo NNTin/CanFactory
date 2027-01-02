@@ -393,6 +393,14 @@ height is lost to a hand-picked `--support-z` (10 mm in the trial). But where th
 about the fit's RMS (`support-not-planar`): say so, and do not quote the height as measured from the floor. A hard surface
 under the object gives a cleaner footprint: a quality tip, not a requirement.
 
+**Manual cleanup is an accepted path on a soft support** (the owner, #230). When mesh-clean keeps part of the support (the
+carpet's pile joined to the object) or leaves the footprint open, `report.md`'s "Mesh cleanup" section says so and gives
+the two ways on: a crop box round the object, `cfcal run … --from mesh-clean --force --crop=XMIN,YMIN,ZMIN,XMAX,YMAX,ZMAX`
+(world mm); or a copy of `WORK/dense/mesh.stl` edited by hand without moving or scaling it, then `cfcal mesh-clean
+WORK/dense/session.json -o WORK/dense/cleaned.json --stl WORK/dense/object.stl --mesh EDITED.stl --remove-markers
+--remove-support --remove-skirt --cap-support` and `cfcal run … --from validate`. Either is validated exactly as before,
+with the same tolerances; say in the report which was done.
+
 ### Disconnected components
 
 `disconnected-components`: the photos form groups that share no marker. Each group is solved in its own frame, and **they are

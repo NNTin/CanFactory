@@ -16,6 +16,8 @@ import argparse
 import json
 import os
 from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from cfcal.session import SessionError, read_session
@@ -167,11 +169,24 @@ def _change(a, b) -> str:
 # --- the report -------------------------------------------------------------------------------------------------------
 
 
-def markdown(info: dict, out: Path, other: dict | None = None, title: str | None = None) -> str:
-    work = info['work']
+@dataclass
+class Context:
+    """What every section reads: this run, the report's path (links are relative to it) and the run compared with."""
+    info: dict
+    out: Path
+    other: dict | None = None
+    title: str | None = None
+
+    @property
+    def dims(self) -> dict:
+        return ((self.info['validated'] or {}).get('extensions', {}).get('cfcal.validate') or {}).get('dimensions') or {}
+
+
+def _head(ctx: Context) -> list[str]:
+    info, other = ctx.info, ctx.other
     latest = info['latest'] or {}
     session = latest.get('session') or {}
-    title = title or session.get('title') or session.get('id') or work.name
+    title = ctx.title or session.get('title') or session.get('id') or info['work'].name
     v = verdict(info)
     lines = [f'# Calibration run: {title}', '', f'**Verdict: {v}**', '']
     if info['stopped']:
@@ -181,51 +196,58 @@ def markdown(info: dict, out: Path, other: dict | None = None, title: str | None
     if info['staleValidation']:
         lines += ['> A validated.json from an earlier invocation is in the work directory; this run stopped before validate, '
                   'so it is not reported.', '']
-    dims = ((info['validated'] or {}).get('extensions', {}).get('cfcal.validate') or {}).get('dimensions') or {}
     if v == 'PASS':
-        lines += ['Every required check passed. ' + (dims.get('message') or ''), '']
+        lines += ['Every required check passed. ' + (ctx.dims.get('message') or ''), '']
     elif v in ('FAIL', 'INCOMPLETE'):
-        lines += ['Do not use the mesh as measured. ' + (dims.get('message') or ''), '']
+        lines += ['Do not use the mesh as measured. ' + (ctx.dims.get('message') or ''), '']
     if other is not None:
         lines += [f'Compared with: `{other["work"]}` (verdict {verdict(other)}).', '']
+    return lines
 
-    # The checks.
+
+def _checks(ctx: Context) -> list[str]:
+    info, other = ctx.info, ctx.other
     table = checks(info)
     theirs = checks(other) if other else {}
-    if table or theirs:
-        lines += ['## Checks', '']
-        head = '| Check | Status | Value | Tolerance | Unit |'
-        rule = '| --- | --- | ---: | ---: | --- |'
-        if other is not None:
-            head += ' Before: status | Before: value | Change |'
-            rule += ' --- | ---: | ---: |'
-        lines += [head, rule]
-        for cid in list(table) + [c for c in theirs if c not in table]:
-            c = table.get(cid, {})
-            row = (f'| `{cid}` | {c.get("status", "–")} | {_fmt(c.get("value"))} | {_fmt(c.get("tolerance"))} | '
-                   f'{c.get("unit", "")} |')
-            if other is not None:
-                o = theirs.get(cid, {})
-                row += f' {o.get("status", "–")} | {_fmt(o.get("value"))} | {_change(c.get("value"), o.get("value"))} |'
-            lines.append(row)
-        failed = [c for c in table.values() if c['status'] == 'fail']
-        if failed:
-            lines += ['', 'Failed:', ''] + [f'- `{c["id"]}`: {_cell(c.get("message", ""))}' for c in failed]
-        lines.append('')
-        report = info['recon'] / 'validated.validation.md'
-        if report.is_file() and info['validated']:
-            lines += [f'The full validation report: [{report.name}]({_rel(report, out)}).', '']
-
-    # The camera.
-    head, details = camera(info)
-    lines += ['## Camera', '', f'**{head}**', ''] + [f'- {d}' for d in details]
+    if not (table or theirs):
+        return []
+    lines = ['## Checks', '']
+    head = '| Check | Status | Value | Tolerance | Unit |'
+    rule = '| --- | --- | ---: | ---: | --- |'
     if other is not None:
-        lines.append(f'- Before: {camera(other)[0]}')
+        head += ' Before: status | Before: value | Change |'
+        rule += ' --- | ---: | ---: |'
+    lines += [head, rule]
+    for cid in list(table) + [c for c in theirs if c not in table]:
+        c = table.get(cid, {})
+        row = (f'| `{cid}` | {c.get("status", "–")} | {_fmt(c.get("value"))} | {_fmt(c.get("tolerance"))} | '
+               f'{c.get("unit", "")} |')
+        if other is not None:
+            o = theirs.get(cid, {})
+            row += f' {o.get("status", "–")} | {_fmt(o.get("value"))} | {_change(c.get("value"), o.get("value"))} |'
+        lines.append(row)
+    failed = [c for c in table.values() if c['status'] == 'fail']
+    if failed:
+        lines += ['', 'Failed:', ''] + [f'- `{c["id"]}`: {_cell(c.get("message", ""))}' for c in failed]
     lines.append('')
+    report = info['recon'] / 'validated.validation.md'
+    if report.is_file() and info['validated']:
+        lines += [f'The full validation report: [{report.name}]({_rel(report, ctx.out)}).', '']
+    return lines
 
-    # The photos.
+
+def _camera(ctx: Context) -> list[str]:
+    head, details = camera(ctx.info)
+    lines = ['## Camera', '', f'**{head}**', ''] + [f'- {d}' for d in details]
+    if ctx.other is not None:
+        lines.append(f'- Before: {camera(ctx.other)[0]}')
+    return lines + ['']
+
+
+def _photos(ctx: Context) -> list[str]:
+    info = ctx.info
     harmonised = info['run'].get('harmonised') or info['runExtension'].get('harmonised')
-    lines += ['## Photos', '']
+    lines = ['## Photos', '']
     if harmonised and harmonised.get('harmonised'):
         w, h = harmonised['targetSize']
         lines.append(f'- **Re-saved**: {len(harmonised["resaved"])} photo(s) downscaled to {w}×{h} by the exact factor '
@@ -234,25 +256,81 @@ def markdown(info: dict, out: Path, other: dict | None = None, title: str | None
                      + (' …' if len(harmonised['resaved']) > 12 else '') + '.')
     else:
         lines.append('- One image size: nothing was re-saved.')
-    lines.append('')
+    return lines + ['']
 
-    # Summaries, with the comparison.
-    mine, before = numbers(info), numbers(other) if other else {}
-    if mine or before:
-        lines += ['## Summary', '']
-        if other is not None:
-            lines += ['| | This run | Before | Change |', '| --- | ---: | ---: | ---: |']
-            for key in list(mine) + [k for k in before if k not in mine]:
-                lines.append(f'| {key} | {_fmt(mine.get(key))} | {_fmt(before.get(key))} | {_change(mine.get(key), before.get(key))} |')
-        else:
-            lines += ['| | Value |', '| --- | ---: |'] + [f'| {k} | {_fmt(val)} |' for k, val in mine.items()]
-        lines.append('')
-    lines += _step_summaries(info)
 
-    # Warnings.
-    issues = ((info['latest'] or {}).get('solution') or {}).get('issues', [])
+def _summary(ctx: Context) -> list[str]:
+    mine, before = numbers(ctx.info), numbers(ctx.other) if ctx.other else {}
+    if not (mine or before):
+        return []
+    lines = ['## Summary', '']
+    if ctx.other is not None:
+        lines += ['| | This run | Before | Change |', '| --- | ---: | ---: | ---: |']
+        for key in list(mine) + [k for k in before if k not in mine]:
+            lines.append(f'| {key} | {_fmt(mine.get(key))} | {_fmt(before.get(key))} | {_change(mine.get(key), before.get(key))} |')
+    else:
+        lines += ['| | Value |', '| --- | ---: |'] + [f'| {k} | {_fmt(val)} |' for k, val in mine.items()]
+    return lines + ['']
+
+
+def cleanup_signs(info: dict) -> list[str]:
+    """Why the cleaned mesh may still hold the support, or its footprint be open: mesh-clean's own records and validate's
+    mesh-integrity. Empty when nothing says so."""
+    cleaned = info['cleaned']
+    if not cleaned:
+        return []
+    signs = []
+    solve_codes = {i.get('code') for i in ((info['solve'] or {}).get('solution') or {}).get('issues', [])}
+    for issue in (cleaned.get('solution') or {}).get('issues', []):
+        if issue.get('severity') in ('warning', 'error') and issue.get('code') not in solve_codes:
+            signs.append(f'mesh-clean warned `{issue["code"]}`: {_cell(issue.get("message", ""))}')
+    for op in (cleaned.get('extensions', {}).get('cfcal.mesh-clean') or {}).get('operations', []):
+        if op.get('op') == 'fill-holes' and (op.get('leftOpen') or op.get('strayBoundaryEdges')):
+            signs.append(f'fill-holes left {len(op.get("leftOpen") or [])} hole(s) open'
+                         + (f' (largest {max(op["leftOpen"]):g} mm of perimeter)' if op.get('leftOpen') else '')
+                         + (f' and {op["strayBoundaryEdges"]} boundary edges that are not simple loops'
+                            if op.get('strayBoundaryEdges') else ''))
+        if op.get('op') == 'remove-skirt' and str(op.get('summary', '')).startswith('no base edge'):
+            signs.append('remove-skirt found no base edge: the surface may run on into the support')
+    integrity = checks(info).get('mesh-integrity', {})
+    if integrity.get('status') == 'fail':
+        signs.append(f'`mesh-integrity` failed: {_cell(integrity.get("message", ""))}')
+    return signs
+
+
+def _cleanup(ctx: Context) -> list[str]:
+    """When mesh-clean kept the support or left the footprint open (a soft support such as a carpet), the manual path: a crop
+    box, or a hand-edited mesh, both validated exactly as before. Never a dead end, and never a looser tolerance."""
+    signs = cleanup_signs(ctx.info)
+    if not signs:
+        return []
+    work = ctx.info['work']
+    recon = ctx.info['recon']
+    bbox = (((ctx.info['cleaned'] or {}).get('reconstruction') or {}).get('mesh') or {}).get('bboxMm') or {}
+    box = ''
+    if bbox.get('min') and bbox.get('max'):
+        box = (' The cleaned mesh spans ' + ', '.join(f'{a:g}' for a in bbox['min']) + ' … '
+               + ', '.join(f'{a:g}' for a in bbox['max']) + ' mm (world): start the box from the object inside that.')
+    lines = ['## Mesh cleanup', '', 'mesh-clean may have kept part of the support, or left the footprint open:', '']
+    lines += [f'- {s}' for s in signs]
+    lines += ['', 'On a soft support (a carpet, a cloth) this is expected, and **manual cleanup is an accepted path**; the checks '
+              'then judge the result exactly as before, with the same tolerances:', '',
+              '1. **A crop box** round the object (world mm), from the previews or the mesh: re-run from mesh-clean, '
+              f'`cfcal run PHOTOS --inventory INV -o {work} --from mesh-clean --force --crop=XMIN,YMIN,ZMIN,XMAX,YMAX,ZMAX`.'
+              + box,
+              f'2. **A hand-edited mesh**: edit a copy of `{recon / "mesh.stl"}` in a mesh editor without moving or scaling '
+              'it (the world frame, mm), then clean it and validate: '
+              f'`cfcal mesh-clean {recon / "session.json"} -o {recon / "cleaned.json"} --stl {recon / "object.stl"} '
+              '--mesh EDITED.stl --remove-markers --remove-support --remove-skirt --cap-support`, then '
+              f'`cfcal run PHOTOS --inventory INV -o {work} --from validate`.', '',
+              'Say in the report which was done. A hard support (a table, a board) under the object avoids it next time.', '']
+    return lines
+
+
+def _warnings(ctx: Context) -> list[str]:
+    issues = ((ctx.info['latest'] or {}).get('solution') or {}).get('issues', [])
     warned = [i for i in issues if i.get('severity') in ('warning', 'error')]
-    lines += ['## Warnings', '']
+    lines = ['## Warnings', '']
     if warned:
         counted = Counter(i['code'] for i in warned)
         shown = set()
@@ -264,12 +342,13 @@ def markdown(info: dict, out: Path, other: dict | None = None, title: str | None
             lines.append(f'- `{i["code"]}` ({i["severity"]}){more}: {_cell(i.get("message", ""))}')
     else:
         lines.append('- None from the solve or mesh-clean.')
-    lines.append('')
+    return lines + ['']
 
-    # The size.
-    lines += ['## Size', '']
-    bbox = ((info['validated'] or {}).get('extensions', {}).get('cfcal.validate') or {}).get('bbox') or {}
-    status = table.get('bbox', {}).get('status')
+
+def _size(ctx: Context) -> list[str]:
+    lines = ['## Size', '']
+    bbox = ((ctx.info['validated'] or {}).get('extensions', {}).get('cfcal.validate') or {}).get('bbox') or {}
+    status = checks(ctx.info).get('bbox', {}).get('status')
     if bbox.get('sizeMm'):
         size = ' × '.join(f'{x:.1f}' for x in bbox['sizeMm'])
         if status == 'pass':
@@ -277,30 +356,64 @@ def markdown(info: dict, out: Path, other: dict | None = None, title: str | None
                          'dimensions.')
         else:
             lines.append(f'- {size} mm ({bbox.get("frame", "")} frame): **UNVERIFIED** (`bbox` {status or "not run"}): an '
-                         'estimate, not a measurement. ' + (dims.get('message') or ''))
+                         'estimate, not a measurement. ' + (ctx.dims.get('message') or ''))
     else:
         lines.append('- No size: the run did not reach validate. **UNVERIFIED.**')
-    lines.append('')
+    return lines + ['']
 
-    # Previews.
+
+def _previews(ctx: Context) -> list[str]:
+    work = ctx.info['work']
     shown = [(work / 'preview' / name, caption) for name, caption in PREVIEWS if (work / 'preview' / name).is_file()]
-    if shown:
-        lines += ['## Previews', '']
-        for path, caption in shown:
-            lines += [f'![{caption}]({_rel(path, out)})', '', f'*{caption}.*', '']
+    if not shown:
+        return []
+    lines = ['## Previews', '']
+    for path, caption in shown:
+        lines += [f'![{caption}]({_rel(path, ctx.out)})', '', f'*{caption}.*', '']
+    return lines
 
-    # The steps.
-    steps = info['run'].get('steps') or []
-    if steps:
-        lines += ['## Steps', '', '| Step | Exit | Started (UTC) | Seconds |', '| --- | ---: | --- | ---: |']
-        for s in steps:
-            lines.append(f'| {s["step"]} | {s.get("exit")} | {s.get("startedAt", "")} | {_fmt(s.get("seconds"))} |')
-        if info['run'].get('seconds') is not None:
-            lines.append(f'| **all** | | {info["run"].get("startedAt", "")} | {_fmt(info["run"]["seconds"])} |')
-        lines.append('')
-    lines += ['---', '', 'Written by `cfcal report` from the work directory. Every judgement above is the subcommands\' own; '
-              'a PASS is needed before the mesh is used as measured, and a size is measured only when its `bbox-*` check '
-              'passed. Nothing was published.', '']
+
+def _steps(ctx: Context) -> list[str]:
+    run = ctx.info['run']
+    steps = run.get('steps') or []
+    if not steps:
+        return []
+    lines = ['## Steps', '', '| Step | Exit | Started (UTC) | Seconds |', '| --- | ---: | --- | ---: |']
+    for s in steps:
+        lines.append(f'| {s["step"]} | {s.get("exit")} | {s.get("startedAt", "")} | {_fmt(s.get("seconds"))} |')
+    if run.get('seconds') is not None:
+        lines.append(f'| **all** | | {run.get("startedAt", "")} | {_fmt(run["seconds"])} |')
+    return lines + ['']
+
+
+def _footer(ctx: Context) -> list[str]:
+    return ['---', '', 'Written by `cfcal report` from the work directory. Every judgement above is the subcommands\' own; '
+            'a PASS is needed before the mesh is used as measured, and a size is measured only when its `bbox-*` check '
+            'passed. Nothing was published.', '']
+
+
+#: The report's sections, in order: (name, function of the Context → Markdown lines, [] to leave it out). A later section
+#: is added with `add_section` at its place, e.g. #235's "Markers to reprint" (a per-tag ok / watch / reprint summary) after
+#: 'warnings'; nothing else changes.
+SECTIONS: list[tuple[str, Callable[[Context], list[str]]]] = [
+    ('head', _head), ('checks', _checks), ('camera', _camera), ('photos', _photos), ('summary', _summary),
+    ('steps-summaries', lambda ctx: _step_summaries(ctx.info)), ('cleanup', _cleanup), ('warnings', _warnings),
+    ('size', _size), ('previews', _previews), ('steps', _steps), ('footer', _footer),
+]
+
+
+def add_section(name: str, function: Callable[[Context], list[str]], after: str) -> None:
+    """Put a section into the report after the section `after` (replacing one of the same name)."""
+    SECTIONS[:] = [s for s in SECTIONS if s[0] != name]
+    index = next(k for k, (n, _) in enumerate(SECTIONS) if n == after)
+    SECTIONS.insert(index + 1, (name, function))
+
+
+def markdown(info: dict, out: Path, other: dict | None = None, title: str | None = None) -> str:
+    ctx = Context(info, out, other, title)
+    lines: list[str] = []
+    for _, section in SECTIONS:
+        lines += section(ctx)
     return '\n'.join(lines)
 
 

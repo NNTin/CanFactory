@@ -1470,7 +1470,11 @@ left: the verdict (PASS, FAIL, INCOMPLETE, or where the run stopped; a validated
 not read), the checks table (check, status, value, tolerance, unit; with `--compare` the other run's status and value and the
 change), the camera and how it was chosen, the re-saved photos, a summary of headline numbers (compared too), the detect,
 solve, dense and mesh-clean summaries, the warnings, the size (UNVERIFIED unless `bbox` passed), the previews linked
-relatively, and each step's seconds. It restates the subcommands' judgements and publishes nothing.
+relatively, and each step's seconds. When mesh-clean kept part of the support or left the footprint open (its support
+warnings, holes left open, no base edge, or a failed `mesh-integrity`), a "Mesh cleanup" section gives the manual path, a crop
+box or a hand-edited mesh, validated as before. It restates the subcommands' judgements and publishes nothing. The report is
+an ordered list of sections (`SECTIONS` in `cfcal/commands/report.py`); `add_section(name, function, after)` puts a new one
+in place (#235's "Markers to reprint" goes after the warnings).
 
 **`cfcal doctor [--no-engines]`**: see [Setup](#setup).
 
