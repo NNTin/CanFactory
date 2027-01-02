@@ -136,11 +136,22 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
     manifest: dict = {'tool': 'cfcal preview', 'note': 'Crops only, never a full frame: each crop is one marker and a margin of '
                       f'{preview.MARGIN:g} of its edge, at most {preview.MAX_CROP_FRACTION:g} of the photo on either axis.',
                       'files': [], 'crops': []}
+    from cfcal.commands.report import _json, stale
+    run_log = _json(work / 'run.json') or {}
     recon = _recon_dir(work)
-    cleaned = _read(recon / 'cleaned.json')
+    # After a stop, a mesh or session the stopped invocation did not write again is an earlier run's: not previewed.
+    fresh = {path: not stale(work, run_log, path, step) for path, step in (
+        (work / 'dense' / 'mesh.stl', 'dense'), (recon / 'object.stl', 'mesh-clean'), (recon / 'cleaned.json', 'mesh-clean'),
+        (work / 'solve.json', 'solve'), (work / 'detect.json', 'detect'))}
+    manifest['skippedStale'] = sorted(p.relative_to(work).as_posix() for p, ok in fresh.items() if not ok)
+    cleaned = _read(recon / 'cleaned.json') if fresh[recon / 'cleaned.json'] else None
     up = _up(cleaned)
     object_stl = recon / 'object.stl'
     raw_stl = work / 'dense' / 'mesh.stl'
+    if not fresh[object_stl]:
+        object_stl = work / '.none'
+    if not fresh[raw_stl]:
+        raw_stl = work / '.none'
     if raw_stl.is_file():
         view = _mesh_view(raw_stl, up, 'raw dense mesh')
         if view is not None:
@@ -162,7 +173,7 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
             if view is not None:
                 cv2.imwrite(str(out / 'mesh-raw-near-object.png'), view)
                 manifest['files'].append('mesh-raw-near-object.png')
-    session_path = next((p for p in (work / 'solve.json', work / 'detect.json') if p.is_file()), None)
+    session_path = next((p for p in (work / 'solve.json', work / 'detect.json') if p.is_file() and fresh[p]), None)
     doc = _read(session_path) if session_path else None
     if doc is not None:
         crops, tiles, left_out = detection_crops(session_path, doc, args.max_crops)
@@ -180,6 +191,9 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
         print(f'{len(manifest["crops"])} marker crops from {session_path.name}'
               + (f' ({manifest["cropsLeftOut"]} left out: larger than {preview.MAX_CROP_FRACTION:g} of the photo, or unreadable)'
                  if manifest['cropsLeftOut'] else ''))
+    if manifest['skippedStale']:
+        print('left out, from an earlier invocation (this one stopped before writing them): '
+              + ', '.join(manifest['skippedStale']))
     if not manifest['files']:
         print('nothing to preview yet (no mesh, no detections)')
     return 0

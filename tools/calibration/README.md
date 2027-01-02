@@ -1463,11 +1463,13 @@ small numpy z-buffer (no GPU or display; back faces tinted red, so holes show); 
 marker detections from solve.json (else detect.json), round-robin over marker sizes and statuses, with the corners c0..c3
 (c0 ringed) and the status colour (green used, orange χ² outlier, red set aside in detect). **Crops only, never a full
 frame**: a crop is the marker's quad grown by 0.35 of its edge, and one that would exceed half the photo's width or height is
-left out and counted. `preview.json` lists each crop's box in its photo.
+left out and counted. `preview.json` lists each crop's box in its photo. After a stop, a mesh or session the stopped
+invocation did not write again (the stop step's or a later one's, older than the invocation) is not previewed, and is listed
+in `skippedStale`.
 
 **`cfcal report WORK [-o FILE] [--compare OTHER] [--title T]`** (`cfcal/commands/report.py`). `report.md` from what the run
-left: the verdict (PASS, FAIL, INCOMPLETE, or where the run stopped; a validated.json older than a stop before validate is
-not read), the checks table (check, status, value, tolerance, unit; with `--compare` the other run's status and value and the
+left: the verdict (PASS, FAIL, INCOMPLETE, or where the run stopped; after a stop, an output of the stop step or a later one
+that is older than the invocation is not read, and is named), the checks table (check, status, value, tolerance, unit; with `--compare` the other run's status and value and the
 change), the camera and how it was chosen, the re-saved photos, a summary of headline numbers (compared too), the detect,
 solve, dense and mesh-clean summaries, the warnings, the size (UNVERIFIED unless `bbox` passed), the previews linked
 relatively, and each step's seconds. When mesh-clean kept part of the support or left the footprint open (its support

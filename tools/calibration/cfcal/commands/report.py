@@ -58,20 +58,44 @@ def _json(path: Path) -> dict | None:
         return None
 
 
+def stale(work: Path, run: dict, path: Path, step: str) -> bool:
+    """Whether `path`, the output of `step`, is left from an earlier invocation after this one stopped: the stop came at or
+    before `step`, and the file is older than this invocation's start. Outputs of the steps before the stop are kept (a
+    resumed run reads them); so is anything the stop step itself wrote (validate writes its FAIL, detect its session)."""
+    stopped = (run or {}).get('stopped') or {}
+    started = (run or {}).get('startedAt')
+    if not stopped.get('step') in STEPS or step not in STEPS or STEPS.index(step) < STEPS.index(stopped['step']):
+        return False
+    if not path.exists():
+        return False
+    try:
+        import datetime as dt
+        start = dt.datetime.fromisoformat(started.replace('Z', '+00:00')).timestamp()
+    except (AttributeError, ValueError):
+        return True  # a stop with no start time: nothing at or after it can be vouched for
+    return path.stat().st_mtime < start - 0.001
+
+
+#: Each output the report reads, and the step that writes it.
+OUTPUTS = (('detect', 'detect.json', 'detect'), ('intrinsics', 'intrinsics.json', 'intrinsics'), ('solve', 'solve.json', 'solve'),
+           ('dense', 'dense/session.json', 'dense'), ('cleaned', 'RECON/cleaned.json', 'mesh-clean'),
+           ('validated', 'RECON/validated.json', 'validate'))
+
+
 def gather(work: Path) -> dict:
-    """What a work directory holds, as the report needs it."""
+    """What a work directory holds, as the report needs it. After a stop, an output of the stop step or a later one that is
+    older than this invocation is left out and named in `stale`: it is not this run's."""
     recon = work / 'dense' if (work / 'dense').is_dir() else work
     run = _json(work / 'run.json') or {}
-    stopped = run.get('stopped')
-    info: dict = {'work': work, 'recon': recon, 'run': run, 'stopped': stopped,
-                  'detect': _session(work / 'detect.json'), 'intrinsics': _session(work / 'intrinsics.json'),
-                  'solve': _session(work / 'solve.json'), 'dense': _session(work / 'dense' / 'session.json'),
-                  'cleaned': _session(recon / 'cleaned.json'), 'validated': None, 'staleValidation': False}
-    validated = _session(recon / 'validated.json')
-    if validated is not None and stopped and stopped.get('step') in STEPS and STEPS.index(stopped['step']) < STEPS.index('validate'):
-        info['staleValidation'] = True  # from an earlier invocation: this one stopped before validate
-    else:
-        info['validated'] = validated
+    info: dict = {'work': work, 'recon': recon, 'run': run, 'stopped': run.get('stopped'), 'stale': []}
+    for key, name, step in OUTPUTS:
+        path = recon / name[len('RECON/'):] if name.startswith('RECON/') else work / name
+        if stale(work, run, path, step):
+            info[key] = None
+            info['stale'].append(path.relative_to(work).as_posix())
+        else:
+            info[key] = _session(path)
+    info['staleValidation'] = any(n.endswith('validated.json') for n in info['stale'])
     latest = next((d for d in (info['validated'], info['cleaned'], info['dense'], info['solve'], info['intrinsics'],
                                info['detect']) if d), None)
     info['latest'] = latest
@@ -193,9 +217,9 @@ def _head(ctx: Context) -> list[str]:
         s = info['stopped']
         lines += [f'> Stopped at **{s["step"]}** (exit {s.get("exit")}): {_cell(s.get("reason", ""))}'
                   + (f' Next: {_cell(s["next"])}' if s.get('next') else ''), '']
-    if info['staleValidation']:
-        lines += ['> A validated.json from an earlier invocation is in the work directory; this run stopped before validate, '
-                  'so it is not reported.', '']
+    if info['stale']:
+        lines += ['> Left from an earlier invocation, and not reported: ' + ', '.join(f'`{n}`' for n in info['stale'])
+                  + f'. This run stopped at {info["stopped"]["step"]}, before it could write them again.', '']
     if v == 'PASS':
         lines += ['Every required check passed. ' + (ctx.dims.get('message') or ''), '']
     elif v in ('FAIL', 'INCOMPLETE'):

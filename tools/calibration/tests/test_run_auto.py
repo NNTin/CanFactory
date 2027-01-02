@@ -296,12 +296,21 @@ def test_report_on_a_pass_and_on_a_fail_and_compared(scene, solved, tmp_path):
     row = next(line for line in compared.splitlines() if line.startswith('| `marker-edge-length` |'))
     assert '| fail |' in row and '| pass |' in row
     # A stop before validate: a validated.json left by an earlier invocation is not reported.
+    # A later invocation that stopped at mesh-clean (an empty crop, say) before writing its outputs again: the earlier
+    # cleaned mesh, validation and their previews are not this run's and are not reported (PR #237 review).
     log = _log(failed)
-    log['stopped'] = {'step': 'solve', 'exit': 4, 'reason': 'test', 'next': ''}
+    log['startedAt'] = dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z')
+    log['stopped'] = {'step': 'mesh-clean', 'exit': 2, 'reason': 'test', 'next': ''}
     (failed / 'run.json').write_text(json.dumps(log))
     assert main(['report', str(failed)]) == 0
-    stale = (failed / 'report.md').read_text()
-    assert '**Verdict: STOPPED at solve**' in stale and 'is not reported' in stale and '## Checks' not in stale
+    text = (failed / 'report.md').read_text()
+    assert '**Verdict: STOPPED at mesh-clean**' in text and '## Checks' not in text and '## Mesh-clean' not in text
+    assert 'not reported: `dense/cleaned.json`, `dense/validated.json`' in text
+    assert '## Solve' in text and '## Dense' in text  # the steps before the stop are kept: a resumed run reads them
+    assert main(['preview', str(failed), '-o', str(failed / 'preview')]) == 0
+    manifest = json.loads((failed / 'preview' / 'preview.json').read_text())
+    assert 'mesh-cleaned.png' not in manifest['files'] and 'dense/object.stl' in manifest['skippedStale']
+    assert 'detections.png' in manifest['files']  # solve.json is before the stop
 
 
 def test_report_links_the_previews_relatively(solved, tmp_path):
