@@ -30,6 +30,12 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
   tight marker crops; **crops only, never a full frame**: the photos can be private; `--no-preview` skips it) and `cfcal
   report` writes `WORK/report.md` (the verdict table, camera, summaries, warnings, the size UNVERIFIED unless `bbox` passed,
   the previews; `--compare OTHER_WORK` adds a before/after column). `run.json` has each step's start, end and seconds.
+- **Markers to reprint** (#235): after the chain, also after a stop, `cfcal markers` writes the per-tag summary into solve.json
+  (else detect.json) as `extensions["cfcal.markers"]`, its headline into `run.json` and run's last lines, and the report's
+  "Markers to reprint" section: each marker's counts and reasons, px, scale and twist, a verdict (ok, watch, reprint / replace)
+  and an action naming its id and size, plus the print list per size for the Calibration page. Reprint verdicts come only from
+  the tools' own flags and warnings or most of a tag's photos; watch thresholds are advisory (workflow doc, "Markers to
+  reprint"). Pass the list on; never advise laying a marker flat. By hand: `cfcal markers WORK`.
 - **Nothing is published.** There is no upload or gist step; publishing a report is the owner's deliberate manual act.
 
 ## Steps
