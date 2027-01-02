@@ -329,13 +329,15 @@ def test_report_points_to_manual_cleanup_when_the_support_is_kept_or_the_footpri
     (work / 'dense').mkdir(parents=True)
     info = report.gather(work)
     info['cleaned'] = {
-        'solution': {'issues': [{'code': 'support-not-planar', 'severity': 'warning', 'message': 'RMS 1.14 mm'}]},
+        'solution': {'issues': [{'code': 'support-not-planar', 'severity': 'warning', 'message': 'RMS 1.14 mm'},
+                                {'code': 'crop-cuts-footprint', 'severity': 'warning', 'message': 'open at the crop walls'}]},
         'reconstruction': {'mesh': {'bboxMm': {'min': [100, -170, -30], 'max': [300, 40, 440]}}},
         'extensions': {'cfcal.mesh-clean': {'operations': [
             {'op': 'fill-holes', 'summary': '…', 'leftOpen': [122.0, 1051.0], 'strayBoundaryEdges': 9844}]}}}
     info['latest'] = info['cleaned']
     text = report.markdown(info, work / 'report.md')
     section = text[text.index('## Mesh cleanup'):text.index('## Warnings')]
+    assert '`crop-cuts-footprint`' in section  # #231's warning (PR #236)
     assert '`support-not-planar`' in section and 'fill-holes left 2 hole(s) open (largest 1051 mm' in section
     assert 'manual cleanup is an accepted path' in section and '--from mesh-clean --force --crop=' in section
     assert '--mesh EDITED.stl' in section and '--from validate' in section and '100, -170, -30 … 300, 40, 440' in section
