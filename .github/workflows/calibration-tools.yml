@@ -44,15 +44,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The suite runs as parallel shards (#240): one job per shard, each at the tools' two-thread budget. The shards are
+  # defined in tools/calibration/tests/conftest.py (SHARDS); `CFCAL_SHARD=<name> pytest tools/calibration` runs one locally.
   pytest:
-    name: cfcal pytest (synthetic data)
+    name: cfcal pytest (synthetic data, ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # About 15 minutes of tests on develop before #230, whose one-command tests add about 4.
-    timeout-minutes: 30
+    # Each shard takes about 4 to 8 minutes of tests (2027-01-02, #240), the whole suite about 24.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [run-scenes, run, solve, core]
     env:
       # The tools' own budget (tools/calibration/README.md): at most two threads.
       CFCAL_THREADS: '2'
       CFCAL_REQUIRE_MESH_GATE: '1'
+      CFCAL_SHARD: ${{ matrix.shard }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -79,5 +86,50 @@ jobs:
       - name: Install the pinned requirements
         run: python -m pip install -r tools/calibration/requirements.txt
 
+      # This shard's test count and the whole suite's, so the summary job can check the shards add up to every test.
+      - name: Count the tests
+        run: |
+          mkdir -p counts
+          shard=$(python -m pytest tools/calibration --collect-only -q | tail -n 1)
+          whole=$(CFCAL_SHARD= python -m pytest tools/calibration --collect-only -q | tail -n 1)
+          echo "$shard"; echo "$whole"
+          echo "${{ matrix.shard }} $(echo "$shard" | grep -oE '^[0-9]+') $(echo "$whole" | grep -oE '^[0-9]+')" \
+            > "counts/${{ matrix.shard }}.txt"
+
       - name: Run the tests
-        run: python -m pytest tools/calibration
+        run: python -m pytest tools/calibration --durations=15
+
+      - name: Keep the count
+        uses: actions/upload-artifact@v4
+        with:
+          name: cfcal-count-${{ matrix.shard }}
+          path: counts/
+
+  # The check name of the single job before #240: it passes only if every shard passed and the shards together ran every
+  # collected test once.
+  summary:
+    name: cfcal pytest (synthetic data)
+    needs: pytest
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every shard passed
+        run: |
+          echo "shards: ${{ needs.pytest.result }}"
+          test "${{ needs.pytest.result }}" = success
+
+      - name: Fetch the counts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: cfcal-count-*
+          merge-multiple: true
+          path: counts
+
+      - name: The shards add up to the whole suite
+        run: |
+          cat counts/*.txt
+          sum=$(awk '{ s += $2 } END { print s }' counts/*.txt)
+          wholes=$(awk '{ print $3 }' counts/*.txt | sort -u)
+          echo "shards: $sum tests, whole suite: $wholes"
+          test "$(echo "$wholes" | wc -l)" = 1 && test "$sum" = "$wholes"
