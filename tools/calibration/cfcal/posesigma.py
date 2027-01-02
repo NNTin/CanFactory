@@ -6,10 +6,14 @@ world frame) cannot be checked against a tolerance smaller than σ|t|: one singl
 (σ|t| 37 mm) took the all-camera RMS from 3.81 mm to 8.28 mm. Such a *weak-pose* camera is left out of the fit and of the RMS,
 and named. The tolerance is never loosened:
 
-- σ|t| above the tolerance: weak.
-- When the median σ|t| itself exceeds the tolerance, the solve's poses are too uncertain for the check (it says so: improve
-  the poses). Leaving every camera out would leave nothing to measure, so only those far above the others (above
-  OUTLIER_FACTOR × the median) are weak then.
+- σ|t| above the tolerance *and* above OUTLIER_FACTOR × the median σ|t|: weak. The screen is for a camera far worse placed
+  than the others (a one-tag photo, σ|t| tens of mm), not for the ordinary ones. With the median just under the tolerance, a
+  screen on the tolerance alone left out every ordinary camera just above it (the second real-photo trial: 9 of 25 cameras at
+  σ|t| 2.53–2.89 mm against a 2.51 mm tolerance, median 2.34 mm; #233); relative to the median they stay in and are judged.
+- When the median σ|t| passes NEAR_TOLERANCE_SHARE of the tolerance, the solve's poses are barely good enough for the check:
+  the message names that cause and its remedy (improve the poses) beside the check's own verdict, which it does not change.
+- When the median σ|t| itself exceeds the tolerance, the solve's poses are too uncertain for the check (it says so and fails:
+  improve the poses).
 - A camera without σ when others have one (the solve found its pose undetermined: `covariance-singular`) is weak. When no
   camera has σ (a solution from another solver, or synth's ground truth), nothing is screened, and the screen says so.
 """
@@ -20,8 +24,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-#: With the median σ above the tolerance, a camera is weak above this many times the median.
+#: A camera is weak above this many times the median σ|t| (and above the tolerance).
 OUTLIER_FACTOR = 3.0
+#: The median σ|t| above this share of the tolerance: the pose uncertainty is named as the likely cause of a failed check.
+NEAR_TOLERANCE_SHARE = 0.8
 
 
 def camera_sigmas(doc: dict, component: int) -> dict[str, float | None]:
@@ -58,6 +64,12 @@ class Screen:
         """The median camera σ|t| is above the tolerance: the poses cannot confirm an alignment to it."""
         return self.median_mm is not None and self.median_mm > self.tolerance_mm
 
+    @property
+    def near_tolerance(self) -> bool:
+        """The median camera σ|t| is within the tolerance but above NEAR_TOLERANCE_SHARE of it: the poses barely suffice."""
+        return (self.median_mm is not None and not self.exceeds_tolerance
+                and self.median_mm > NEAR_TOLERANCE_SHARE * self.tolerance_mm)
+
     def weight(self, image_id: str) -> float:
         """1/σ² for a weighted fit (1 when nothing is screened). A camera without σ (its pose undetermined) weighs less than
         every camera with one: 1/(OUTLIER_FACTOR · the largest σ)², never more than a camera the solve did place. A σ of 0
@@ -85,6 +97,12 @@ class Screen:
                      f'above {self.tolerance_mm:.3g} mm, so the solve cannot place the cameras to within it. Improve the poses: '
                      'calibrate the intrinsics (cfcal intrinsics board), use bigger or closer markers, more markers per photo, '
                      'or a higher resolution. ')
+        elif self.near_tolerance:
+            text += (f'SOLVE POSE UNCERTAINTY NEAR THE ALIGNMENT TOLERANCE: the median camera σ|t| is {self.median_mm:.3g} mm, '
+                     f'{self.median_mm / self.tolerance_mm:.0%} of {self.tolerance_mm:.3g} mm, so the solve places its cameras '
+                     'barely within it. If the check fails, the likely cause is these poses, not one wrong camera: improve them '
+                     '(calibrate the intrinsics with cfcal intrinsics board, use bigger or closer markers, more markers per '
+                     'photo, or a higher resolution) rather than dropping photos. ')
         return text
 
     def to_json(self) -> dict:
@@ -92,6 +110,7 @@ class Screen:
             return None if v is None else round(float(v), 4)
         return {'screened': self.screened, 'toleranceMm': r(self.tolerance_mm), 'medianSigmaMm': r(self.median_mm),
                 'weakAboveMm': r(self.limit_mm), 'exceedsTolerance': self.exceeds_tolerance,
+                'nearTolerance': self.near_tolerance, 'nearToleranceShare': NEAR_TOLERANCE_SHARE,
                 'weakPoseImages': {i: {'sigmaMm': r(self.sigmas[i]), 'reason': why} for i, why in sorted(self.weak.items())}}
 
 
@@ -102,11 +121,14 @@ def screen(sigmas: dict[str, float | None], tolerance_mm: float) -> Screen:
     if not known:
         return out
     out.median_mm = float(np.median(known))
-    out.limit_mm = tolerance_mm if out.median_mm <= tolerance_mm else OUTLIER_FACTOR * out.median_mm
+    relative = OUTLIER_FACTOR * out.median_mm
+    out.limit_mm = max(tolerance_mm, relative)
     for image_id, s in sigmas.items():
         if s is None:
             out.weak[image_id] = 'no σ: the solve left its pose undetermined'
         elif not math.isfinite(s) or s > out.limit_mm:
-            out.weak[image_id] = (f'σ|t| above the tolerance {tolerance_mm:.3g} mm' if out.limit_mm == tolerance_mm else
-                                  f'σ|t| above {OUTLIER_FACTOR:g} × the median {out.median_mm:.3g} mm')
+            out.weak[image_id] = (f'σ|t| above the tolerance {tolerance_mm:.3g} mm (and {OUTLIER_FACTOR:g} × the median '
+                                  f'{out.median_mm:.3g} mm)' if tolerance_mm >= relative else
+                                  f'σ|t| above {OUTLIER_FACTOR:g} × the median {out.median_mm:.3g} mm (and the tolerance '
+                                  f'{tolerance_mm:.3g} mm)')
     return out

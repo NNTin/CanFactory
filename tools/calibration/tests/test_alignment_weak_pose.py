@@ -17,7 +17,7 @@ from cfcal.cli import main
 from cfcal.dense import Options as DenseOptions
 from cfcal.dense import fit_world_from_model, pose_screen
 from cfcal.dense.sim3 import ransac_sim3
-from cfcal.posesigma import camera_sigmas, screen
+from cfcal.posesigma import NEAR_TOLERANCE_SHARE, OUTLIER_FACTOR, camera_sigmas, screen
 from cfcal.session import read_session
 from cfcal.solve import solve
 from cfcal.transforms import Pose
@@ -140,6 +140,65 @@ def test_screen_rules():
     none = screen({'a': None, 'b': None}, tolerance_mm=2.0)
     assert not none.weak and not none.screened and 'no camera pose σ' in none.message()
     assert tight.weight('a') == pytest.approx(4.0) and none.weight('a') == 1.0
+
+
+def trial_2_sigmas() -> dict[str, float]:
+    """The second real-photo trial's R1 (#233): 24 ordinary cameras round a median σ|t| of 2.34 mm, 9 of them at 2.53–2.89 mm
+    (just above the 2.51 mm tolerance), and p14, the one-tag photo, at 29 mm."""
+    below = np.linspace(1.9, 2.34, 15)
+    above = np.linspace(2.53, 2.89, 9)
+    sigmas = {f'p{k:02d}': float(s) for k, s in enumerate([*below, *above], start=1) if k != 14}
+    sigmas['p25'] = 2.34
+    sigmas['p14'] = 29.0
+    return sigmas
+
+
+TRIAL_2_TOLERANCE = 2.51
+
+
+def test_a_lone_one_tag_camera_is_still_screened_near_the_tolerance():
+    s = screen(trial_2_sigmas(), TRIAL_2_TOLERANCE)
+    assert 'p14' in s.weak and s.limit_mm == pytest.approx(OUTLIER_FACTOR * s.median_mm)
+    assert 'median' in s.weak['p14']
+
+
+def test_ordinary_cameras_just_above_the_tolerance_are_not_screened_wholesale():
+    """#233: relative to the median, the 9 ordinary cameras at 2.53–2.89 mm stay in and are judged; only p14 is left out."""
+    sigmas = trial_2_sigmas()
+    s = screen(sigmas, TRIAL_2_TOLERANCE)
+    assert sum(1 for v in sigmas.values() if TRIAL_2_TOLERANCE < v < 3) == 9
+    assert set(s.weak) == {'p14'}
+    assert not s.exceeds_tolerance and s.to_json()['weakAboveMm'] > 2.89
+
+
+def test_the_pose_uncertainty_is_named_near_the_tolerance():
+    s = screen(trial_2_sigmas(), TRIAL_2_TOLERANCE)
+    assert s.median_mm / TRIAL_2_TOLERANCE > NEAR_TOLERANCE_SHARE and s.near_tolerance and not s.exceeds_tolerance
+    text = s.message()
+    assert 'SOLVE POSE UNCERTAINTY NEAR THE ALIGNMENT TOLERANCE' in text and 'EXCEEDS' not in text
+    assert 'cfcal intrinsics board' in text and 'bigger or closer markers' in text
+    assert s.to_json()['nearTolerance'] is True and s.to_json()['nearToleranceShare'] == NEAR_TOLERANCE_SHARE
+    # Well within the tolerance it says nothing of the kind; above it, the stronger message replaces it.
+    calm = screen({'a': 1.0, 'b': 1.1, 'c': 1.2}, tolerance_mm=2.5)
+    assert not calm.near_tolerance and 'POSE UNCERTAINTY' not in calm.message()
+    over = screen({'a': 3.0, 'b': 3.1, 'c': 3.2}, tolerance_mm=2.5)
+    assert over.exceeds_tolerance and not over.near_tolerance and 'NEAR' not in over.message()
+
+
+def test_alignment_near_the_tolerance_keeps_the_ordinary_cameras_and_names_the_cause(well_posed):
+    """The solved scene with the tolerance at 1.07 × its median camera σ|t| (the trial's 93 %): only the one-tag camera is
+    left out, the check keeps the other 11, and its message names the pose uncertainty whatever its verdict."""
+    doc, model = well_posed
+    frame, _ = dense_alignment(doc, model)
+    median = float(np.median([s for s in camera_sigmas(doc, 0).values() if s is not None]))
+    tight = round(median / 0.93, 4)
+    others = [s for i, s in camera_sigmas(doc, 0).items() if i != WEAK]
+    assert any(s > tight for s in others)  # a screen on the tolerance alone would leave these out
+    check, details = alignment(doc, 0, frame, Tolerances({'alignment': tight}))
+    assert check['tolerance'] == pytest.approx(tight)
+    assert list(details['poseSigma']['weakPoseImages']) == [WEAK] and details['count'] == 11
+    assert details['poseSigma']['nearTolerance'] and not details['poseSigma']['exceedsTolerance']
+    assert 'SOLVE POSE UNCERTAINTY NEAR THE ALIGNMENT TOLERANCE' in check['message']
 
 
 def test_an_undetermined_camera_weighs_less_than_every_placed_one():
