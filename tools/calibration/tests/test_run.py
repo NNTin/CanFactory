@@ -213,11 +213,16 @@ def test_synthetic_scene_through_cfcal_run_to_a_bundle(scenes, tmp_path, capsys,
     assert [p['step'] for p in reduced['provenance']][-5:] == ['detect', 'solve', 'mesh-clean', 'validate', 'bundle']
     assert '**PASS' in (bundle / f'{name}.validation.md').read_text()
     log = json.loads((work / 'run.json').read_text())
-    assert [s['step'] for s in log['steps']] == ['mesh-clean', 'validate', 'bundle', 'preview', 'report']
+    assert [s['step'] for s in log['steps']] == ['mesh-clean', 'validate', 'bundle', 'markers', 'preview', 'report']
     assert log['stopped'] is None
     report = (work / 'report.md').read_text()
     assert '**Verdict: PASS**' in report and 'not calibrated: EXIF estimate' in report
     assert ('**Re-saved**: 2 photo(s)' in report) == (case == 'mixed-sizes')
+    # #235: the per-tag summary, in the session (solve.json), in run.json and in the report.
+    summary = read_session(work / 'solve.json')['extensions']['cfcal.markers']
+    assert summary['source'] == 'solve' and summary['markers']
+    assert log['markers']['counts'] == summary['counts'] and log['markers']['session'] == 'solve.json'
+    assert '## Markers to reprint' in report
 
 
 # --- the gates --------------------------------------------------------------------------------------------------------
@@ -230,9 +235,12 @@ def test_disconnected_components_stop_the_run(scenes, tmp_path, capsys):
     err = capsys.readouterr().err
     assert 'STOPPED at solve: Disconnected components' in err and '--allow-disconnected' in err
     log = json.loads((work / 'run.json').read_text())
-    assert [s['step'] for s in log['steps']] == ['detect', 'solve', 'preview', 'report'] and log['stopped']['step'] == 'solve'
+    assert [s['step'] for s in log['steps']] == ['detect', 'solve', 'markers', 'preview', 'report'] and log['stopped']['step'] == 'solve'
     assert not (work / 'dense').exists()
     assert '**Verdict: STOPPED at solve**' in (work / 'report.md').read_text()
+    # The per-tag summary is written after a stop too, from the solve that stopped (#235).
+    assert 'cfcal run: markers:' in err and '## Markers to reprint' in (work / 'report.md').read_text()
+    assert read_session(work / 'solve.json')['extensions']['cfcal.markers']['source'] == 'solve'
 
 
 @needs_gate

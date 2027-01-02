@@ -20,6 +20,7 @@ The work directory:
     R/cleaned.json, R/object.stl  cfcal mesh-clean            (R = WORK/dense, or WORK with --mesh)
     R/validated.json, R/validated.validation.md               cfcal validate -o
     BUNDLE/<name>.{stl,calibration.json,validation.md}        cfcal bundle (with --name and --bundle-out)
+    WORK/solve.json (or detect.json)  + extensions["cfcal.markers"]: cfcal markers, the per-tag summary (ok / watch / reprint)
     WORK/preview/                 cfcal preview: the meshes from four sides and tight marker crops (never a full frame)
     WORK/report.md                cfcal report
     WORK/run.json                 this invocation's steps: each command, exit code, start, end and seconds; the camera chosen
@@ -41,12 +42,12 @@ from cfcal.session import SessionError, read_session, write_session
 from cfcal.support import solve_ground
 
 NAME = 'run'
-HELP = ('Run the chain detect → intrinsics → solve → dense → mesh-clean → validate → bundle → preview → report by calling each '
+HELP = ('Run the chain detect → intrinsics → solve → dense → mesh-clean → validate → bundle → markers → preview → report by calling each '
         'subcommand, and stop at the first failed gate with a clear message (README.md, "cfcal run").')
 
-STEPS = ('detect', 'intrinsics', 'solve', 'dense', 'mesh-clean', 'validate', 'bundle', 'preview', 'report')
-#: Written after the chain, also after a stop: what there is to show and say.
-AFTER = ('preview', 'report')
+STEPS = ('detect', 'intrinsics', 'solve', 'dense', 'mesh-clean', 'validate', 'bundle', 'markers', 'preview', 'report')
+#: Written after the chain, also after a stop: what there is to show and say (the per-tag summary, #235, among it).
+AFTER = ('markers', 'preview', 'report')
 AUTO = 'auto'
 HARMONISE_RECORD = 'harmonise.json'
 HARMONISED = 'harmonised'
@@ -188,13 +189,14 @@ class Log:
     stopped: dict | None = None
     camera: dict | None = None
     harmonised: dict | None = None
+    markers: dict | None = None
     started: str = field(default_factory=_now)
     clock: float = field(default_factory=time.monotonic)
 
     def write(self) -> None:
         doc = {'tool': 'cfcal run', 'startedAt': self.started, 'endedAt': _now(),
                'seconds': round(time.monotonic() - self.clock, 3), 'camera': self.camera, 'harmonised': self.harmonised,
-               'steps': self.steps, 'stopped': self.stopped}
+               'markers': self.markers, 'steps': self.steps, 'stopped': self.stopped}
         self.path.write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
 
 
@@ -611,6 +613,27 @@ def _bundle(args, paths: Paths, log: Log) -> None:
         raise Stop('bundle', code, 'cfcal bundle refused (its message is above).', '')
 
 
+def _markers(args, paths: Paths, log: Log) -> None:
+    """cfcal markers on this invocation's freshest session (solve.json, else detect.json; never one left from an earlier
+    invocation after a stop before it): the per-tag summary, written into that session, and its headline in run.json."""
+    from cfcal import markerhealth
+    from cfcal.commands.report import stale
+    run_doc = {'stopped': log.stopped, 'startedAt': log.started}
+    session = next((p for p, step in ((paths.solve, 'solve'), (paths.detect, 'detect'))
+                    if p.is_file() and not stale(paths.work, run_doc, p, step)), None)
+    if session is None:
+        print('\ncfcal run: no detect.json or solve.json from this run, so no marker summary.')
+        return
+    code = _call(log, 'markers', ['markers', str(session)])
+    if code:
+        raise Stop('markers', code, 'cfcal markers failed (its message is above).', 'Re-run with --from markers.')
+    summary = (read_session(session).get('extensions') or {}).get(markerhealth.EXTENSION) or {}
+    if summary:
+        log.markers = {'session': session.name, 'headline': markerhealth.headline(summary), 'counts': summary['counts'],
+                       'reprint': summary['reprint']}
+        log.write()
+
+
 def _preview(args, paths: Paths, log: Log) -> None:
     if args.no_preview:
         print('\ncfcal run: --no-preview, so no preview.')
@@ -674,6 +697,7 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
         'mesh-clean': lambda: _mesh_clean(args, paths, log),
         'validate': lambda: _validate(args, paths, log),
         'bundle': lambda: _bundle(args, paths, log),
+        'markers': lambda: _markers(args, paths, log),
         'preview': lambda: _preview(args, paths, log),
         'report': lambda: _report(args, paths, log),
     }
@@ -700,6 +724,8 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
             after_failed = after_failed or stop
             print(f'\ncfcal run: {stop.step} failed: {stop.reason}', file=sys.stderr)
     log.write()
+    if log.markers:
+        print(f'cfcal run: markers: {log.markers["headline"]}.', file=sys.stderr if stopped is not None else sys.stdout)
     if stopped is not None:
         if 'report' in after and (work / 'report.md').is_file():
             print(f'cfcal run: report: {work / "report.md"}', file=sys.stderr)
