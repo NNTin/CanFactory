@@ -38,3 +38,18 @@ export function formatTagIds(ids: readonly number[]): string {
   }
   return parts.join(', ');
 }
+
+/**
+ * Ids and a size to print from a calibration link, `#/calibration?section=print-markers&ids=1-3,6&size=50` (#235): `cfcal markers`
+ * lists the markers to reprint per size with such a link, and the page fills in its generator from it. Null unless both are
+ * there and the ids parse; the generator itself refuses a size it cannot print, with its own message.
+ */
+export function printRequestFromHash(hash: string): { ids: number[]; sizeMm: number } | null {
+  const query = new URLSearchParams(hash.split('?')[1] ?? '');
+  const idsText = query.get('ids'), sizeText = query.get('size');
+  if (!idsText || !sizeText) return null;
+  const parsed = parseTagIds(idsText);
+  const sizeMm = Number(sizeText);
+  if (!parsed.ok || !Number.isFinite(sizeMm) || sizeMm <= 0) return null;
+  return { ids: parsed.ids, sizeMm };
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatTagIds, parseTagIds } from './markerIds.ts';
+import { formatTagIds, parseTagIds, printRequestFromHash } from './markerIds.ts';
 
 describe('parseTagIds', () => {
   it('reads lists and ranges in the order typed', () => {
@@ -23,5 +23,18 @@ describe('formatTagIds', () => {
     expect(formatTagIds([])).toBe('');
     const ids = [9, 10, 11, 40, 2, 3];
     expect(parseTagIds(formatTagIds(ids))).toEqual({ ok: true, ids });
+  });
+});
+
+describe('printRequestFromHash', () => {
+  it('reads the ids and size of a cfcal markers reprint link', () => {
+    expect(printRequestFromHash('#/calibration?section=print-markers&ids=1-3%2C+6&size=50')).toEqual({ ids: [1, 2, 3, 6], sizeMm: 50 });
+    expect(printRequestFromHash('#/calibration?ids=1&size=100')).toEqual({ ids: [1], sizeMm: 100 });
+  });
+  it.each([
+    ['#/calibration'], ['#/calibration?section=print-markers'], ['#/calibration?ids=1'], ['#/calibration?size=50'],
+    ['#/calibration?ids=1,1&size=50'], ['#/calibration?ids=1&size=abc'], ['#/calibration?ids=1&size=0'], ['#/calibration?ids=x&size=50'],
+  ])('ignores %j', hash => {
+    expect(printRequestFromHash(hash)).toBeNull();
   });
 });
