@@ -3,7 +3,7 @@
 It reads what the run left (run.json, detect.json, solve.json, dense/session.json, cleaned.json, validated.json, preview/) and
 writes, in the order docs/calibration-workflow.md, "What to report to the user", asks for: the verdict and the checks table
 (each check, status, value, tolerance), the camera and how it was chosen, the re-saved photos, the detect, solve, dense and
-mesh-clean summaries, the warnings, the size (UNVERIFIED unless `bbox` passed), the previews linked relatively, and each
+mesh-clean summaries, the warnings, the markers to reprint (#235), the size (UNVERIFIED unless `bbox` passed), the previews linked relatively, and each
 step's duration. `--compare OTHER` adds the other run's value and the change for every check and headline number.
 
 It only reports: every judgement is the subcommands' (validate's verdict, the solve's issues). A run that stopped before
@@ -25,7 +25,7 @@ from cfcal.session import SessionError, read_session
 NAME = 'report'
 HELP = ('Write report.md from a cfcal run work directory: the verdict table, camera, detect/solve/dense/mesh-clean summaries, '
         'warnings, the size (UNVERIFIED unless bbox passed) and the previews; --compare adds a before/after column.')
-STEPS = ('detect', 'intrinsics', 'solve', 'dense', 'mesh-clean', 'validate', 'bundle', 'preview', 'report')
+STEPS = ('detect', 'intrinsics', 'solve', 'dense', 'mesh-clean', 'validate', 'bundle', 'markers', 'preview', 'report')
 VERDICTS = {'pass': 'PASS', 'fail': 'FAIL', 'incomplete': 'INCOMPLETE'}
 PREVIEWS = (('mesh-cleaned.png', 'The cleaned mesh (object.stl) from four sides'),
             ('mesh-raw-near-object.png', 'The raw dense mesh near the object'),
@@ -436,8 +436,8 @@ def _footer(ctx: Context) -> list[str]:
 
 
 #: The report's sections, in order: (name, function of the Context → Markdown lines, [] to leave it out). A later section
-#: is added with `add_section` at its place, e.g. #235's "Markers to reprint" (a per-tag ok / watch / reprint summary) after
-#: 'warnings'; nothing else changes.
+#: is added with `add_section` at its place, as #235's "Markers to reprint" (the per-tag ok / watch / reprint summary) is
+#: after 'warnings' below; nothing else changes.
 SECTIONS: list[tuple[str, Callable[[Context], list[str]]]] = [
     ('head', _head), ('checks', _checks), ('camera', _camera), ('photos', _photos), ('summary', _summary),
     ('steps-summaries', lambda ctx: _step_summaries(ctx.info)), ('cleanup', _cleanup), ('warnings', _warnings),
@@ -450,6 +450,27 @@ def add_section(name: str, function: Callable[[Context], list[str]], after: str)
     SECTIONS[:] = [s for s in SECTIONS if s[0] != name]
     index = next(k for k, (n, _) in enumerate(SECTIONS) if n == after)
     SECTIONS.insert(index + 1, (name, function))
+
+
+def marker_summary(info: dict) -> dict | None:
+    """The per-tag summary (#235) of this run's solve.json (else detect.json), always worked out from that session itself.
+    A stored extensions["cfcal.markers"] is only a copy, and may describe an earlier stage (a detect-only summary carried into
+    a later solve), so it is never read here; `summarise` is pure and cheap."""
+    from cfcal import markerhealth
+    for key in ('solve', 'detect'):
+        doc = info.get(key)
+        if doc and doc.get('observations'):
+            return markerhealth.summarise(doc)
+    return None
+
+
+def _markers(ctx: Context) -> list[str]:
+    from cfcal import markerhealth
+    summary = marker_summary(ctx.info)
+    return markerhealth.markdown(summary) if summary else []
+
+
+add_section('markers', _markers, after='warnings')
 
 
 def markdown(info: dict, out: Path, other: dict | None = None, title: str | None = None) -> str:

@@ -79,9 +79,10 @@ job (AGENTS.md). `CFCAL_THREADS=1` lowers it; nothing raises it. On the NUC, sta
 | `cfcal solve FILE -o FILE` | Camera and marker poses, metric, with σ, outliers and diagnostics ([below](#cfcal-solve)). |
 | `cfcal dense FILE --images DIR -o WORKDIR` | COLMAP SfM aligned to the marker frame (or `--fixed-poses`), then an OpenMVS mesh in mm ([below](#cfcal-dense)). |
 | `cfcal bundle FILE --name NAME --out DIR` | The reconstruction bundle of a validated (PASS) session: STL, reduced session and report ([below](#cfcal-bundle)). |
-| `cfcal run PHOTOS --inventory FILE -o WORK …` | The whole chain, detect → … → bundle → preview → report, calling each subcommand and stopping at the first failed gate ([below](#cfcal-run)). |
+| `cfcal run PHOTOS --inventory FILE -o WORK …` | The whole chain, detect → … → bundle → markers → preview → report, calling each subcommand and stopping at the first failed gate ([below](#cfcal-run)). |
 | `cfcal harmonise IMAGE… -o DIR --record FILE` | One image size for one frame at several scales: exact-factor INTER_AREA to lossless PNG, or a refusal ([below](#cfcal-harmonise-preview-report-doctor)). |
 | `cfcal preview WORK -o DIR` | PNGs of a run: the meshes from four sides, tight marker crops, never a full frame ([below](#cfcal-harmonise-preview-report-doctor)). |
+| `cfcal markers SESSION\|WORK [-o FILE] [--json FILE]` | Per-tag summary: counts and reasons, px, scale, twist, a verdict (ok, watch, reprint / replace) and an action naming the id and size to reprint ([below](#cfcal-markers)). |
 | `cfcal report WORK [-o FILE] [--compare OTHER]` | `report.md` of a run: verdict table, camera, summaries, warnings, size, previews ([below](#cfcal-harmonise-preview-report-doctor)). |
 | `cfcal doctor` | Check the setup and say what is missing; installs nothing ([Setup](#setup)). |
 | `cfcal synth-board --layout FILE --seed N --out DIR` | Synthetic photos of a marker sheet with known K and distortion ([below](#synthetic-board-views)). |
@@ -1363,7 +1364,8 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 ```
 
 The whole chain in one command: (`harmonise`) → (`intrinsics board`) → `detect` → `intrinsics apply` (with a profile) →
-`solve` → `dense` → `mesh-clean` → `validate` → `bundle`, then `preview` and `report`, which are written after a stop too.
+`solve` → `dense` → `mesh-clean` → `validate` → `bundle`, then `markers` (the per-tag summary, #235), `preview` and `report`,
+which are written after a stop too.
 **The camera is `--camera auto` by default** (#230): a saved profile that holds for every photo (local store, then shared;
 two that hold stop the run), else `intrinsics board` on `--board-photos` with `--board-layout`, else the EXIF estimate with
 `--refine-intrinsics`. The choice and its reason are printed, logged in `run.json` (`camera`) and written into detect.json's
@@ -1406,6 +1408,7 @@ The work directory, and what each step is given:
 | mesh-clean | `mesh-clean WORK/dense/session.json -o WORK/dense/cleaned.json --stl WORK/dense/object.stl --remove-markers --remove-support --remove-skirt --cap-support`, plus `--support-z` and `--crop=…` when given (the support plane is fitted to the mesh unless the solve declared the anchor on it or `--support-z` gives it, #226) | `WORK/dense/cleaned.json`, `object.stl` |
 | validate | `validate WORK/dense/cleaned.json -o WORK/dense/validated.json --model WORK/dense/<validateModel> [--expect …]` | `validated.json`, `validated.validation.md` |
 | bundle | `bundle WORK/dense/validated.json --name NAME --out DIR` (only with `--name`) | the bundle |
+| markers | `markers WORK/solve.json` (else `WORK/detect.json`: this invocation's freshest session) | `extensions["cfcal.markers"]` in it; `run.json` `markers` |
 | preview | `preview WORK -o WORK/preview` (unless `--no-preview`) | `WORK/preview/` |
 | report | `report WORK -o WORK/report.md [--compare OTHER]` | `WORK/report.md` |
 
@@ -1505,9 +1508,47 @@ relatively, and each step's seconds. When mesh-clean kept part of the support or
 warnings, holes left open, no base edge, or a failed `mesh-integrity`), a "Mesh cleanup" section gives the manual path, a crop
 box or a hand-edited mesh, validated as before. It restates the subcommands' judgements and publishes nothing. The report is
 an ordered list of sections (`SECTIONS` in `cfcal/commands/report.py`); `add_section(name, function, after)` puts a new one
-in place (#235's "Markers to reprint" goes after the warnings).
+in place: #235's "Markers to reprint" ([cfcal markers](#cfcal-markers)) is added after the warnings that way.
 
 **`cfcal doctor [--no-engines]`**: see [Setup](#setup).
+
+## cfcal markers
+
+```sh
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal markers shoot/work/solve.json [-o FILE] [--json FILE] [--no-write]
+```
+
+Which printed markers to reprint, replace or watch (#235; `cfcal/markerhealth.py`, `cfcal/commands/markers.py`). It reads a
+session (solve.json; detect.json before a solve; or a later one that carries them) or a `cfcal run` work directory (its
+solve.json, else detect.json), prints a per-tag summary and writes it into the session as `extensions["cfcal.markers"]` (in
+place, or to `-o`; `--no-write` prints only, `--json` also writes the summary alone). `cfcal run` calls it after the chain,
+also after a stop, and the report shows it as "Markers to reprint". It reads only what detect and the solve recorded, with
+their own thresholds (`extensions["cfcal.detect"].thresholds`, `extensions["cfcal.solve"].settings`):
+
+- per marker (`markers[]`): `family`, `markerId`, `sizeMm`, `card`; `detected`, `usedByDetect`, `setAside` with
+  `setAsideReasons` (`occluded`, `hamming`, `duplicate-in-image`, `image-not-used`, `other`); after a solve `usedBySolve`,
+  `rejected` with `rejectedReasons` (`chi2`, `duplicate-id`) and `posed`; `flags` (every detect flag over its detections);
+  `edgePx` (median, min, max); `scaleFactor` and `scaleSigma`; `twistMm` and `twistSigmaMm`; `verdict` and `reasons[]`
+  (`verdict`, `code`, `message`, `action`, and `printSizeMm` for a reprint);
+- `reprint[]`: the markers to reprint per size, as the Calibration page prints them (`ids`, `idsText` in its "Tag IDs" form,
+  `sizeMm`) with a `link` that fills in its generator (`#/calibration?section=print-markers&ids=…&size=…`);
+- `counts`, `bySize` (each size's px range), `notSeen` (inventory markers in no photo: no verdict) and `rules`.
+
+| Verdict | Rule |
+| --- | --- |
+| reprint / replace | `marker-scale` (the solve: over `scaleTolerance` 0.5 % and 3σ; measure with calipers or reprint), `card-not-flat` (over `cardWarnRel` 1 % of the edge and 3σ; glue it to stiff board or reprint on stiff card), `duplicate-marker-id` (replace one by an unused id), detect's "none used" (every detection set aside as `occluded` or `hamming`); or more than `REPRINT_SHARE` (half) of its detections, at least `MIN_COUNT` (3), set aside as `occluded`/`hamming`, flagged `small`, or rejected by the χ² test when `outliers-correlated` is not raised |
+| watch | **The summary's own thresholds, advisory only** (no check, gate or tolerance uses them): `WATCH_FRACTION` (0.8) of the scale or twist limit, beyond the same σ; `WATCH_SET_ASIDE_SHARE` (a quarter) set aside; a χ² rejection rate `CORRELATION_RATIO` (2) × the other tags' and `CORRELATION_EXCESS` (10 points) more, or most views rejected when `outliers-correlated` says the intrinsics are the cause; a median edge under `SMALL_WATCH_FACTOR` (2) × `smallEdgePx` (40 px); `marker-single-view` |
+| ok | none of these |
+
+The stored copy is only a copy: `cfcal report` always works the summary out from the session itself, and `cfcal solve` drops
+a `cfcal.markers` it finds in its input (a detect-only summary no longer describes the solved session).
+
+A small tag's action suggests one larger size per size (the smallest inventory size, else the next 10 mm, at which its weak
+tags would reach 40 px) or closer photos. No action says to lay a marker flat: markers go at any height and angle, rigid and
+stationary. The tests are `tests/test_markers.py` (in CI): a synthetic session per verdict (an occluded-prone tag, an
+outlier-heavy tag with and without `outliers-correlated`, a scale-off tag over and near the limit, small-in-frame tags, a
+twisted card, a healthy tag), and the real path, a fixture detected with one inventory size 3 % off, solved, then
+`cfcal markers`; `tests/test_run.py` checks the summary in the session, `run.json` and the report.
 
 ## Notes
 

@@ -66,6 +66,13 @@ own output is safe: the previous outliers are tried again.
    or stiffen it").
 7. **Issues.** Read `solution.issues`, as in the next section.
 
+Per marker, `cfcal markers SOLVE.json` (#235; `cfcal run` runs it) gathers what is spread over the output: its used, rejected
+(χ²) and set-aside counts, its size in the photos, its `scaleFactor` and twist, with a verdict (ok, watch, reprint / replace)
+and the action to tell the user, by id and size, into `extensions["cfcal.markers"]`. Reprint comes from `marker-scale`,
+`card-not-flat`, `duplicate-marker-id` or most of a tag's views rejected (watch instead when `outliers-correlated` points at
+the intrinsics); watch at 0.8 of the scale or twist limit is the summary's own, advisory threshold (workflow doc, "Markers to
+reprint").
+
 ## Failure modes and fixes
 
 | Symptom (issue) | Cause | Fix |

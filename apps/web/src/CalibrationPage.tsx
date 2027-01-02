@@ -2,6 +2,7 @@ import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import { Bot, Camera, CircleCheck, CircleX, ExternalLink, Info, ListChecks, Printer, Table2 } from 'lucide-react';
 import { MarkerGenerator, type MarkerPrintRequest } from './MarkerGenerator.tsx';
 import { MarkerInventory } from './MarkerInventory.tsx';
+import { printRequestFromHash } from './markerIds.ts';
 import { BundleDiagram, CameraPathDiagram, HeightsAnglesDiagram, IntrinsicsDiagram, MetricDiagram, PHOTO_EXAMPLES, PhotoExample, PlacementRingsDiagram, PoseDiagram } from './CalibrationDiagrams.tsx';
 
 /**
@@ -12,6 +13,7 @@ import { BundleDiagram, CameraPathDiagram, HeightsAnglesDiagram, IntrinsicsDiagr
  *
  * Every section has a stable id. A section is linked as `#/calibration?section=<id>`: the router ignores the query (it still names
  * the calibration page), and the page scrolls to the section it names, so section links survive reloads and new tabs.
+ * `&ids=…&size=…` (the reprint links of `cfcal markers`, #235) also fill in the marker generator with those ids at that size.
  */
 export const CALIBRATION_SECTIONS = [
   { id: 'what-this-is', title: 'What this is' },
@@ -117,19 +119,23 @@ const AUTOMATION: { step: string; who: string; status: string }[] = [
 ];
 
 export function CalibrationPage() {
+  // A reprint link (`&ids=…&size=…`, #235) fills in the generator on arrival.
+  const [printRequest, setPrintRequest] = useState<MarkerPrintRequest | null>(() => printRequestFromHash(window.location.hash));
   useEffect(() => {
     const section = sectionOf(window.location.hash);
     if (section) scrollToSection(section, false);
     // A section link followed while the page is open (typed, from another link, or back and forward) changes only the query: the
     // route stays the same and the page stays mounted, so follow it here. The nav's own links replace the hash and fire no event.
     const follow = (event: HashChangeEvent) => {
-      const next = sectionOf(new URL(event.newURL).hash);
+      const hash = new URL(event.newURL).hash;
+      const request = printRequestFromHash(hash);
+      if (request) setPrintRequest(request);
+      const next = sectionOf(hash);
       if (next) scrollToSection(next, true);
     };
     window.addEventListener('hashchange', follow);
     return () => { window.removeEventListener('hashchange', follow); };
   }, []);
-  const [printRequest, setPrintRequest] = useState<MarkerPrintRequest | null>(null);
   // Replace rather than push: moving within the page adds no history entry, and the address still names the section.
   const goTo = (id: SectionId) => { window.history.replaceState(null, '', sectionHash(id)); scrollToSection(id, true); };
   const follow = (id: SectionId) => (event: MouseEvent<HTMLAnchorElement>) => {

@@ -540,6 +540,8 @@ def solve(doc: dict, options: Options | None = None) -> dict:
         },
     }
     doc.setdefault('extensions', {})[EXTENSION] = _drop_none(extension)
+    # A per-tag summary (cfcal markers, #235) of the session before this solve no longer describes it.
+    doc['extensions'].pop('cfcal.markers', None)
     return {'components': len(comps), 'images': len(solved_images), 'markers': len(comp_of_marker), 'inliers': int(inlier.sum()),
             'outliers': int((~inlier).sum()), 'rmsPx': overall.get('rmsPx'), 'p95Px': overall.get('p95Px'), 'sigmaScale': sigma,
             'issues': issues, 'refined': refined}

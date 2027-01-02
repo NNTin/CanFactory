@@ -57,6 +57,9 @@ that are not in the inventory, and ids that appear twice in one photo. "Photos p
 look at why. `occluded` in one or two photos is a shadow, a finger or a fold: don't reprint it. `occluded` in **every**
 photo is the print: its white border was cut inside the 2-cell quiet zone (the first real-photo trial's 100 mm marker:
 `occludedFraction` 4.9–10.6 % in 21 of 21 detections, never used). Reprint it with the full quiet zone and cut outside it.
+`cfcal markers DETECT.json` (or the solve's session, or `cfcal run`'s own summary, #235) says this per marker: reprint when a
+marker is never used or set aside as `occluded`/`hamming` in more than half of 3 or more photos, watch from a quarter, with
+the id and size to print from the Calibration page (workflow doc, "Markers to reprint").
 
 ## What the output means
 

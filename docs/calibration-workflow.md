@@ -501,6 +501,34 @@ never a remedy for a failed `alignment`.
   the scale.
 - **No usable observation**: the inventory lists other ids than the photos show, or the tags are too small or blurred.
 
+### Markers to reprint
+
+`cfcal run` ends with a per-tag summary (#235), also after a stop: `cfcal markers` on this run's solve.json (else detect.json)
+prints it, writes it into that session (`extensions["cfcal.markers"]`) and its headline into `run.json` (`markers`), and the
+report shows it as **"Markers to reprint"**. On any session or work directory by hand:
+
+```sh
+PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal markers shoot/work [--json markers.json] [--no-write]
+```
+
+For each marker: its id, family, size and card; detected, used, rejected (χ²) and set-aside counts with the reasons
+(`occluded`, `hamming`, and the flags `oblique`, `blurry`, `edge-of-image`, `small`); its size in the photos (median and range,
+px); its scale factor and its card's twist. Each gets a verdict with a reason and an action that names the marker's id and
+size:
+
+| Verdict | From | Action, for example |
+| --- | --- | --- |
+| **reprint / replace** | the tools' own flags and warnings: `marker-scale` (over 0.5 % and 3σ), `card-not-flat` (over 1 % of the edge and 3σ), `duplicate-marker-id`, detect's "none used"; or more than half of its detections (3 or more) set aside as `occluded`/`hamming`, flagged `small`, or rejected by the χ² test | "Reprint marker 1 at 100 mm from the Calibration page and cut outside its full white quiet zone (it reads as occluded in 12 of 21 photos)"; "Card 10 is not flat (twist 0.9 mm): glue it to stiff board, or reprint marker 10 at 30 mm on stiff card" |
+| **watch** | thresholds of the summary's own, **advisory only** (no check, gate or tolerance uses them): a scale or twist past 0.8 of its limit (and beyond the same σ); a quarter of its detections set aside; a χ² rejection rate 2 × the other tags' and 10 points more (the solve's outliers-correlated ratios); a median edge under 2 × `smallEdgePx` (40 px); `marker-single-view` | "Marker 6's printed size is 0.46 % off: measure it with calipers (set measuredSizeMm) or reprint it at 50 mm"; "30 mm tags are 30–45 px in these photos: use 50 mm tags or shoot closer" |
+| **ok** | none of the above | |
+
+When the solve's `outliers-correlated` warning fires, a tag whose views are mostly rejected is **watch**, not reprint: the
+rejections follow the camera's intrinsics, so calibrate the camera first. The summary lists the markers to reprint **per size
+as the Calibration page prints them** (tag IDs and a size), each with a link that fills in the page's generator
+(`#/calibration?section=print-markers&ids=1-3, 6&size=50`). Pass the list on to the user; never a photo. Markers go at any
+height and angle, rigid and stationary: a reprinted marker goes back where it helps, and nothing here says to lay one flat.
+Reprinting changes no tolerance and validates nothing: photograph again and run again.
+
 ## What σ means, and what proves accuracy
 
 **`cfcal solve`'s σ is a documented lower bound, never proof.** It is the corner noise propagated through the geometry and
@@ -533,7 +561,7 @@ The accuracy target is the owner's (#181, question 9): **±0.3 mm on features un
 
 `cfcal run` writes `WORK/report.md` (`cfcal report WORK`, also after a stop) in this order: the verdict and the checks table,
 the camera and how it was chosen, the re-saved photos, the detect, solve, dense and mesh-clean summaries, the warnings, the
-size (**UNVERIFIED** unless `bbox` passed), the previews linked relatively, and each step's seconds. `--compare OTHER_WORK`
+markers to reprint ([above](#markers-to-reprint)), the size (**UNVERIFIED** unless `bbox` passed), the previews linked relatively, and each step's seconds. `--compare OTHER_WORK`
 adds the other run's status and value per check and per headline number, for a before/after. Start from it; the reading
 (why a check failed, what to do next) is yours. It is never published by the tools.
 
@@ -550,6 +578,8 @@ Always, in this order, whatever the outcome:
    an estimate, and you say so; if the report says DIMENSIONS UNVERIFIED, say that no size was verified.
 6. **Tolerances**: any override, and that it was asked for.
 7. **The bundle** and the part (when PASS), and the runtime.
+8. **The markers to reprint or watch** ([Markers to reprint](#markers-to-reprint)): each with its id, size and action, and the
+   per-size print list for the Calibration page.
 
 Do not call anything "validated" or "measured" without a PASS, nor any size "measured" without its passed `bbox-*` check. Do
 not quote σ as accuracy. Say what was not checked.
