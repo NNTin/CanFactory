@@ -8,7 +8,9 @@ photos into observations; `cfcal intrinsics` (#188) calibrates the camera; `cfca
 poses at metric scale; `cfcal dense` (#190) reconstructs the object's mesh in that metric frame with COLMAP and OpenMVS;
 poses at metric scale; `cfcal mesh-clean` and `cfcal validate -o` (#192) clean a reconstructed mesh and validate it metrically;
 `cfcal bundle` (#193) writes the reconstruction bundle that brings a validated mesh into the parts library; and `cfcal run`
-(#194) chains them all, stopping at the first failed gate. The agents' procedure is
+(#194) chains them all, stopping at the first failed gate, and since #230 is one command from a photo folder to a bundle or a
+FAIL report: it chooses the camera (`--camera auto`), harmonises mixed sizes (`cfcal harmonise`), and ends with `cfcal
+preview` and `cfcal report`; `cfcal doctor` checks the setup. The agents' procedure is
 [docs/calibration-workflow.md](../../docs/calibration-workflow.md).
 
 Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, outside the web, api and worker dependencies.
@@ -29,11 +31,21 @@ Like `tools/step-to-scad`, it is Python in a local `uv` venv under `.data/`, out
 - [cfcal validate](#cfcal-validate)
 - [cfcal bundle](#cfcal-bundle)
 - [cfcal run](#cfcal-run)
+- [cfcal harmonise, preview, report, doctor](#cfcal-harmonise-preview-report-doctor)
 - [Notes](#notes)
 
 ## Setup
 
-From the repository root:
+From the repository root, the one setup entry point (#230):
+
+```sh
+ao-heavy tools/calibration/setup.sh      # uv venv .data/calibration-tools + requirements.txt, then cfcal doctor
+```
+
+It is the two `uv` commands below, then `cfcal doctor`, which checks the Python, the pinned packages, the engines ([Engines](#engines)),
+npm and `node_modules` (the mesh gate) and the profile stores, and reports what is missing with the command that provides it.
+**It never installs system packages**, engines or Node (exit 1 when something the dense chain needs is missing;
+`--no-engines` when there is no dense step, e.g. on synthetic data).
 
 ```sh
 uv venv .data/calibration-tools --python 3.12
@@ -67,7 +79,11 @@ job (AGENTS.md). `CFCAL_THREADS=1` lowers it; nothing raises it. On the NUC, sta
 | `cfcal solve FILE -o FILE` | Camera and marker poses, metric, with σ, outliers and diagnostics ([below](#cfcal-solve)). |
 | `cfcal dense FILE --images DIR -o WORKDIR` | COLMAP SfM aligned to the marker frame (or `--fixed-poses`), then an OpenMVS mesh in mm ([below](#cfcal-dense)). |
 | `cfcal bundle FILE --name NAME --out DIR` | The reconstruction bundle of a validated (PASS) session: STL, reduced session and report ([below](#cfcal-bundle)). |
-| `cfcal run PHOTOS --inventory FILE -o WORK …` | The whole chain, detect → … → bundle, calling each subcommand and stopping at the first failed gate ([below](#cfcal-run)). |
+| `cfcal run PHOTOS --inventory FILE -o WORK …` | The whole chain, detect → … → bundle → preview → report, calling each subcommand and stopping at the first failed gate ([below](#cfcal-run)). |
+| `cfcal harmonise IMAGE… -o DIR --record FILE` | One image size for one frame at several scales: exact-factor INTER_AREA to lossless PNG, or a refusal ([below](#cfcal-harmonise-preview-report-doctor)). |
+| `cfcal preview WORK -o DIR` | PNGs of a run: the meshes from four sides, tight marker crops, never a full frame ([below](#cfcal-harmonise-preview-report-doctor)). |
+| `cfcal report WORK [-o FILE] [--compare OTHER]` | `report.md` of a run: verdict table, camera, summaries, warnings, size, previews ([below](#cfcal-harmonise-preview-report-doctor)). |
+| `cfcal doctor` | Check the setup and say what is missing; installs nothing ([Setup](#setup)). |
 | `cfcal synth-board --layout FILE --seed N --out DIR` | Synthetic photos of a marker sheet with known K and distortion ([below](#synthetic-board-views)). |
 
 Later issues add their commands as modules in `cfcal/commands/`, each with `NAME`, `HELP`, `configure(parser)` and
@@ -301,6 +317,8 @@ The **Calibration tools** workflow (`.github/workflows/calibration-tools.yml`) r
 OpenMVS (#181, question 3). It also installs Node and runs `npm ci`, for `cfcal validate`'s mesh gate, and sets
 `CFCAL_REQUIRE_MESH_GATE=1`, so that the tests that need the gate run there rather than skip. `tests/test_dense.py` covers `cfcal dense` without the engines (the Sim3 fit, COLMAP's text models and database,
 the marker check, the runners, the refusals); `tests/test_run.py` is #194's end-to-end regression without the engines ([below](#tests-1)), and
+`tests/test_run_auto.py` covers #230 (harmonised and refused sizes, each `--camera auto` branch, step durations, previews
+that hold crops only, the report on a PASS and a FAIL);
 `tests/test_dense_integration.py` and `tests/test_run_integration.py` run the engines and are opt-in
 ([below](#measured-synthetic-186-1)). The fixture comparison allows ±1 grey level on under 0.1 % of pixels and 1e-6 in numbers, so that another CPU's
 last-bit floating point differences don't fail it. Byte-for-byte reproducibility is tested within one machine.
@@ -1311,12 +1329,20 @@ citing the bundle may mark measured only the verified axes, and `measured.ts` re
 
 ```sh
 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal run shoot/photos --inventory shoot/inventory.json \
-  -o shoot/work (--camera FILE | --profile NAME | --exif-estimate) [--ground-anchor] [--expect x=34±0.3 …] \
-  [--name PART --bundle-out DIR] [--from STEP] [--until STEP]
+  -o shoot/work [--camera auto | --camera FILE | --profile NAME | --exif-estimate] [--board-photos DIR --board-layout FILE] \
+  [--ground-anchor] [--expect x=34±0.3 …] [--name PART --bundle-out DIR] [--from STEP] [--until STEP]
 ```
 
-The whole chain in one command: `detect` → `intrinsics apply` (with `--profile`) → `solve` → `dense` → `mesh-clean` → `validate`
-→ `bundle`. **It is not a second implementation.** Each step is the subcommand itself (`cfcal.cli.main` with its own
+The whole chain in one command: (`harmonise`) → (`intrinsics board`) → `detect` → `intrinsics apply` (with a profile) →
+`solve` → `dense` → `mesh-clean` → `validate` → `bundle`, then `preview` and `report`, which are written after a stop too.
+**The camera is `--camera auto` by default** (#230): a saved profile that holds for every photo (local store, then shared;
+two that hold stop the run), else `intrinsics board` on `--board-photos` with `--board-layout`, else the EXIF estimate with
+`--refine-intrinsics`. The choice and its reason are printed, logged in `run.json` (`camera`) and written into detect.json's
+`extensions["cfcal.run"]`, which every later session carries. An explicit `--camera FILE`, `--profile` or `--exif-estimate`
+wins. **Mixed sizes** that are one frame scaled are harmonised by `cfcal harmonise` into `WORK/harmonised/` (the record in
+`WORK/harmonise.json`, `run.json` `harmonised` and `extensions["cfcal.run"].harmonised`), and detect and dense read that set;
+others stop the run before detect (exit 4); `--no-harmonise` keeps the sizes. `run.json` records each step's `startedAt`,
+`endedAt` (UTC) and `seconds`, and the invocation's. **It is not a second implementation.** Each step is the subcommand itself (`cfcal.cli.main` with its own
 arguments), printed before it runs and logged in `WORK/run.json` with its exit code (the last invocation's steps), so any step can be re-run by hand. It
 stops at the **first failed gate** with what failed and what to do next, and every judgement is the subcommand's: its exit
 code, the solve's `issues`, the validation's verdict. `run` adds only the decisions the workflow asks the agent to make
@@ -1325,10 +1351,13 @@ the skill is `.claude/skills/photo-reconstruction/SKILL.md`. The code is `cfcal/
 
 | Gate | After | Exit |
 | --- | --- | --- |
-| No camera choice: exactly one of `--camera`, `--profile`, `--exif-estimate` | (before anything) | 2 |
+| More than one explicit camera choice (`--camera FILE`, `--profile`, `--exif-estimate`), or `--board-photos` without `--board-layout` or with an explicit choice | (before anything) | 2 |
+| Mixed sizes that are not one frame scaled (unless `--no-harmonise`); `cfcal harmonise` refuses | before detect | 4; its own |
+| `--camera auto`: two saved profiles hold for the photos | before detect | 4 |
+| The board calibration fails | before detect | its own |
 | The subcommand fails | any step | its own |
 | No used observation in any photo | detect | 4 |
-| The cameras are all `exif-estimate` and `--exif-estimate` was not given (when started at `--from intrinsics`) | intrinsics | 4 |
+| The cameras are all `exif-estimate` but another camera was asked for (`--camera FILE`, or auto's board, at `--from intrinsics`) | intrinsics | 4 |
 | An `error` issue (`duplicate-marker-id`) | solve | 4 |
 | `disconnected-components`, unless `--allow-disconnected` | solve | 4 |
 | Verdict FAIL (the failed checks are named) or INCOMPLETE (the required `not_checked` are named) | validate | 1, 3 |
@@ -1339,13 +1368,17 @@ The work directory, and what each step is given:
 | Step | Command run | Writes |
 | --- | --- | --- |
 | | (a link `WORK/photos` → the photo folder, unless it is inside `WORK`) | |
-| detect | `detect WORK/photos/*.{jpg,jpeg,png} --inventory INV -o WORK/detect.json [--camera FILE]` | `WORK/detect.json` |
-| intrinsics | `intrinsics apply NAME WORK/detect.json -o WORK/intrinsics.json` (only with `--profile`) | `WORK/intrinsics.json` |
+| detect | `harmonise WORK/photos/* -o WORK/harmonised --record WORK/harmonise.json` (mixed sizes only) | `WORK/harmonised/`, `WORK/harmonise.json` |
+| detect | `intrinsics board WORK/board/photos/* --layout FILE -o WORK/board/board.json` (auto's board branch only) | `WORK/board/board.json` |
+| detect | `detect WORK/(photos\|harmonised)/*.{jpg,jpeg,png} --inventory INV -o WORK/detect.json [--camera FILE]` | `WORK/detect.json` |
+| intrinsics | `intrinsics apply NAME WORK/detect.json -o WORK/intrinsics.json` (only with a profile) | `WORK/intrinsics.json` |
 | solve | `solve WORK/(intrinsics\|detect).json -o WORK/solve.json [--anchor] [--ground-anchor] [--refine-intrinsics]` | `WORK/solve.json` |
 | dense | `dense WORK/solve.json --images WORK/photos -o WORK/dense [the dense flags]` | `WORK/dense/` |
 | mesh-clean | `mesh-clean WORK/dense/session.json -o WORK/dense/cleaned.json --stl WORK/dense/object.stl --remove-markers --remove-support --remove-skirt --cap-support`, plus `--support-z` and `--crop=…` when given (the support plane is fitted to the mesh unless the solve declared the anchor on it or `--support-z` gives it, #226) | `WORK/dense/cleaned.json`, `object.stl` |
 | validate | `validate WORK/dense/cleaned.json -o WORK/dense/validated.json --model WORK/dense/<validateModel> [--expect …]` | `validated.json`, `validated.validation.md` |
 | bundle | `bundle WORK/dense/validated.json --name NAME --out DIR` (only with `--name`) | the bundle |
+| preview | `preview WORK -o WORK/preview` (unless `--no-preview`) | `WORK/preview/` |
+| report | `report WORK -o WORK/report.md [--compare OTHER]` | `WORK/report.md` |
 
 `--mesh STL` skips the dense step: the mesh, already in the solve's world frame, is cleaned and validated in `WORK` itself
 (`--component` the largest component, unless given). It has no alignment, so the verdict is at best INCOMPLETE and nothing
@@ -1362,7 +1395,10 @@ its arguments stops the run like any other failure, logged in `run.json`.
 ### Tests
 
 `tests/test_run.py` is #194's end-to-end regression, in CI. Four scenes are rendered by `cfcal synth --handover` at 480 × 360,
-one per case of #194, and handed over as a user would (photos, inventory, camera):
+one per case of #194, and handed over as a user would (photos and inventory). Since #230 `cfcal run` gets **no camera and no
+size flag**: `--camera auto` finds no profile (the store is an empty directory in the tests) and no board photos, takes the
+EXIF estimate and self-calibrates it in the solve (fx 420 ± 2 px recovered from the 26 mm default's 347 px), and in the
+mixed-sizes case two of the photos are handed over at twice the size and harmonised:
 
 | Case | Scene |
 | --- | --- |
@@ -1377,9 +1413,10 @@ reported (and the run stopped without `--allow-disconnected`). The dense step is
 (`tests/dense_helpers.fake_dense`: the true proxy put through an arbitrary Sim3, the solve's cameras as the model), and
 `cfcal run --from mesh-clean` cleans, validates against the true size and bundles: every required check and `bbox-*` pass,
 `marker-edge-length` within 0.1 % and `bbox` within 0.01 mm of the truth, `reprojection-dense` `not_checked` (the stand-in
-has no feature tracks). The gates are tested too: a 1 % scale error stops at validate (FAIL, no bundle), `--mesh` stops
-INCOMPLETE, the camera must be chosen, outputs are not overwritten without `--force`, and `run` calls only the subcommands.
-About two minutes on two threads.
+has no feature tracks); then `preview` and `report` (a PASS report). The gates are tested too: a 1 % scale error stops at
+validate (FAIL, no bundle), `--mesh` stops INCOMPLETE, at most one explicit camera choice, outputs are not overwritten
+without `--force`, and `run` calls only the subcommands. About nine minutes on the NUC's two threads (most of it validate's
+mesh gate through Node); `tests/test_run_auto.py`, #230's cases, about three more.
 
 `tests/test_run_integration.py` is the same chain with the real engines, opt-in: #190's integration scene (`ring`, seed 7,
 24 cameras), from the handover to the bundle in one `cfcal run`, with the object's true 60 × 45 × 50 mm as `--expect`:
@@ -1406,6 +1443,36 @@ support band, and the raw bounding box reading 0.5–1.4 mm of surface noise. `-
 faces (validate) fixed those; RefineMesh, opt-in since, was the error left at phone resolution ([RefineMesh](#refinemesh-opt-in)).
 The raw extremes of the vertices still read 0.3–1.0 mm large and stay in the details. A change that moves a result updates the
 test and docs/calibration-workflow.md's "Expected" together.
+
+## cfcal harmonise, preview, report, doctor
+
+The pieces of #230's one-command path. `cfcal run` calls the first three as steps; each also runs on its own.
+
+**`cfcal harmonise IMAGE… -o DIR --record FILE`** (`cfcal/harmonise.py`). When a folder holds one frame at several scales (the
+same upright aspect ratio exactly, so one factor on both axes, and no EXIF lens field differing: make, model, focal length,
+35 mm equivalent, digital zoom), the larger photos are downscaled to the smallest size by the exact factor with
+`cv2.INTER_AREA` and written to `DIR` as lossless PNG, each keeping its stored orientation and its EXIF block (copied into
+the PNG's `eXIf` chunk, so it gets the same camera as the photos that were that size); the others are linked. The originals
+are never touched. `FILE` records the sizes, each re-saved photo (`file`, `fromSize`, `toSize`, `factor`, `as`, `sha256`) and
+the interpolation. Sizes that are not one frame scaled are refused (exit 2) with docs/calibration-workflow.md's advice.
+
+**`cfcal preview WORK -o DIR`** (`cfcal/preview.py`). PNGs: `mesh-raw.png` (the dense step's `mesh.stl`),
+`mesh-raw-near-object.png` (its faces within the cleaned object's box grown by half) and `mesh-cleaned.png` (`object.stl`),
+each from four sides 90° apart, 20° above the horizon, up along the fitted support plane's normal when there is one, by a
+small numpy z-buffer (no GPU or display; back faces tinted red, so holes show); and `detections.png`, up to 24 tight crops of
+marker detections from solve.json (else detect.json), round-robin over marker sizes and statuses, with the corners c0..c3
+(c0 ringed) and the status colour (green used, orange χ² outlier, red set aside in detect). **Crops only, never a full
+frame**: a crop is the marker's quad grown by 0.35 of its edge, and one that would exceed half the photo's width or height is
+left out and counted. `preview.json` lists each crop's box in its photo.
+
+**`cfcal report WORK [-o FILE] [--compare OTHER] [--title T]`** (`cfcal/commands/report.py`). `report.md` from what the run
+left: the verdict (PASS, FAIL, INCOMPLETE, or where the run stopped; a validated.json older than a stop before validate is
+not read), the checks table (check, status, value, tolerance, unit; with `--compare` the other run's status and value and the
+change), the camera and how it was chosen, the re-saved photos, a summary of headline numbers (compared too), the detect,
+solve, dense and mesh-clean summaries, the warnings, the size (UNVERIFIED unless `bbox` passed), the previews linked
+relatively, and each step's seconds. It restates the subcommands' judgements and publishes nothing.
+
+**`cfcal doctor [--no-engines]`**: see [Setup](#setup).
 
 ## Notes
 
