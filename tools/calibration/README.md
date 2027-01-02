@@ -301,7 +301,7 @@ PYTHONPATH=tools/calibration .data/calibration-tools/bin/python -m cfcal synth -
 .data/calibration-tools/bin/python -m pytest tools/calibration
 ```
 
-The suite (about five minutes on two threads) covers the quaternion and transform round-trips, the camera model against
+The suite (about 24 minutes on two threads, run in [shards](#shards) in CI) covers the quaternion and transform round-trips, the camera model against
 OpenCV, the COLMAP exchange against a hand-computed case, the validator against the TypeScript tests' cases, `synth`'s byte
 for byte reproducibility, the ground truth's validity and its corner accuracy, the corner order of both detectors, OpenCV's
 codebook against the AprilTag library, the degradations, the meshes and the fixtures; `cfcal detect` (`tests/test_detect.py`):
@@ -322,6 +322,33 @@ that hold crops only, the report on a PASS and a FAIL);
 `tests/test_dense_integration.py` and `tests/test_run_integration.py` run the engines and are opt-in
 ([below](#measured-synthetic-186-1)). The fixture comparison allows ±1 grey level on under 0.1 % of pixels and 1e-6 in numbers, so that another CPU's
 last-bit floating point differences don't fail it. Byte-for-byte reproducibility is tested within one machine.
+
+### Shards
+
+The whole suite takes about 24 minutes on two threads (measured 2027-01-02, #240: `pytest tools/calibration --durations=0`),
+so CI runs it as six parallel shards, each a job at `CFCAL_THREADS=2`. `tests/conftest.py` defines them (`SHARDS`) by test
+file or `file::test_function`. A test that no shard names runs in `core`, so a new test file always runs somewhere.
+
+| Shard | Tests | About (local, 2 threads) |
+| --- | --- | --- |
+| `run-scenes` | `test_run.py::test_synthetic_scene_through_cfcal_run_to_a_bundle` (cfcal run on each synthetic scene) | 4 min |
+| `run` | the rest of `test_run.py` | 5.5 min |
+| `run-auto` | `test_run_auto.py` | 3 min (about 6 in CI) |
+| `cards` | `test_solve.py::test_twisted_and_bent_cards_are_fitted_not_rejected`, `test_support.py` | 3.5 min |
+| `solve` | the rest of `test_solve.py` | 4 min |
+| `core` | everything else | 4.5 min |
+
+Run one shard locally like this. Without `CFCAL_SHARD`, every test runs as before, and an unknown shard name stops the run:
+
+```sh
+CFCAL_SHARD=solve CFCAL_THREADS=2 .data/calibration-tools/bin/python -m pytest tools/calibration
+CFCAL_SHARD=solve .data/calibration-tools/bin/python -m pytest tools/calibration --collect-only -q | tail -n 1   # 33/454
+```
+
+The checks are named `cfcal pytest (synthetic data, <shard>)`, one per shard. `cfcal pytest (synthetic data)`, the name
+of the single job before #240, is now a summary job. It passes only if every shard passed and the shards' test counts add
+up to the whole suite's collected count. When a shard nears its 20-minute limit, rebalance `SHARDS` from `--durations=0`.
+Splitting a file rebuilds its module-scoped fixtures in each shard that runs part of it.
 
 ## cfcal detect
 
