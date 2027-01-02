@@ -235,7 +235,13 @@ list, are replaced; unknown keys are errors), and the flags override both. The k
     shrink with the tag.
   - `warpMm` twists every card out of its plane (c0 and c2 up by h, c1 and c3 down, h uniform in ±warpMm per marker, in
     `extensions["cfcal.synth"].markers[].warpMm`): a card on a soft or uneven support. It is the one out-of-plane shape
-    of four corners that no plane absorbs.
+    of four corners that no plane absorbs. The corners move straight out of the plane, so the edges lengthen by 2h²/s,
+    which paper would not (0.24 mm at h = 2 mm on a 30 mm card).
+  - `bendMm` bends every card as paper bends (#227): a cylinder about an axis through its centre at a random angle
+    (`bendAxisDeg`), its corners farthest from the axis sagging by d, uniform in ±bendMm per marker (`bendMm` in the
+    markers' extension), the paper's length kept, so the corners draw in. Along an edge the corners stay coplanar and the
+    square draws in by 8·d²/(3·s²) of s; along a diagonal the corners twist by d/2. The corners are given relative to
+    their mean plane, the marker's frame.
 
   `tests/solve_helpers.py` `TRIAL_LIKE` is the first real-photo trial as such a scene.
 - `cameras.radiusMm` and `heightMm` take a `[min, max]` range.
@@ -518,7 +524,7 @@ that).
 
 ```sh
 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal solve session.json -o session.json \
-  [--anchor ID] [--ground-anchor] [--refine-intrinsics [--free-aspect]]
+  [--anchor ID] [--ground-anchor] [--refine-intrinsics [--free-aspect]] [--rigid-cards]
 ```
 
 It reads a session with observations (`cfcal detect`) and cameras (`cfcal intrinsics`). It estimates every image's camera
@@ -545,8 +551,8 @@ Compare two solves of one scene only after aligning them on a common marker.
    often the wrong one. Re-scoring passes (ICM) then re-place nodes whose other branch fits better.
 3. **Bundle adjustment.** `scipy.optimize.least_squares` (trf, an LSMR trust region, an analytic sparse Jacobian checked
    against finite differences in the tests). The parameters are the camera rotations and centres and the marker rotations
-   and translations, as left perturbations on SO(3), plus optionally the intrinsics (`fx fy cx cy k1 k2 p1 p2`; k3 held).
-   The anchor is fixed. Residuals are whitened by each observation's σ: its `cornerSigmaPx` (0.5 px if absent), or the
+   and translations, as left perturbations on SO(3), each card's twist ([Cards that are not flat](#cards-that-are-not-flat)),
+   plus optionally the intrinsics (`fx fy cx cy k1 k2 p1 p2`; k3 held). The anchor's pose is fixed. Residuals are whitened by each observation's σ: its `cornerSigmaPx` (0.5 px if absent), or the
    [error model](#the-error-model)'s σ_eff once that is active. The loss is
    **Huber** on each corner's whitened error, with scale `2 × √(variance factor)` (written as `solver.lossScalePx`). It is
    solved by iteratively reweighted linear steps: scipy's own `loss='huber'` converged far more slowly on these problems
@@ -560,7 +566,16 @@ Compare two solves of one scene only after aligning them on a common marker.
      marker size or 15° apart. The larger cluster keeps the id; the other's observations are rejected
      (`reason: duplicate-id`), and the issue is an **error**.
    - **Contradicted sizes.** A marker whose observations disagree with its stated size gets a free scale λ.
-   Either finding makes the solve restart cold (at most 3 times).
+   - **A rejected anchor.** A default anchor whose own observations the χ² test rejects (most of them, in two or more
+     images) would leave the world frame on what is left of it: another marker becomes the anchor (`anchorsRejected` in
+     the round). A named `--anchor` is kept. This and the re-pose below come with the cards' twists (not with
+     `--rigid-cards`).
+
+   Any of these makes the solve restart cold (at most 3 times). Before the size test, a card that lost most of its
+   observations is **re-posed**: its pose and twist are fitted again, the cameras held, from each distinct IPPE branch of
+   its views through their solved cameras. If one fit explains most of its observations, the card takes it and they are
+   inliers again (`reposed` in the round). A twisted card's two branches fit a near-frontal view about equally, the
+   initialisation scores them as if the card were flat, and the adjustment does not undo a wrong start (#227).
 6. **Polish and covariance.** A final linear least-squares step on the inliers gives the covariance
    `(JᵀJ)⁻¹ · max(s², 1)`, where `s² = Σr² / (m − n)` is the variance factor (its diagonal blocks, through a sparse LU). Each pose's 1σ
    is `rotationRad` (δ about the world axes, R = exp([δ]×)·R̂) and `translationMm`.
@@ -595,8 +610,9 @@ default start 12 % off, `--refine-intrinsics`, fx and fy apart to compare like w
 
 The pre-pass changes nothing: the rounds' Huber adjustment already converges on all the evidence, and it is the hard χ²
 test afterwards that throws the large tags away. The error model keeps them. Its limit: a twisted card misfits on every view
-of it, by its own twist, which no per-observation σ describes. On twist alone (`warpMm` 0.4, no floor) whole cards are still
-rejected, evenly over radius and size; the error model then keeps the σ honest but cannot keep those cards.
+of it, by its own twist, which no per-observation σ describes. On twist alone (`warpMm` 0.4, no floor) whole cards were still
+rejected, evenly over radius and size; the error model kept the σ honest but could not keep those cards. Each card's twist
+does ([below](#cards-that-are-not-flat)).
 
 As the last check, `outliers-correlated` is raised when the rejections still concentrate at radius ≥ 0.5 of the half
 diagonal or on the top quarter of the tags by edge (that group rejected ≥ 2 × as often as the rest, ≥ 10 points more, one-sided
@@ -614,6 +630,42 @@ the camera is not refined). The camera's block is then
 `f cx cy k1 k2 p1 p2`, fx = fy = f, both with σ(f). `--free-aspect` refines them apart. The choice is in
 `solution.solver.squarePixels`, the settings and `errorBudget.intrinsics`; `cfcal validate` repeats it in its re-solves.
 
+
+### Cards that are not flat
+
+The markers stand around the object at mixed heights and angles, propped on stands, boxes and soft supports, and a printed
+card is paper on card: it bends and twists slightly. No card can be assumed flat (#181, #227). A card fitted as a rigid, flat
+square misfits on every view of it, so the χ² test rejects it wholesale. On the scenes [measured below](#cards-that-are-not-flat-measured)
+a twist or bend of 0.5–2 mm rejected 20–59 % of the observations and missed the thresholds in most runs.
+
+Four corners have exactly one shape that no plane absorbs: 12 coordinates, less 6 for the pose, 1 for the scale and 4 for
+the corners' place in the plane. That shape is the **twist**, c0 and c2 out of the plane by +w and c1 and c3 by −w. A paper
+bend is a cylinder (paper is developable). Along a diagonal it is a twist at the corners (w = half the sag). Along an edge it
+leaves the corners coplanar and only draws them in across the axis, by 8·d²/(3·s²) of the edge (0.11 % at 1 mm on 50 mm,
+0.43 % at 2 mm). So the adjustment gives every card one more parameter, its twist w:
+
+- The corners are `c·X_k + w·T_k` (`cfcal/markers.py` `card_corners`), T_k = (0, 0, ±1). c = √(1 − (w / (s/2))²) draws them
+  in so that every edge keeps its printed length s. Paper does not stretch, so **the scale stays the printed edges'**. Moving
+  the corners straight out of the plane would lengthen each edge by 2w²/s, +0.08 % at w = 1 mm on a 50 mm card.
+- A Gaussian prior around 0 of σ **2 % of the edge** (1 mm on a 50 mm card, `TWIST_PRIOR_REL`), one residual row per card.
+  That is wide enough for a realistic bend and keeps a twist that the views cannot see (near-frontal views only) at 0.
+- Every card has it, the anchor's too (a twist is not a gauge freedom). The twists go into the covariance, so the poses' σ
+  include them.
+- **`card-not-flat`** (warning) names a card twisted by more than **1 % of its edge** (its corners 0.5 mm out of one plane on
+  a 50 mm card, 0.3 mm on a 30 mm one) and by more than 3σ. The message gives the bend across the card (about 2|w|) and asks
+  for a reprint on stiffer card or a stiffened card. The solve has fitted the twist, so the poses hold. But a card that
+  bends may also flex or rock between photos, and no twist describes that.
+- `cfcal validate` uses the same corners: the reprojection check with each card's fitted twist, and the holdout fit with the
+  held-out card's twist free under the same prior. So does `cfcal dense`'s marker check.
+- `--rigid-cards` holds every card flat (w = 0, no prior rows, no `cards`), as before #227. It is only for comparing with an
+  older solve. `cfcal validate` repeats it in its re-solves (`settings.rigidCards`).
+
+Two other options were weighed. One was to inflate the σ of a card whose planarity residual is high, instead of fitting
+anything. That keeps the card's views but not their information: the misfit is systematic on every view of the card, so it
+biases the poses, and a larger σ only hides that. The other was a second, in-plane mode for the edge-parallel draw-in. It is
+second order: its derivative at a flat card is zero, so a fit cannot start it from 0. It is also small (0.1 % at 1 mm), and on
+the scenes below what is left of it stays inside the thresholds. So the twist is the one mode.
+
 ### What it writes
 
 - `solution`:
@@ -630,6 +682,9 @@ the camera is not refined). The camera's block is then
     stated σ), `covarianceFactor` (max(s², 1) with s² over the σ the solve used: σ_eff when the error model is active) and `dof`;
   - `errorModel`: `active`, `statedSigmaFactor`, `floorPx`, `relativeMisfit`, the observations it was fitted to and its
     likelihood ratio;
+  - `cards` ([Cards that are not flat](#cards-that-are-not-flat)): per card `twistMm`, `sigmaMm` and `flagged`, and their
+    `meaning` (absent with `--rigid-cards`); the settings add `rigidCards`, `twistPriorRel`, `cardWarnRel` and `cardWarnSigmas`;
+    each round records `anchorsRejected` and `reposed`;
   - `outlierCorrelation`: the rejection rates by radius and by size that the `outliers-correlated` test reads;
   - `residuals`: RMS, median, p95 and max per observation (with `sigmaPx` stated and, when the error model is active,
     `sigmaEffPx`), image, marker and component, and overall;
@@ -651,6 +706,7 @@ the camera is not refined). The camera's block is then
 | `marker-scale` | warning | The marker's printed size differs from the inventory: `scaleFactor` (e.g. 0.97 for 97 mm printed as 100). Measure it and set `measuredSizeMm`. |
 | `duplicate-marker-id` | error | Two printed markers share an id. Remove one and re-shoot or re-detect. |
 | `outliers-rejected` | info | The number of observations rejected by χ². |
+| `card-not-flat` | warning | A card twisted by more than 1 % of its edge and 3σ ([Cards that are not flat](#cards-that-are-not-flat)): its corners are `twistMm` out of one plane, a bend across it of about twice that. The solve fitted it. Reprint it on stiffer card or stiffen it; if it also has many outliers, it moved between photos. |
 | `outliers-correlated` | warning | The rejections concentrate at the image's edge or on the largest tags ([the error model](#the-error-model)): the views that pin the distortion are thrown away, so the intrinsics are likely wrong (or the large cards not flat). Calibrate a board or use a profile; with an EXIF estimate, `--refine-intrinsics`. |
 | `intrinsics-*` | warning | See [Intrinsics](#stages). |
 | `not-converged` | warning | The outlier rounds did not settle, or the last round's or the final adjustment stopped at its limit: the poses may be off their minimum. An earlier round that reaches its limit does not count (it only proposes the inliers the next round re-solves from). |
@@ -709,8 +765,9 @@ fx and k1, k2 are within 3σ on every seed, before and after. fx = fy on its own
 error of 0.46 px and σ(fx) 0.76 px: the tie takes a third off σ(fx) and a sixth off the error. On the same scene with the
 stated σ right (no floor, no twist) the error model stays off, and the tie takes the fx error from 0.49 to 0.29 px (z: 1.64
 to 1.25; the poses' z 0.97). After, the σ is conservative on twisted cards, not optimistic: a twist's misfit is mostly
-orthogonal to the parameters, so it inflates the residuals more than the estimates. A per-card twist parameter in the
-adjustment would model it; it is not in v1. Seed 10 has a marker seen once and a duplicate id reported for a card that has
+orthogonal to the parameters, so it inflates the residuals more than the estimates. This table is #222's, measured with
+every card held flat; #227 now fits each card's twist ([Cards that are not flat](#cards-that-are-not-flat); on this scene
+[below](#cards-that-are-not-flat-measured)). Seed 10 has a marker seen once and a duplicate id reported for a card that has
 none, before and after alike (its pose errors are 24σ).
 
 Over 10 seeds, the normalised errors (true error ÷ σ) have a standard deviation of 1.04 at the default noise and 1.00 at
@@ -718,6 +775,65 @@ Over 10 seeds, the normalised errors (true error ÷ σ) have a standard deviatio
 cover duplicate ids, unconstrained images and markers, a named anchor with `--ground-anchor`, the residual statistics,
 self-calibration from intrinsics 2 % off (recovered within 3σ) and from the trial's start (above), the error model, the EXIF fallback, and the CLI end to end (detect, then solve)
 on `ring-seed-1`.
+
+#### Cards that are not flat, measured
+
+`tests/solve_helpers.py` has two scenes for it (#227), observations only, the camera known (held), seeds 1–3. **metric-mixed**
+is 50/100/150 mm cards flat, on a box and tilted on stands, with a phone at 0.4–1.7 m (σ 0.25 px). **propped** (`PROPPED`) is
+the trial's shoot (1200 × 1600, f 1070 px) with ten 30 mm and seven 50 mm cards propped up to 60 and 100 mm high, tilted up to
+40° and 60°, and none flat on the support. Its σ is cfcal detect's model and right. Each card is twisted by up to ±w
+(`cornerErrors.warpMm`, uniform per card) or bent as paper bends by up to ±d (`bendMm`, a random axis). Before is the solve
+with every card flat (`--rigid-cards`, identical to #222's); after is each card's twist, with the anchor and re-pose rescues. The
+thresholds are #189's, unchanged, with the tag-size and distance rule (`solve_helpers.allowance`); a run is within them when
+every marker's translation and rotation and every inter-marker distance is.
+
+| Scene | Cards | Rejected | Cards rejected whole | Runs within the thresholds | Worst marker error ÷ allowance | Worst distance error ÷ allowance | `card-not-flat` (cards) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| metric-mixed | flat | 0.6 → 0.5 % | 0 → 0 | 3 → 3 of 3 | 0.71 → 0.71 | 0.05 → 0.05 | 0 |
+| metric-mixed | twist ±0.5 mm | 29.0 → 0.7 % | 1 → 0 | 1 → 3 of 3 | 6.14 → 0.72 | 3.18 → 0.04 | 0 |
+| metric-mixed | twist ±1 mm | 51.8 → 0.6 % | 10 → 0 | 1 → 3 of 3 | 7.69 → 0.37 | 2.80 → 0.06 | 7 |
+| metric-mixed | twist ±2 mm | 59.2 → 1.6 % | 17 → 0 | 1 → 3 of 3 | 19 → 0.54 | 1.42 → 0.18 | 21 |
+| metric-mixed | bend ±1 mm | 19.6 → 0.6 % | 1 → 0 | 1 → 3 of 3 | 16 → 0.73 | 5.81 → 0.06 | 0 |
+| metric-mixed | bend ±2 mm | 29.8 → 0.7 % | 6 → 0 | 0 → 3 of 3 | 2.77 → 0.83 | 0.14 → 0.09 | 7 |
+| metric-mixed | twist ±1 and bend ±1 mm | 43.8 → 0.7 % | 7 → 0 | 3 → 3 of 3 | 0.93 → 0.35 | 0.19 → 0.05 | 12 |
+| propped | flat | 0.3 → 0.3 % | 0 → 0 | 3 → 3 of 3 | 0.40 → 0.40 | 0.04 → 0.04 | 0 |
+| propped | twist ±0.5 mm | 34.3 → 0.3 % | 4 → 0 | 1 → 3 of 3 | 11 → 0.38 | 1.14 → 0.07 | 11 |
+| propped | twist ±1 mm | 43.8 → 0.5 % | 7 → 0 | 0 → 3 of 3 | 550 → 0.38 | 0.63 → 0.17 | 24 |
+| propped | twist ±2 mm | 48.0 → 6.1 % | 6 → 0 | 0 → 3 of 3 | 155 → 0.90 | 2.17 → 0.49 | 37 |
+| propped | bend ±1 mm | 34.2 → 0.3 % | 3 → 0 | 0 → 3 of 3 | 8.21 → 0.43 | 2.22 → 0.08 | 13 |
+| propped | bend ±2 mm | 47.8 → 1.0 % | 8 → 0 | 0 → 3 of 3 | 24 → 0.64 | 1.41 → 0.20 | 21 |
+| propped | twist ±1 and bend ±1 mm | 49.4 → 0.9 % | 5 → 0 | 0 → 3 of 3 | 155 → 0.51 | 2.26 → 0.12 | 26 |
+
+- Rejections drop to the flat cards' level (0.3–1.6 %; 6.1 % with a ±2 mm twist on the 30 mm cards, below), and no card is
+  rejected whole (up to 17 of 13 × 3 before). Every run is within the thresholds: 42 of 42, against 14 of 42 before.
+- **Flat cards are unchanged:** the same observations are rejected, and the poses move by a small fraction of their σ (at
+  most 0.35 σ per camera, `tests/test_solve.py`). No card is flagged.
+- The fitted twists are the cards' own (within 4σ, or 0.2 % of the edge). `card-not-flat` names every card twisted by more
+  than 2 % of its edge and none under 0.5 %. It does not fire at ±0.5 mm on the 50–150 mm cards, where that is under 1 %.
+- Its limits: a ±2 mm twist on a 30 mm card is 6.7 % of its edge, beyond a realistic bend, and synth's `warpMm` stretches
+  such a card's edges by 0.24 mm, which paper would not. What the twist cannot fit there (and, at ±2 mm, a bend's in-plane
+  draw-in) makes the σ optimistic: the errors ÷ σ spread with std 4.2 (twist ±2 mm) and 2.3 (bend ±2 mm) on propped, against
+  1.1–1.8 up to ±1 mm. The poses stay within the thresholds.
+- Three propped runs went wrong for another reason at first, all from a twisted card's IPPE branches. On seed 1 at ±1 mm the
+  default anchor (a 30 mm card twisted 0.8 mm, seen by all 25 cameras) started on the wrong branch: its own observations were
+  rejected, and the world frame rested on its one remaining view, so the cameras were 1 m off (before as well). Another card
+  started 66° off and was rejected whole. The anchor and re-pose rescues ([Stages](#stages), 5) fix both.
+
+**On the trial-like scene** (`TRIAL_LIKE`, #222's: seeds 1–10, `--refine-intrinsics` from the 26 mm default, fx = fy), its
+cards twisted by up to ±0.4 mm. *As is* is with its unstated 0.15 px floor; *twist alone* has no floor, the case #222 could
+not keep:
+
+| | as is: flat cards → twist | twist alone: flat cards → twist |
+| --- | --- | --- |
+| observations rejected | 9.1 → 1.8 % | 45.0 → 1.2 % |
+| cards rejected whole (over the 10 seeds) | 1 → 0 | 24 → 0 |
+| fx error, RMS; σ(fx), mean | 0.39 → 0.35 px; 0.54 → 0.31 px | 0.16 → 0.08 px; 0.40 → 0.06 px |
+| worst marker translation error | 0.69 → 0.69 mm | 3.62 → 0.16 mm |
+| `not-converged`; `outliers-correlated`; `duplicate-marker-id` | 0 → 1; 2 → 0; 1 → 0 | 10 → 0; 0; 1 → 0 |
+
+The flat-card column repeats #222's 9.1 %. Seed 10's duplicate id for a card that has none (above) was a twisted card, and it
+goes. One run (as is, seed 4) now reports `not-converged`; its cameras are within 0.58 mm and its markers within 0.15 mm. With
+the twist the fx error is within 2.7 σ(fx) on every seed.
 
 ## Engines
 
@@ -1037,8 +1153,8 @@ The checks that measure in the mesh's frame need its cameras:
 | --- | --- | --- | --- |
 | `marker-edge-length` | yes | Every marker seen in ≥ 2 views (rays ≥ 2° apart): its four corners triangulated with the frame's cameras held fixed (least-squares ray intersection, then the pixel residual); the mean relative error of all edges against the known sizes (`measuredSizeMm`, else `sizeMm`): the scale error. | ±0.5 % |
 | `marker-edge-length-max` | yes | The single edge worst against its own tolerance. | the length rule |
-| `holdout-marker-distance` | yes | The `--holdout` (5) non-anchor markers seen most, each in turn: its observations dropped, `cfcal solve` re-run with the original solve's options (the same anchor and ground, and `--refine-intrinsics` if the last `cfcal solve` in the provenance asked for it or `solution.solver.refinedIntrinsics` says it was kept; the loss is always Huber; recorded in `extensions["cfcal.validate"].holdout.solveOptions`), its pose fitted to its corners with the re-solved cameras fixed (a rigid square of the known edge), and its corners compared with the solution's. | the length rule on its distance from the anchor |
-| `reprojection` | yes | The solution's corner reprojection, recomputed from its poses and cameras over the used observations: RMS (p95 and max in the message). | 1 px |
+| `holdout-marker-distance` | yes | The `--holdout` (5) non-anchor markers seen most, each in turn: its observations dropped, `cfcal solve` re-run with the original solve's options (the same anchor and ground, and `--refine-intrinsics` if the last `cfcal solve` in the provenance asked for it or `solution.solver.refinedIntrinsics` says it was kept; the loss is always Huber; recorded in `extensions["cfcal.validate"].holdout.solveOptions`), its pose fitted to its corners with the re-solved cameras fixed (a square of the known edge, its twist free under the solve's prior unless the solve held the cards flat, #227), and its corners compared with the solution's. | the length rule on its distance from the anchor |
+| `reprojection` | yes | The solution's corner reprojection, recomputed from its poses, cameras and each card's fitted twist (`extensions["cfcal.solve"].cards`) over the used observations: RMS (p95 and max in the message). | 1 px |
 | `reprojection-dense` | no | The dense model's own fit: the mean reprojection error of its feature tracks, as `cfcal dense` recorded it (`extensions["cfcal.dense"].sparse.meanReprojectionErrorPx`, COLMAP's figure, not recomputed). `not_checked` without a dense step (or with no triangulated point). Optional, but like every check that runs, a fail fails the verdict: a dense model that does not fit its own photos to 1 px is the frame `marker-edge-length` and `alignment` are measured in, so their passes would not mean much. | 1 px |
 | `alignment` | yes (A) | The Sim3's RMS against #189's camera centres: recomputed from `--model`, else as recorded; at least 3 points. The cameras whose solve pose is weak (σ\|t\| above the tolerance, or above 3 × the median when the median is; no σ when others have one) are left out of the RMS and named, with their error, in the message and `details.alignment.poseSigma`; the all-camera RMS is in `allCamerasRmsMm` (#213). A median camera σ\|t\| above the tolerance **fails** the check, saying so (SOLVE POSE UNCERTAINTY EXCEEDS THE ALIGNMENT TOLERANCE: improve the poses with calibrated intrinsics, bigger or closer markers, more markers per photo, a higher resolution): the solve cannot place the mesh to within it. `not_checked` without an alignment, and under fallback B (`fixed-marker-triangulation`: the model's cameras are the solve's, so it would compare them with themselves); `reprojection-dense` is then required in its place. | 0.5 % of the cameras' spread (RMS distance from their centroid) |
 | `mesh-integrity` | yes | CanFactory's mesh gate (below). | must pass |

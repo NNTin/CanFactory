@@ -87,6 +87,11 @@ OPTIONAL: dict[str, object] = {
         # Cards that are not flat (soft or uneven supports, paper lifting off the card): each marker's corners are moved out of
         # its plane by a twist, c0 and c2 by +h, c1 and c3 by −h, h uniform in ±warpMm per marker. No plane absorbs it.
         'warpMm': 0,
+        # Bent cards (#227): each card bent as a cylinder, as paper on card bends, about an axis through its centre at a random
+        # angle; its corners farthest from the axis sag by d, uniform in ±bendMm per marker, and the paper's length is kept (the
+        # corners draw in). Given relative to the corners' mean plane: along an edge it draws the square in, along a diagonal it
+        # also twists it.
+        'bendMm': 0,
     },
 }
 
@@ -355,6 +360,7 @@ def check_spec(spec: dict) -> None:
         raise SpecError("cornerErrors.statedSigma must be 'noise' or 'detect'.")
     _number(errors['floorPx'], 'cornerErrors.floorPx', 0, 20)
     _number(errors['warpMm'], 'cornerErrors.warpMm', 0, 50)
+    _number(errors['bendMm'], 'cornerErrors.bendMm', 0, 50)
     if obs['render'] and errors != OPTIONAL['cornerErrors']:
         raise SpecError('cornerErrors applies to the observations-only mode (observations.render false).')
     ids = spec['ids']

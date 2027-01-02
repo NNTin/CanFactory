@@ -111,7 +111,7 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 | Flags | Step |
 | --- | --- |
 | `--camera FILE` \| `--profile NAME` \| `--exif-estimate` (exactly one; required) | 1–2: the camera decision ([No profile](#no-profile)) |
-| `--anchor ID`, `--ground-anchor`, `--refine-intrinsics`, `--free-aspect` | 3 |
+| `--anchor ID`, `--ground-anchor`, `--refine-intrinsics`, `--free-aspect`, `--rigid-cards` | 3 |
 | `--allow-disconnected` | 3: go on with one component ([Disconnected components](#disconnected-components)) |
 | `--fixed-poses`, `--component`, `--max-image-size`, `--dense-max-image-size`, `--resolution-level`, `--max-resolution`, `--refine`, `--refine-resolution-level`, `--matcher`, `--timeout` | 4 (passed to `cfcal dense`) |
 | `--mesh STL` | skip 4: clean and validate a mesh already in the solve's world frame (no alignment, so the verdict is at best INCOMPLETE) |
@@ -187,6 +187,11 @@ Read `solution.issues`, `solution.residuals` and `extensions["cfcal.solve"].sigm
 - **`outliers-correlated`**: the rejected observations concentrate at the image's edge or on the largest tags. Those are
   the views that pin the distortion, so the intrinsics are likely wrong (or the large cards not flat). Report it; calibrate
   with a board or a profile, or, with an EXIF estimate, solve with `--refine-intrinsics`.
+- **`card-not-flat`**: a card is bent or twisted by more than 1 % of its edge (0.5 mm on a 50 mm card). The solve fits each
+  card's twist, with the corners drawn in so that the edges keep their printed length, so its poses still hold and its views
+  are not rejected for it (#227). Report the card's number and how much it is bent (the message gives both), and advise
+  reprinting it on stiffer card or stiffening it: a card that bends may also flex or rock between photos, and many outliers
+  on it say it did. `--rigid-cards` holds every card flat (as before #227), only to compare with an older solve.
 - **`not-converged`**: the outlier rounds did not settle, or the final adjustment stopped at its iteration limit, so the
   poses may not be at the minimum. It is not expected on a clean scene (an early round that reaches its limit and is then
   re-solved does not count). Report it; the validate checks still decide, and a weak geometry (views from one side,
@@ -195,9 +200,10 @@ Read `solution.issues`, `solution.residuals` and `extensions["cfcal.solve"].sigm
   its start. Usually a minority resolution: see [Mixed resolutions](#mixed-resolutions).
 - **fx = fy.** `--refine-intrinsics` ties fx = fy **at their mean**, whatever the start, a board profile with fx ≠ fy
   included. Keep a board profile's fx ≠ fy by not refining, or pass `--free-aspect`.
-- **Bent or twisted cards.** A card that is not planar misfits in every view of it, and its observations are currently
-  rejected wholesale: the error model has no per-card twist parameter (a current limitation). Each card must be rigid: the
-  paper fully glued to stiff board. Its height and angle do not matter.
+- **Bent or twisted cards.** The solve fits each card's slight twist (#227), so a card that is not planar is no longer
+  rejected wholesale, and `card-not-flat` (above) names one bent by more than 1 % of its edge. Each card must still be
+  rigid during the shoot: the paper fully glued to stiff board, so that it does not flex or rock between photos, which no
+  twist describes. Its height and angle do not matter.
 - **`outliers-rejected`** (info): observations the χ² test set aside (the rehearsal: 5 of 130, oblique or partly covered
   tags). They are flagged `outlier` in `observations[]` and not used.
 
@@ -459,7 +465,7 @@ Capture advice for the pilot, in order of impact:
 2. **A board calibration** at the shooting resolution (`cfcal intrinsics board`, the `camera-calibration` skill), saved as a
    profile. The trial's self-calibration was the weakest link (fx ± 0.7 %, residuals growing to 1.5 px at the edge).
 3. **Rigid, stationary markers** round the object at mixed heights and angles, each print fully glued to stiff board
-   (bent or twisted cards are currently rejected). A hard surface under the object gives a cleaner footprint than a carpet
+   (a slight bend or twist is fitted, #227, but a card that flexes between photos is not). A hard surface under the object gives a cleaner footprint than a carpet
    ([The object's support](#the-objects-support)): a quality tip, not a requirement.
 4. **Bigger tags near the object**: each ≥ 60–80 px across at the resolution sent (30 mm tags at 30–45 px limited the poses).
    Print with the full quiet zone and cut outside it.

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from scipy.optimize import brentq
 
 from cfcal import __version__, limit_opencv_threads
 from cfcal.camera import Camera
@@ -66,6 +67,14 @@ def generate(spec: dict, seed: int, preset: str = 'custom', args: list[str] | No
     if errors['warpMm'] > 0:
         warp_rng = np.random.default_rng([seed, 212])
         warp = {m.id: float(warp_rng.uniform(-errors['warpMm'], errors['warpMm'])) for m in sorted(scene.markers, key=lambda m: m.id)}
+    # spec.cornerErrors.bendMm: each card bent as a cylinder (#227), its sag up or down, uniform in ±bendMm, about an axis at a
+    # uniform angle, from a stream of its own.
+    bend = {}
+    if errors['bendMm'] > 0:
+        bend_rng = np.random.default_rng([seed, 227])
+        bend = {m.id: (float(bend_rng.uniform(-errors['bendMm'], errors['bendMm'])), float(bend_rng.uniform(0, 180)))
+                for m in sorted(scene.markers, key=lambda m: m.id)}
+    cards = {k: (warp.get(k, 0.0), *bend.get(k, (0.0, 0.0))) for k in {*warp, *bend}}
     rays = Rays(camera, spec['render']['supersample']) if rendered else None
     deg = spec['degradations']
 
@@ -75,7 +84,7 @@ def generate(spec: dict, seed: int, preset: str = 'custom', args: list[str] | No
         image_id = f'IMG_{i:04d}'
         image_rng = np.random.default_rng([seed, i])
         if not rendered:
-            seen = _observe_geometric(scene, camera, scene_from_camera, image_id, options['maxDistanceMm'], warp)
+            seen = _observe_geometric(scene, camera, scene_from_camera, image_id, options['maxDistanceMm'], cards)
             if perturbed:
                 seen = _perturb(seen, np.random.default_rng([seed, i, 1]), options, errors)
             images.append({'id': image_id, 'file': f'{IMAGE_DIR}/{image_id}.png', 'cameraId': CAMERA_ID, 'width': width, 'height': height})
@@ -134,7 +143,7 @@ def generate(spec: dict, seed: int, preset: str = 'custom', args: list[str] | No
             synth_observations.append(entry)
 
     result.session = _session(spec, seed, preset, args, scene, camera, images, observations, synth_images, synth_observations, result,
-                              warp)
+                              cards)
     result.session['extensions']['cfcal.synth']['layoutAttempt'] = attempt
     issues = validate(result.session)
     if issues:
@@ -194,7 +203,7 @@ VISIBILITY_GRID = 6
 
 
 def _observe_geometric(scene: Scene, camera: Camera, scene_from_camera: Pose, image_id: str, max_distance: float = 0,
-                       warp: dict | None = None) -> list[dict]:
+                       cards: dict | None = None) -> list[dict]:
     """The observations of one image without rendering it (spec.observations.render false): the same rules as `_observe`,
     with the visible fraction from rays cast to a grid of points on each black square, through the renderer's own surfaces,
     back faces and coplanar rule."""
@@ -224,7 +233,7 @@ def _observe_geometric(scene: Scene, camera: Camera, scene_from_camera: Pose, im
                 hit &= other.inside(at[:, 0], at[:, 1])
             hidden |= hit
         obs = _observation(scene, index, 1 - hidden.mean(), camera, scene_from_camera, image_id, max_distance,
-                           (warp or {}).get(marker.id, 0.0))
+                           (cards or {}).get(marker.id, FLAT))
         if obs:
             out.append(obs)
     out.sort(key=lambda o: o['marker'].id)
@@ -232,13 +241,14 @@ def _observe_geometric(scene: Scene, camera: Camera, scene_from_camera: Pose, im
 
 
 def _observation(scene: Scene, index: int, fraction: float, camera: Camera, scene_from_camera: Pose, image_id: str,
-                 max_distance: float = 0, warp_mm: float = 0.0) -> dict | None:
+                 max_distance: float = 0, card: tuple = (0.0, 0.0, 0.0)) -> dict | None:
     """Marker surface `index`'s observation in an image, if the image sees it (MIN_VISIBLE, the corners in the image,
-    MIN_EDGE_PX, facing the camera, and within max_distance when that is > 0). `warp_mm` twists the card (spec.cornerErrors)."""
+    MIN_EDGE_PX, facing the camera, and within max_distance when that is > 0). `card` (twist, bend, bend axis) deforms the card
+    (spec.cornerErrors, `warped_corners`)."""
     marker = scene.markers[scene.surfaces[index].marker]
     if max_distance > 0 and np.linalg.norm(scene_from_camera.t - marker.scene_from_marker.t) > max_distance:
         return None
-    points = scene_from_camera.inverse().apply(marker.scene_from_marker.apply(warped_corners(marker.size_mm, warp_mm)))
+    points = scene_from_camera.inverse().apply(marker.scene_from_marker.apply(warped_corners(marker.size_mm, *card)))
     if fraction < MIN_VISIBLE or np.any(points[:, 2] <= 0):
         return None
     corners = camera.project(points)
@@ -261,11 +271,35 @@ def _observation(scene: Scene, index: int, fraction: float, camera: Camera, scen
     return {'session': session, 'marker': marker, 'surface': index, 'corners': corners, 'visible': float(fraction), 'viewAngle': angle}
 
 
-def warped_corners(size_mm: float, warp_mm: float = 0.0) -> np.ndarray:
-    """The corner model of a card twisted by warp_mm (spec.cornerErrors.warpMm): c0 and c2 lifted by it, c1 and c3 lowered."""
+#: A flat card: no twist, no bend (spec.cornerErrors).
+FLAT = (0.0, 0.0, 0.0)
+
+
+def warped_corners(size_mm: float, warp_mm: float = 0.0, bend_mm: float = 0.0, bend_axis_deg: float = 0.0) -> np.ndarray:
+    """The corner model of a card that is not flat (spec.cornerErrors). `warp_mm` twists it: c0 and c2 lifted by it, c1 and c3
+    lowered. `bend_mm` bends it as a cylinder, as paper bends (#227): about an axis through the centre at `bend_axis_deg` from
+    the marker's x axis, the corners farthest from the axis `bend_mm` above (below, when negative) it, the paper's length
+    across the axis kept (so the corners draw in by the arc's excess over its chord). The corners are then given relative to
+    their mean plane, the frame a solve sees: a bend along an edge leaves them coplanar but draws the square in across the axis
+    (by 8·d²/(3·s²) of s for a sag d over the edge s); a bend along a diagonal also twists them."""
     X = corner_model(size_mm)
     if warp_mm:
         X = X + np.outer([1, -1, 1, -1], [0, 0, warp_mm])
+    if bend_mm:
+        a = math.radians(bend_axis_deg)
+        n = np.array([-math.sin(a), math.cos(a), 0.0])  # across the axis: the direction the card curves in
+        s = X @ n
+        far = float(np.abs(s).max())
+        d = abs(bend_mm)
+        # The arc of half-length `far` that rises by d: θ = far / R with (1 − cos θ) / θ = d / far (increasing up to θ ≈ 2.33).
+        if d / far >= 0.72:
+            raise SpecError(f'cornerErrors.bendMm {d:g} is more than a {2 * far:g} mm card can sag.')
+        theta = brentq(lambda t: (1 - math.cos(t)) / t - d / far, 1e-12, 2.33, xtol=1e-15)
+        R = far / theta
+        lifted = X - np.outer(s, n) + np.outer(R * np.sin(s / R), n)
+        lifted[:, 2] += math.copysign(1.0, bend_mm) * R * (1 - np.cos(s / R))
+        X = lifted
+        X[:, 2] -= X[:, 2].mean()
     return X
 
 
@@ -274,7 +308,7 @@ def _perturb(seen: list[dict], rng: np.random.Generator, options: dict, errors: 
     √(30 px / edge), detect's σ model), then a fraction made outliers (one corner moved by shiftPx). Recorded per observation;
     the inlier σ becomes cornerSigmaPx. spec.cornerErrors.floorPx adds noise that cornerSigmaPx does not state. A nearly edge-on tag
     whose corners the noise turns anticlockwise is dropped, as no detector would decode it."""
-    errors = errors or {'statedSigma': 'noise', 'floorPx': 0, 'warpMm': 0}
+    errors = errors or {'statedSigma': 'noise', 'floorPx': 0, 'warpMm': 0, 'bendMm': 0}
     kept = []
     for obs in seen:
         sigma = options['cornerNoisePx']
@@ -384,8 +418,16 @@ def _stl(vertices: np.ndarray, triangles: np.ndarray) -> bytes:
     return b''.join(out)
 
 
+def spec_warp(spec) -> bool:
+    return option(spec, 'cornerErrors')['warpMm'] > 0
+
+
+def spec_bend(spec) -> bool:
+    return option(spec, 'cornerErrors')['bendMm'] > 0
+
+
 def _session(spec, seed, preset, args, scene: Scene, camera: Camera, images, observations, synth_images, synth_observations,
-             result: Result, warp: dict | None = None) -> dict:
+             result: Result, cards: dict | None = None) -> dict:
     if not observations:
         raise SpecError('No image observes any marker: move the cameras closer or use larger markers.')
     components = _components(scene, observations)
@@ -416,7 +458,7 @@ def _session(spec, seed, preset, args, scene: Scene, camera: Camera, images, obs
         marker = by_id[o['markerId']]
         world_from_camera = w_from_s @ scene_cameras[o['imageId']]
         world_from_marker = w_from_s @ marker.scene_from_marker
-        projected = camera.project_world(world_from_camera, world_from_marker.apply(warped_corners(marker.size_mm, (warp or {}).get(marker.id, 0.0))))
+        projected = camera.project_world(world_from_camera, world_from_marker.apply(warped_corners(marker.size_mm, *(cards or {}).get(marker.id, FLAT))))
         exact.append(np.linalg.norm(projected - np.asarray(o['corners']), axis=1))
     residuals = np.concatenate(exact)
 
@@ -478,7 +520,8 @@ def _session(spec, seed, preset, args, scene: Scene, camera: Camera, images, obs
             'object': {**scene.object, 'componentId': object_component},
             'markers': [{'markerId': m.id, 'layout': m.layout, 'cluster': m.cluster, 'sceneFromMarker': m.scene_from_marker.to_json(),
                          **({'printedMm': m.size_mm} if m.registered_mm is not None else {}),
-                         **({'warpMm': _clean(warp[m.id], 6)} if warp else {})}
+                         **({'warpMm': _clean(cards[m.id][0], 6)} if spec_warp(spec) else {}),
+                         **({'bendMm': _clean(cards[m.id][1], 6), 'bendAxisDeg': _clean(cards[m.id][2], 6)} if spec_bend(spec) else {})}
                         for m in sorted(scene.markers, key=lambda m: m.id)],
             'images': synth_images,
             'observations': synth_observations,

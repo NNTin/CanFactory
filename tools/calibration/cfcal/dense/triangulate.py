@@ -12,7 +12,7 @@ import math
 import numpy as np
 
 from cfcal.camera import Camera
-from cfcal.markers import corner_model, edge_mm, marker_key
+from cfcal.markers import card_corners, card_twists, edge_mm, marker_key
 from cfcal.transforms import Pose
 
 
@@ -62,6 +62,7 @@ def marker_check(doc: dict, image_poses: dict, image_cameras: dict, min_views: i
             continue
         seen.setdefault(marker_key(o), []).append(o)
     solution = {marker_key(p): p for p in (doc.get('solution') or {}).get('markerPoses', [])}
+    twists = card_twists(doc)  # each card's twist as cfcal solve fitted it (#227)
     results, edges_rel, corner_dev = [], [], []
     for key in sorted(seen, key=lambda k: (k.split(':')[0], int(k.split(':')[1]))):
         observations = seen[key]
@@ -87,7 +88,7 @@ def marker_check(doc: dict, image_poses: dict, image_cameras: dict, min_views: i
                  'meanEdgeMm': _r(mean_edge, 4), 'edgeRelError': _r(rel, 6),
                  'reprojectionRmsPx': _r(float(math.sqrt(np.mean(np.square(reprojection)))), 4)}
         if key in solution:
-            expected = Pose.from_json(solution[key]['worldFromMarker']).apply(corner_model(size))
+            expected = Pose.from_json(solution[key]['worldFromMarker']).apply(card_corners(size, twists.get(key, 0.0)))
             deviation = np.linalg.norm(corners - expected, axis=1)
             entry['solutionDeviationMm'] = _r(float(math.sqrt(np.mean(deviation ** 2))), 4)
             corner_dev.extend(deviation.tolist())

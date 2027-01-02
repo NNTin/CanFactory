@@ -40,7 +40,9 @@ exported from the browser is the same document with `kind: "canfactory.marker-in
   `π(K, d, cameraFromWorld_i · worldFromMarker_j · X_k) − x_ijk`
 
   where `X_k` is the corner on the marker (below), `π` the projection with intrinsics `K` and distortion `d`, and `x_ijk` the
-  detection. The solution's `sigma` comes from the covariance of that fit. Photogrammetry (COLMAP, OpenMVS) then reconstructs
+  detection. No card is assumed flat: `cfcal solve` gives each card a small twist, c0 and c2 out of its plane by +w and c1
+  and c3 by −w, with the edges kept at their printed length, and a prior around 0 (#227; its `extensions["cfcal.solve"].cards`).
+  The marker frame is then the one about which the corners twist. The solution's `sigma` comes from the covariance of that fit. Photogrammetry (COLMAP, OpenMVS) then reconstructs
   the object's surface from image features, and a similarity transform puts it into the metric marker frame
   (`reconstruction.alignment`).
 

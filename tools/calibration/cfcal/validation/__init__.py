@@ -25,10 +25,10 @@ import trimesh
 
 from cfcal import meshes
 from cfcal.camera import Camera
-from cfcal.markers import corner_model, edge_mm, marker_key
+from cfcal.markers import card_corners, card_twists, corner_model, edge_mm, marker_key
 from cfcal.posesigma import camera_sigmas, screen, spread_mm
 from cfcal.solve import Options as SolveOptions
-from cfcal.solve import SolveError, solve
+from cfcal.solve import TWIST_PRIOR_REL, SolveError, solve
 from cfcal.transforms import Pose
 from cfcal.validation import gate, sizes, visibility
 from cfcal.validation.frames import Frame, FrameError, View, component_images, model_frame, solution_frame
@@ -170,14 +170,18 @@ def marker_edges(doc: dict, frame: Frame, component: int, tol: Tolerances) -> tu
 
 def original_solve_options(doc: dict) -> dict:
     """How the session's solution was solved, so that a held-out re-solve repeats it: the gauge's ground, and whether the
-    intrinsics were refined (asked for in the last `cfcal solve`'s provenance args, or kept per `solution.solver`). cfcal solve
-    has no other options: its loss is always Huber, with its scale derived from the data, as it is in the re-solve."""
+    intrinsics were refined (asked for in the last `cfcal solve`'s provenance args, or kept per `solution.solver`), fx = fy, and
+    whether the cards were held flat (--rigid-cards, in the solve's settings). cfcal solve has no other options: its loss is always Huber, with its scale derived from the data, as it is in the re-solve."""
     sol = doc['solution']
     solver = sol.get('solver') or {}
     ground = sol['gauge'].get('ground') == 'anchor-on-support'
     refine = bool(solver.get('refinedIntrinsics'))
     # A self-calibration records whether it tied fx = fy (#216); one from before that option refined them apart.
     square = bool(solver.get('squarePixels', False)) if refine else True
+    # Whether the cards were held flat (#227). The solve's settings are the source of truth: a solve from before the option
+    # records none and held them flat (its provenance args cannot say so, the flag did not exist).
+    settings = ((doc.get('extensions') or {}).get('cfcal.solve') or {}).get('settings') or {}
+    rigid = bool(settings.get('rigidCards', True))
     source = 'solution.solver and solution.gauge'
     for entry in reversed(doc.get('provenance') or []):
         if entry.get('tool') == 'cfcal' and entry.get('step') == 'solve':
@@ -188,7 +192,7 @@ def original_solve_options(doc: dict) -> dict:
             ground = ground or '--ground-anchor' in args
             source = 'the last cfcal solve (its provenance args), solution.solver and solution.gauge'
             break
-    out = {'groundAnchor': ground, 'refineIntrinsics': refine, 'squarePixels': square, 'source': source}
+    out = {'groundAnchor': ground, 'refineIntrinsics': refine, 'squarePixels': square, 'rigidCards': rigid, 'source': source}
     if solver.get('tool') != 'cfcal solve':
         out['note'] = (f'The solution is from {solver.get("tool", "an unknown solver")!r}, not cfcal solve: the re-solves use '
                        'cfcal solve with these options.')
@@ -213,7 +217,8 @@ def holdout(doc: dict, component: int, count: int, tol: Tolerances) -> tuple[dic
     rows, skipped = [], []
     used = original_solve_options(doc)
     options = SolveOptions(anchor=int(anchor.split(':')[1]), ground=used['groundAnchor'],
-                           refine_intrinsics=used['refineIntrinsics'], square_pixels=used['squarePixels'])
+                           refine_intrinsics=used['refineIntrinsics'], square_pixels=used['squarePixels'],
+                           rigid_cards=used['rigidCards'])
     for key in candidates:
         trial = copy.deepcopy(doc)
         for name in ('solution', 'reconstruction', 'validation'):
@@ -228,7 +233,8 @@ def holdout(doc: dict, component: int, count: int, tol: Tolerances) -> tuple[dic
                                             if marker_key(c['anchor']) == anchor), -1))
         views = [(frame.views[o['imageId']].camera, frame.views[o['imageId']].world_from_camera, np.asarray(o['corners'], float))
                  for o in doc['observations'] if marker_key(o) == key and o.get('used') and o['imageId'] in frame.views]
-        predicted = fit_marker_pose(sizes[key], views) if len(views) >= 2 else None
+        prior = None if used['rigidCards'] else TWIST_PRIOR_REL * sizes[key]  # its twist free, as the solve's (#227)
+        predicted = fit_marker_pose(sizes[key], views, prior) if len(views) >= 2 else None
         if predicted is None:
             skipped.append({'marker': key, 'reason': 'without it, fewer than two of its views stay connected to the anchor'})
             continue
@@ -271,13 +277,14 @@ def reprojection(doc: dict, component: int, tol: Tolerances) -> tuple[list[dict]
     frame = solution_frame(doc, component)
     sizes = {marker_key(m): edge_mm(m) for m in doc['markers']}
     poses = {marker_key(p): Pose.from_json(p['worldFromMarker']) for p in sol['markerPoses'] if p['componentId'] == component}
+    twists = card_twists(doc)  # each card's twist as the solve fitted it (#227)
     residuals = []
     for o in doc.get('observations', []):
         key = marker_key(o)
         if not o.get('used') or o['imageId'] not in frame.views or key not in poses:
             continue
         view = frame.views[o['imageId']]
-        world = poses[key].apply(corner_model(sizes[key]))
+        world = poses[key].apply(card_corners(sizes[key], twists.get(key, 0.0)))
         try:
             uv = view.camera.project_world(view.world_from_camera, world)
         except ValueError:

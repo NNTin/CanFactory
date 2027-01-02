@@ -5,7 +5,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial import ConvexHull, QhullError
 
-from cfcal.markers import corner_model
+from cfcal.markers import card_corners, corner_model
 from cfcal.transforms import Pose, rotvec_to_matrix
 
 #: The least angle between two rays for a point to count as triangulated (degrees): below it, depth is not determined.
@@ -57,10 +57,12 @@ def kabsch(model: np.ndarray, measured: np.ndarray) -> Pose:
     return Pose(R, cs - R @ cm)
 
 
-def fit_marker_pose(size_mm: float, observations) -> Pose | None:
+def fit_marker_pose(size_mm: float, observations, twist_prior_mm: float | None = None) -> Pose | None:
     """A marker's worldFromMarker from its corners in ≥ 2 views [(camera, worldFromCamera, corners 4 × 2)], the cameras held
     fixed, the marker a rigid square of the known edge: Gauss–Newton on the corner reprojection error from the triangulated
-    corners. None when its corners cannot be triangulated."""
+    corners. With `twist_prior_mm`, the card also twists, as in cfcal solve (#227; cfcal.markers.card_corners), with that
+    prior σ (mm) around 0 (its residual in the reprojection's units: px per mm of the first view's scale). None when its
+    corners cannot be triangulated."""
     corners = []
     for k in range(4):
         point = triangulate([(cam, pose, c[k]) for cam, pose, c in observations])
@@ -70,13 +72,19 @@ def fit_marker_pose(size_mm: float, observations) -> Pose | None:
     model = corner_model(size_mm)
     start = kabsch(model, np.asarray(corners))
 
-    def residuals(x):
-        pose = Pose(rotvec_to_matrix(x[:3]) @ start.R, start.t + x[3:])
-        world = pose.apply(model)
-        return np.concatenate([_residuals(world, [(cam, wfc, c[k]) for k in range(4)]) for cam, wfc, c in observations])
+    # The prior's weight: its σ as the pixels it spans in the first view (a twist of σ moves a corner about that far).
+    cam0, wfc0, _ = observations[0]
+    depth = float(np.linalg.norm(start.t - wfc0.t))
+    prior_w = (cam0.fx / depth / twist_prior_mm) if twist_prior_mm else 0.0
 
-    fit = least_squares(residuals, np.zeros(6), method='lm')
-    return Pose(rotvec_to_matrix(fit.x[:3]) @ start.R, start.t + fit.x[3:])
+    def residuals(x):
+        pose = Pose(rotvec_to_matrix(x[:3]) @ start.R, start.t + x[3:6])
+        world = pose.apply(card_corners(size_mm, x[6]) if twist_prior_mm else model)
+        rows = [_residuals(world, [(cam, wfc, c[k]) for k in range(4)]) for cam, wfc, c in observations]
+        return np.concatenate(rows + ([[x[6] * prior_w]] if twist_prior_mm else []))
+
+    fit = least_squares(residuals, np.zeros(7 if twist_prior_mm else 6), method='lm')
+    return Pose(rotvec_to_matrix(fit.x[:3]) @ start.R, start.t + fit.x[3:6])
 
 
 def bbox_world(vertices: np.ndarray) -> np.ndarray:
