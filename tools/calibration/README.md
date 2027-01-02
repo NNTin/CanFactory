@@ -332,10 +332,10 @@ file or `file::test_function`. A test that no shard names runs in `core`, so a n
 | Shard | Tests | About (local, 2 threads) |
 | --- | --- | --- |
 | `run-scenes` | `test_run.py::test_synthetic_scene_through_cfcal_run_to_a_bundle` (cfcal run on each synthetic scene) | 4 min |
-| `run` | the rest of `test_run.py` | 5.5 min |
+| `run` | the rest of `test_run.py`, `test_run_auto.py` | 8 min |
 | `cards` | `test_solve.py::test_twisted_and_bent_cards_are_fitted_not_rejected`, `test_support.py` | 3.5 min |
 | `solve` | the rest of `test_solve.py` | 4 min |
-| `core` | everything else | 7.5 min |
+| `core` | everything else | 4.5 min |
 
 Run one shard locally like this. Without `CFCAL_SHARD`, every test runs as before, and an unknown shard name stops the run:
 
