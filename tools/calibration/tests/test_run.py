@@ -2,8 +2,11 @@
 asserted against the ground truth, and every gate of `cfcal run` exercised.
 
 The four cases of #194: mixed marker sizes, varied viewpoints, noisy and partially occluded observations, one disconnected
-group. Each scene is rendered by `cfcal synth` and handed over as a user would: the photos, a marker inventory (markers only)
-and the known camera, nothing else of the truth. `cfcal run` detects and solves; the dense step needs COLMAP and OpenMVS, which
+group. Each scene is rendered by `cfcal synth` and handed over as a user would: the photos and a marker inventory (markers only),
+nothing else of the truth. Since #230 the run is given **no camera and no size flag**: `--camera auto` finds no saved profile
+(the profile store is an empty directory here) and no board photos, so it takes the EXIF estimate and the solve
+self-calibrates it; in the mixed-sizes case two photos are the same frame at twice the size, and `cfcal run` harmonises them
+itself. `cfcal run` detects and solves; the dense step needs COLMAP and OpenMVS, which
 CI does not have (#181, question 3), so it is replaced by `dense_helpers.fake_dense`: the true proxy put through an arbitrary
 Sim3, with the solve's cameras as the dense model. Then `cfcal run --from mesh-clean` cleans, validates and bundles. The dense
 part with the real engines is `test_run_integration.py` (opt-in).
@@ -63,7 +66,8 @@ class Scene:
         self.dimensions = bbox_upright(meshes.load(self.stl).vertices)[0]
 
     def run(self, work: Path, *extra: str) -> int:
-        return main(['run', str(self.photos), '--inventory', str(self.inventory), '-o', str(work), '--camera', str(self.camera),
+        """`cfcal run` as the one command of #230: no camera flag (auto), no size flag."""
+        return main(['run', str(self.photos), '--inventory', str(self.inventory), '-o', str(work),
                      '--anchor', str(self.anchor), '--ground-anchor', '--holdout', '2', *extra])
 
     def expect(self) -> list[str]:
@@ -110,10 +114,30 @@ def solve_errors(scene: Scene, solved: dict) -> dict:
     return {'markers': markers, 'cameras': cams, 'trueMarkers': set(true_markers), 'trueImages': set(true_cams)}
 
 
+#: In the mixed-sizes case, these photos are handed over at twice the size (the same frame scaled, as a messenger's "HD"
+#: photos are): nearest-neighbour ×2, which INTER_AREA ×0.5 undoes exactly.
+DOUBLED = ('IMG_0002.png', 'IMG_0005.png')
+
+
+def double(path: Path) -> None:
+    import cv2
+    pixels = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    cv2.imwrite(str(path), cv2.resize(pixels, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST))
+
+
+@pytest.fixture(autouse=True)
+def no_saved_profiles(tmp_path, monkeypatch):
+    """--camera auto looks for saved profiles: none here, whatever the machine's own store holds."""
+    monkeypatch.setenv('CFCAL_PROFILE_DIR', str(tmp_path / 'no-profiles'))
+
+
 @pytest.fixture(scope='module')
 def scenes(tmp_path_factory):
     base = tmp_path_factory.mktemp('run')
-    return {name: Scene(base, name) for name in CASES}
+    out = {name: Scene(base, name) for name in CASES}
+    for name in DOUBLED:
+        double(out['mixed-sizes'].photos / name)
+    return out
 
 
 # --- the chain, case by case ------------------------------------------------------------------------------------------
@@ -126,10 +150,24 @@ def test_synthetic_scene_through_cfcal_run_to_a_bundle(scenes, tmp_path, capsys,
     work = tmp_path / 'work'
     extra = ['--allow-disconnected'] if case == 'disconnected' else []
 
-    # detect → solve, with every gate on.
+    # detect → solve, with every gate on, and no camera or size flag.
     assert scene.run(work, '--until', 'solve', *extra) == 0, capsys.readouterr().err
     detected, solved = read_session(work / 'detect.json'), read_session(work / 'solve.json')
     assert validate(detected) == [] and validate(solved) == []
+    # --camera auto: no profile, no board, so the EXIF estimate, self-calibrated in the solve, and said so.
+    log = json.loads((work / 'run.json').read_text())
+    assert log['camera']['mode'] == 'exif-estimate' and log['camera']['how'] == 'auto'
+    assert 'not calibrated: EXIF estimate' in log['camera']['reason']
+    assert '--refine-intrinsics' in next(s for s in log['steps'] if s['step'] == 'solve')['argv']
+    assert [c['source'] for c in solved['cameras']] == ['self']
+    assert len(detected['cameras']) == 1  # one camera for every photo, the doubled ones too
+    if case == 'mixed-sizes':
+        resaved = log['harmonised']['resaved']
+        assert sorted(r['file'] for r in resaved) == sorted(DOUBLED) and all(r['factor'] == 0.5 for r in resaved)
+        assert detected['extensions']['cfcal.run']['harmonised']['resaved'] == resaved
+        assert all(i['file'].startswith('harmonised/') for i in detected['images'])
+    else:
+        assert log['harmonised'] is None and [s['step'] for s in log['steps']] == ['detect', 'solve']
     errors = solve_errors(scene, solved)
     # Every marker and image of the object's component is posed, and close to the truth.
     assert set(errors['markers']) == errors['trueMarkers']
@@ -175,7 +213,11 @@ def test_synthetic_scene_through_cfcal_run_to_a_bundle(scenes, tmp_path, capsys,
     assert [p['step'] for p in reduced['provenance']][-5:] == ['detect', 'solve', 'mesh-clean', 'validate', 'bundle']
     assert '**PASS' in (bundle / f'{name}.validation.md').read_text()
     log = json.loads((work / 'run.json').read_text())
-    assert [s['step'] for s in log['steps']] == ['mesh-clean', 'validate', 'bundle'] and log['stopped'] is None
+    assert [s['step'] for s in log['steps']] == ['mesh-clean', 'validate', 'bundle', 'preview', 'report']
+    assert log['stopped'] is None
+    report = (work / 'report.md').read_text()
+    assert '**Verdict: PASS**' in report and 'not calibrated: EXIF estimate' in report
+    assert ('**Re-saved**: 2 photo(s)' in report) == (case == 'mixed-sizes')
 
 
 # --- the gates --------------------------------------------------------------------------------------------------------
@@ -188,8 +230,9 @@ def test_disconnected_components_stop_the_run(scenes, tmp_path, capsys):
     err = capsys.readouterr().err
     assert 'STOPPED at solve: Disconnected components' in err and '--allow-disconnected' in err
     log = json.loads((work / 'run.json').read_text())
-    assert [s['step'] for s in log['steps']] == ['detect', 'solve'] and log['stopped']['step'] == 'solve'
+    assert [s['step'] for s in log['steps']] == ['detect', 'solve', 'preview', 'report'] and log['stopped']['step'] == 'solve'
     assert not (work / 'dense').exists()
+    assert '**Verdict: STOPPED at solve**' in (work / 'report.md').read_text()
 
 
 @needs_gate
@@ -225,19 +268,26 @@ def test_without_a_dense_step_the_run_stops_incomplete(scenes, tmp_path, capsys)
     assert all(checks[c] == 'pass' for c in REQUIRED if c != 'alignment'), checks
 
 
-def test_the_camera_must_be_chosen(scenes, tmp_path, capsys):
-    scene = scenes['mixed-sizes']
+def test_one_camera_choice_at_most(scenes, tmp_path, capsys):
+    """--camera auto is the default (#230); an explicit choice still wins, and two explicit choices are refused."""
+    scene = scenes['varied-viewpoints']
     work = tmp_path / 'work'
     argv = ['run', str(scene.photos), '--inventory', str(scene.inventory), '-o', str(work)]
-    assert main(argv) == 2
-    assert 'choose the camera' in capsys.readouterr().err
     assert main([*argv, '--camera', str(scene.camera), '--exif-estimate']) == 2
-    # Detected without a camera (an EXIF estimate), then the solve step refuses to go on without the explicit choice.
-    assert main([*argv, '--exif-estimate', '--until', 'detect']) == 0
+    assert 'choose one camera' in capsys.readouterr().err
+    assert main([*argv, '--profile', 'x', '--board-photos', str(tmp_path), '--board-layout', str(tmp_path)]) == 2
+    assert main([*argv, '--board-photos', str(tmp_path)]) == 2
+    assert '--board-layout' in capsys.readouterr().err
+    # Detected without a camera (an EXIF estimate); an explicit --camera at a resumed run cannot be had from that session.
+    assert main([*argv, '--until', 'detect']) == 0
     capsys.readouterr()
-    assert main([*argv, '--from', 'intrinsics']) == 4
+    assert main([*argv, '--from', 'intrinsics', '--camera', str(scene.camera)]) == 4
     err = capsys.readouterr().err
-    assert 'STOPPED at intrinsics: The camera is only an EXIF estimate' in err and '--exif-estimate' in err
+    assert 'STOPPED at intrinsics: The camera is only an EXIF estimate, but --camera' in err and '--exif-estimate' in err
+    # Resumed with auto, it is the EXIF estimate again, and the solve self-calibrates it.
+    assert main([*argv, '--from', 'solve', '--until', 'solve']) == 0
+    log = json.loads((work / 'run.json').read_text())
+    assert log['camera']['mode'] == 'exif-estimate' and '--refine-intrinsics' in log['steps'][0]['argv']
 
 
 def test_run_refuses_to_overwrite_without_force(scenes, tmp_path, capsys):
@@ -313,7 +363,7 @@ def test_a_subcommand_rejecting_its_arguments_stops_the_run_and_is_logged(scenes
             raise SystemExit(2)
         return real(argv)
     monkeypatch.setattr(cfcal.cli, 'main', main_rejecting_solve)
-    scene = scenes['mixed-sizes']
+    scene = scenes['varied-viewpoints']
     work = tmp_path / 'work'
     assert scene.run(work, '--until', 'solve') == 2
     assert 'STOPPED at solve: cfcal solve rejected its arguments' in capsys.readouterr().err
@@ -329,14 +379,14 @@ def test_run_only_calls_the_subcommands(scenes, tmp_path, monkeypatch):
     calls = []
     real = cfcal.cli.main
     monkeypatch.setattr(cfcal.cli, 'main', lambda argv=None: calls.append(list(argv)) or real(argv))
-    scene = scenes['mixed-sizes']
+    scene = scenes['varied-viewpoints']
     work = tmp_path / 'work'
     assert scene.run(work, '--until', 'solve') == 0
     assert [c[0] for c in calls] == ['detect', 'solve']
     log = json.loads((work / 'run.json').read_text())
     assert [s['argv'] for s in log['steps']] == calls
     assert calls[1] == ['solve', str((work / 'detect.json').resolve()), '-o', str((work / 'solve.json').resolve()),
-                        '--anchor', str(scene.anchor), '--ground-anchor']
+                        '--anchor', str(scene.anchor), '--ground-anchor', '--refine-intrinsics']
 
 
 def test_a_resumed_run_takes_the_support_plane_from_the_solved_session(scenes, tmp_path, capsys):
@@ -376,7 +426,7 @@ def test_ground_anchor_on_resume_must_match_the_solve(scenes, tmp_path, capsys):
 
 
 def test_photos_are_linked_into_the_work_directory(scenes, tmp_path):
-    scene = scenes['mixed-sizes']
+    scene = scenes['varied-viewpoints']
     work = tmp_path / 'work'
     assert scene.run(work, '--until', 'detect') == 0
     assert (work / 'photos').is_symlink() and (work / 'photos').resolve() == scene.photos.resolve()

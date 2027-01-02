@@ -47,7 +47,8 @@ jobs:
   pytest:
     name: cfcal pytest (synthetic data)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # About 15 minutes of tests on develop before #230, whose one-command tests add about 4.
+    timeout-minutes: 30
     env:
       # The tools' own budget (tools/calibration/README.md): at most two threads.
       CFCAL_THREADS: '2'
