@@ -459,6 +459,40 @@ describe('parts library', () => {
       .toEqual([value('HEIGHT'), value('WIDTH'), value('THICKNESS'), value('BODY_H'), value('PROFILE_N')]);
   });
 
+  it('keeps the EMEET PIXY’s library dimensions equal to its SCAD models and their rendered STLs', () => {
+    const scadValue = (file: string) => {
+      const scad = readFileSync(root(file), 'utf8');
+      return (name: string) => Number(new RegExp(`^${name} = ([\\d.]+);`, 'm').exec(scad)?.[1]);
+    };
+    // The bounding box of a binary STL, to check that the STL beside each SCAD file was rendered from it as it is now.
+    const stlSize = (file: string) => {
+      const stl = readFileSync(root(file)); const count = stl.readUInt32LE(80);
+      const min = [Infinity, Infinity, Infinity]; const max = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < count; i++) for (let k = 0; k < 9; k++) {
+        const v = stl.readFloatLE(84 + i * 50 + 12 + k * 4); const axis = k % 3;
+        min[axis] = Math.min(min[axis] ?? v, v); max[axis] = Math.max(max[axis] ?? v, v);
+      }
+      return max.map((v, axis) => v - (min[axis] ?? 0));
+    };
+    const camera = findPart('emeet-pixy-camera'); const clip = findPart('emeet-pixy-monitor-clip');
+    if (!camera || !clip) throw new Error('Expected the EMEET PIXY and its clip');
+    const cam = scadValue('parts/webcams/emeet-pixy-camera.scad');
+    expect(['width', 'depth', 'height', 'thread', 'baseDiameter', 'socketDepth'].map(key => dimension(camera, key)))
+      .toEqual(['WIDTH', 'DEPTH', 'HEIGHT', 'SOCKET_D', 'BASE_D', 'SOCKET_DEPTH'].map(cam));
+    const base = scadValue('parts/webcams/emeet-pixy-monitor-clip.scad');
+    expect(['width', 'depth', 'seatHeight', 'thread', 'studLength', 'studFromFront', 'topThickness', 'plateWidth', 'plateLength', 'flapThickness', 'knuckleWidth', 'legThickness'].map(key => dimension(clip, key)))
+      .toEqual(['WIDTH', 'DEPTH', 'STACK_H', 'STUD_D', 'STUD_L', 'STUD_FROM_FRONT', 'TOP_T', 'PLATE_W', 'PLATE_L', 'FLAP_T', 'KNUCKLE_W', 'LEG_T'].map(base));
+    expect(dimension(clip, 'height')).toBe(base('STACK_H') + base('STUD_L'));
+    // the rendered models are the library's size (the camera's curves are faceted, so to a tenth of a millimetre)
+    for (const [part, file] of [[camera, 'parts/webcams/emeet-pixy-camera.stl'], [clip, 'parts/webcams/emeet-pixy-monitor-clip.stl']] as const)
+      stlSize(file).forEach((size, axis) => expect(size, `${part.id} ${'xyz'[axis] ?? ''}`).toBeCloseTo(dimension(part, ['width', 'depth', 'height'][axis] ?? ''), 1));
+    // the camera screws onto the clip: the same thread, a socket deeper than the stud, and the stud inside the clip's outline
+    expect(dimension(clip, 'thread')).toBe(dimension(camera, 'thread'));
+    expect(dimension(clip, 'studLength')).toBeLessThan(dimension(camera, 'socketDepth'));
+    expect(dimension(clip, 'studFromFront') + dimension(clip, 'plateLength') / 2).toBeLessThan(dimension(clip, 'depth') - dimension(clip, 'topThickness'));
+    expect(dimension(clip, 'plateLength') / 2).toBeLessThan(dimension(clip, 'studFromFront') - dimension(clip, 'flapThickness'));
+  });
+
   it('links models to the library: the plank connector’s screw sizes and the cigarette case’s lighter', () => {
     const screwHoles = plankConnector.controls.find(control => control.key === 'screwHoles');
     expect(screwHoles?.part).toEqual({ family: 'screw', attribute: 'thread', filter: null });

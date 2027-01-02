@@ -29,6 +29,7 @@ import { stepperDriverFamily, stepperDriverParts } from './stepper-drivers.ts';
 import { stepperMotorFamily, stepperMotorParts } from './stepper-motors.ts';
 import { toggleLatchFamily, toggleLatchParts } from './toggle-latches.ts';
 import { washerFamily, washerParts } from './washers.ts';
+import { webcamFamily, webcamParts } from './webcams.ts';
 import { woodScrewFamily, woodScrewParts } from './wood-screws.ts';
 
 export * from './schema.ts';
@@ -56,14 +57,14 @@ export const partFamilies: readonly PartFamily[] = [
   magnetFamily, screwFamily, nutFamily, washerFamily, insertFamily, bearingFamily, pinFamily, everydayObjectFamily,
   woodScrewFamily, nailFamily, insertNutFamily, levellingFootFamily, toggleLatchFamily, screenHookFamily, cornerBracketFamily,
   setScrewFamily, ballFamily, springFamily, torsionSpringFamily, splitRingFamily, rubberBandFamily, nfcTagFamily, catCollarFamily, devBoardFamily, pinHeaderFamily, heatsinkFamily, meshFamily,
-  stepperMotorFamily, stepperDriverFamily, prototypeBoardFamily, hookupWireFamily,
+  stepperMotorFamily, stepperDriverFamily, prototypeBoardFamily, hookupWireFamily, webcamFamily,
 ];
 
 export const parts: readonly Part[] = [
   ...magnetParts, ...screwParts, ...nutParts, ...washerParts, ...insertParts, ...bearingParts, ...pinParts, ...everydayObjectParts,
   ...woodScrewParts, ...nailParts, ...insertNutParts, ...levellingFootParts, ...toggleLatchParts, ...screenHookParts, ...cornerBracketParts,
   ...setScrewParts, ...ballParts, ...springParts, ...torsionSpringParts, ...splitRingParts, ...rubberBandParts, ...nfcTagParts, ...catCollarParts, ...devBoardParts, ...pinHeaderParts, ...heatsinkParts, ...meshParts,
-  ...stepperMotorParts, ...stepperDriverParts, ...prototypeBoardParts, ...hookupWireParts,
+  ...stepperMotorParts, ...stepperDriverParts, ...prototypeBoardParts, ...hookupWireParts, ...webcamParts,
 ];
 
 /** The parts by id (the first of an id), so that a drawing's hundreds of fasteners each find theirs at once. */
