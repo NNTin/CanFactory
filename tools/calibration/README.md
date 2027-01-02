@@ -326,13 +326,14 @@ last-bit floating point differences don't fail it. Byte-for-byte reproducibility
 ### Shards
 
 The whole suite takes about 24 minutes on two threads (measured 2027-01-02, #240: `pytest tools/calibration --durations=0`),
-so CI runs it as five parallel shards, each a job at `CFCAL_THREADS=2`. `tests/conftest.py` defines them (`SHARDS`) by test
+so CI runs it as six parallel shards, each a job at `CFCAL_THREADS=2`. `tests/conftest.py` defines them (`SHARDS`) by test
 file or `file::test_function`. A test that no shard names runs in `core`, so a new test file always runs somewhere.
 
 | Shard | Tests | About (local, 2 threads) |
 | --- | --- | --- |
 | `run-scenes` | `test_run.py::test_synthetic_scene_through_cfcal_run_to_a_bundle` (cfcal run on each synthetic scene) | 4 min |
-| `run` | the rest of `test_run.py`, `test_run_auto.py` | 8 min |
+| `run` | the rest of `test_run.py` | 5.5 min |
+| `run-auto` | `test_run_auto.py` | 3 min (about 6 in CI) |
 | `cards` | `test_solve.py::test_twisted_and_bent_cards_are_fitted_not_rejected`, `test_support.py` | 3.5 min |
 | `solve` | the rest of `test_solve.py` | 4 min |
 | `core` | everything else | 4.5 min |

@@ -16,12 +16,15 @@ for path in (ROOT, ROOT / 'tests'):
 # An entry is a test file, or `file::test_function` (every parametrisation of it). Keep module-scoped fixtures in mind
 # when splitting a file: each shard that runs part of it builds them again. Every test that no entry names falls into
 # DEFAULT_SHARD, so a new test always runs somewhere, and a sharded run of the whole suite stops if an entry names no test.
-# Rebalance from `pytest tools/calibration --durations=0` (local times, 2 threads, 2027-01-02, #240: 24 min in all).
+# Rebalance from `pytest tools/calibration --durations=0` and the shards' CI times (times below: local, 2 threads,
+# 2027-01-02, #240: 24 min in all; CI runners are up to twice as slow on some files).
 SHARDS = {
     # cfcal run end to end on each synthetic scene (~4 min): scenes is built once per shard, in ~15 s.
     'run-scenes': ['test_run.py::test_synthetic_scene_through_cfcal_run_to_a_bundle'],
-    # The rest of the one-command chain: stops, resumes, crop boxes, --camera auto and the run report (~8 min).
-    'run': ['test_run.py', 'test_run_auto.py'],
+    # The rest of the one-command chain: stops, resumes, crop boxes, the mesh gate through validate (~5.5 min).
+    'run': ['test_run.py'],
+    # cfcal run --camera auto, harmonised sizes, previews and the run report (~3 min here, ~6 in CI).
+    'run-auto': ['test_run_auto.py'],
     # Cards that are not flat: solve's bent and twisted cards, and the support plane under them (~3.5 min).
     'cards': ['test_solve.py::test_twisted_and_bent_cards_are_fitted_not_rejected', 'test_support.py'],
     # The rest of cfcal solve: self-calibration, duplicate ids, mis-sized markers, runtime (~4 min).

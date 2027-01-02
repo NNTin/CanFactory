@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [run-scenes, run, cards, solve, core]
+        shard: [run-scenes, run, run-auto, cards, solve, core]
     env:
       # The tools' own budget (tools/calibration/README.md): at most two threads.
       CFCAL_THREADS: '2'
