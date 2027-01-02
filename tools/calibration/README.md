@@ -159,7 +159,12 @@ All of it is built in a **scene frame**: z up, z = 0 the support surface (a tabl
   of `sizeMm` and a white margin of 2 cells. Layouts, which mix:
   - `plane`: flat on the support, around the object, at random positions and turns, never overlapping;
   - `box`: on support cubes, one on the top and two on the sides of each;
-  - `scattered`: on cards at random heights and tilts, as on stands.
+  - `scattered`: on cards at random heights and tilts, as on stands;
+  - `propped` (#226): cards propped up on the support, the lowest corner on it, the card `tiltDeg` [min, max] from the
+    support (0 flat, 90 upright), facing outwards within ±30°;
+  - `raised` (#226): cards on blocks of `heightMm` [min, max] as wide as the card, tilted up to `maxTiltDeg` on a wedge.
+
+  `propped` and `raised` are the Calibration page's markers at mixed heights and angles: none lies flat on the support.
 - **The object proxy:** a textured box, a cylinder (a prism of `facets` sides) or a `stepped` block (#209: not a box; a
   base of the whole `sizeMm` footprint and 0.6 of its height, with a block of half its x, 0.6 of its y and the rest of the
   height on it, set off towards −x) at the origin.
@@ -191,6 +196,12 @@ and about 0.02 px at the default 6.
   on the support. Camera and marker poses are exact. `issues` report disconnected groups, images that see no marker, and
   markers that no image sees.
 - `reconstruction.mesh`: `object.stl`, in the world frame of the component that holds the object.
+- With `sceneMesh.write` (#226), `scene.stl` in the same frame: a stand-in for the dense step's mesh, the whole scene as
+  `cfcal dense` returns it. The support and the object are one surface (a height field in `cellMm` cells over the markers'
+  ring and `marginMm` beyond, the object's walls vertical on its grid lines), the blocks and the cards (0.5 mm thick) bodies of
+  their own. The support is a hard table (z = 0) unless `pileMm` (σ of a grain per cell) and `waveMm` (a smooth undulation)
+  make it a carpet, with the object sunk `sunkMm` into it. Only this mesh is uneven: the images keep a flat ground.
+  `extensions["cfcal.synth"].sceneMesh` records its file, sha256 and triangles.
 - `extensions["cfcal.synth"]`: the full resolved spec, the seed, `worldFromScene` per component, every marker's and camera's
   scene pose, and, for each image and observation, what was done to it (blur length and angle, noise σ, visible and occluded
   fraction, view angle).
@@ -536,7 +547,9 @@ input. The code is in `cfcal/solve/`; the agents' guide is the skill `.claude/sk
 the inventory has it, else `sizeMm`). The origin and the orientation are arbitrary. They are where the anchor marker happens
 to lie, and nothing else (docs/calibration.md, "World frame, gauge and ground"). By default the anchor of each component is
 its most-observed marker; `--anchor ID` names one. `--ground-anchor` records the user's statement that the anchor lies flat
-on the support, so world +z is up (`gauge.ground: anchor-on-support`). It is an assumption, never one the solve infers.
+on the support, so world +z is up (`gauge.ground: anchor-on-support`). It is an assumption, never one the solve infers,
+and it is not needed: without it `cfcal mesh-clean` fits the support plane to the dense mesh (#226). Markers stand round the
+object at mixed heights and angles, so it is only an override, for an anchor the user knows lies flat on the support.
 Compare two solves of one scene only after aligning them on a common marker.
 
 ### Stages
@@ -1107,8 +1120,37 @@ in `reconstruction.pipeline`:
 | `degenerate` | | Drop zero-area and duplicated triangles (the mesh gate refuses them). |
 | `winding` | | Make the winding consistent across every shared edge and turn each closed component outwards. |
 
-The support plane is z = 0 when the solve declared the anchor flat on the support (`cfcal solve --ground-anchor`); otherwise
-the flags that need it refuse to run without `--support-z`. `--remove-skirt` assumes the object's walls continue straight down
+### The support plane (#226)
+
+The markers stand round the object at mixed heights and angles, so none can be assumed to lie on the support, and the world
+frame (the anchor's) may be tilted or lifted off it. So, whenever a step needs the support plane, mesh-clean first finds it
+(the `support-plane` operation, logged first), by default **from the mesh itself** (`cfcal/support.py`):
+
+1. Every camera of the component stands at least 20 mm above the plane, and the point the cameras look at (their optical
+   axes' least-squares meeting point) is above it. This rules out a propped card (cameras on both sides of it).
+2. RANSAC over 60 000 points spread over the surface by area (a fixed seed): the plane with the most surface within 3 mm of
+   it and facing up out of it, within `--support-radius` (300 mm) of the look-at point, and less surface below it than above (not a block's or the
+   object's top).
+3. A trimmed least-squares refit on those points whose faces are within 60° of its normal (the object's walls are left out),
+   iterated on the points within 2.5 robust σ: a carpet's pile and waviness average out.
+4. Reported: the RMS of the points about the plane, the share of the surface near the object on it, its tilt from world z,
+   its spread (the plane refitted on each quarter round the object: the largest change in height under it and in tilt), and
+   each marker's height above it and tilt from it (`onPlane` for cards lying on it: evidence, never a requirement). A support
+   that is not planar within 0.5 mm RMS (over every support point within 3 mm, the pile included) is flagged `support-not-planar` (a carpet: its mean surface is the plane, and where the
+   object meets it is uncertain by about the RMS); one that is under 35 % of the surface near the object, `support-small`.
+   Under 20 %, or no plane with the cameras above it (a mesh of the object alone), mesh-clean refuses.
+
+With a fitted plane every step works in the **support frame** (z along the plane's normal, z = 0 on it, the origin under the
+look-at point, x the world x turned into the plane), and the cleaned STL is put back into the world frame. The plane is
+recorded in `solution.gauge`: `ground: "fitted-support-plane"` and `support` (the pose `worldFromSupport`, RMS, share, tilt,
+spread, `planar`, and `solveGround`, what the solve had declared), and its warnings in `solution.issues`. `cfcal validate`
+reads it from there.
+
+The explicit overrides: `--support-z Z` (the plane z = Z of the world frame), and the anchor declared flat on the support
+(`cfcal solve --ground-anchor`: z = 0), which is used unless `--fit-support` asks for the fit anyway. An explicit plane on a
+session fitted earlier puts the gauge back to what the solve declared.
+
+`--remove-skirt` assumes the object's walls continue straight down
 over the last few mm to the table: a chamfer or a draft at the very base, below the cut, is rebuilt as a vertical wall (the
 cut height in the log says how much). `--crop` takes `--crop=-50,-50,-1,50,50,80` or `--crop -50,-50,-1,50,50,80` (every
 `cfcal` command joins a box starting with a minus to its flag before parsing). The fan closes small holes; the footprint cap
@@ -1121,7 +1163,7 @@ walk and the hole filling are in `cfcal/meshes.py`.
 
 ```sh
 PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfcal validate session.json -o session.json \
-  [--model DIR] [--expect x=34±0.3 …] [--bbox-frame world|upright] [--holdout 5] [--crop …] [--tolerance ID=VALUE …]
+  [--model DIR] [--expect x=34±0.3 …] [--bbox-frame world|support|upright] [--holdout 5] [--crop …] [--tolerance ID=VALUE …]
 ```
 
 With `-o`, `cfcal validate` validates the reconstruction metrically (without it, it only checks the schema, as before). It
@@ -1158,8 +1200,8 @@ The checks that measure in the mesh's frame need its cameras:
 | `reprojection-dense` | no | The dense model's own fit: the mean reprojection error of its feature tracks, as `cfcal dense` recorded it (`extensions["cfcal.dense"].sparse.meanReprojectionErrorPx`, COLMAP's figure, not recomputed). `not_checked` without a dense step (or with no triangulated point). Optional, but like every check that runs, a fail fails the verdict: a dense model that does not fit its own photos to 1 px is the frame `marker-edge-length` and `alignment` are measured in, so their passes would not mean much. | 1 px |
 | `alignment` | yes (A) | The Sim3's RMS against #189's camera centres: recomputed from `--model`, else as recorded; at least 3 points. The cameras whose solve pose is weak (σ\|t\| above the tolerance, or above 3 × the median when the median is; no σ when others have one) are left out of the RMS and named, with their error, in the message and `details.alignment.poseSigma`; the all-camera RMS is in `allCamerasRmsMm` (#213). A median camera σ\|t\| above the tolerance **fails** the check, saying so (SOLVE POSE UNCERTAINTY EXCEEDS THE ALIGNMENT TOLERANCE: improve the poses with calibrated intrinsics, bigger or closer markers, more markers per photo, a higher resolution): the solve cannot place the mesh to within it. `not_checked` without an alignment, and under fallback B (`fixed-marker-triangulation`: the model's cameras are the solve's, so it would compare them with themselves); `reprojection-dense` is then required in its place. | 0.5 % of the cameras' spread (RMS distance from their centroid) |
 | `mesh-integrity` | yes | CanFactory's mesh gate (below). | must pass |
-| `bbox` and `bbox-x`, `-y`, `-z` | no | The mesh's size, along the world axes or the smallest upright box (`--bbox-frame upright`: x the longer horizontal side), against `--expect AXIS=MM[±MM]`, measured robustly ([below](#the-size-measured-from-the-faces)); the raw extremes of the vertices are in the message and the details. `not_checked` without reference dimensions. | as given, else the length rule |
-| `completeness` | yes | The share of the surface inside `--crop` (default: all), less the faces lying on the support plane, seen from two or more cameras (in front, inside the image, within 80° of facing, not hidden: a face buffer at 800 px and the exact depth of the face in front along the ray; 4000 seeded samples). The open boundary loops are reported in its message. | ≥ 0.9 |
+| `bbox` and `bbox-x`, `-y`, `-z` | no | The mesh's size, along the world axes (`--bbox-frame world`), the support frame's (`support`: z the fitted support plane's normal, the default when mesh-clean fitted it, #226) or the smallest box upright on the support (`upright`: turned about the plane's normal, or world z without a fitted plane; x the longer horizontal side), against `--expect AXIS=MM[±MM]`, measured robustly ([below](#the-size-measured-from-the-faces)); the raw extremes of the vertices are in the message and the details. `not_checked` without reference dimensions. | as given, else the length rule |
+| `completeness` | yes | The share of the surface inside `--crop` (default: all), less the faces lying on the support plane (`--support-z`, the anchor declared on it, or the plane mesh-clean fitted), seen from two or more cameras (in front, inside the image, within 80° of facing, not hidden: a face buffer at 800 px and the exact depth of the face in front along the ray; 4000 seeded samples). The open boundary loops are reported in its message. | ≥ 0.9 |
 
 **Scale is not size.** The required checks show the frame is metric and the mesh closed and covered; only `bbox-*` against an
 independent reference (`--expect`) checks the mesh's size. `extensions["cfcal.validate"].dimensions` records which axes passed
@@ -1301,17 +1343,19 @@ The work directory, and what each step is given:
 | intrinsics | `intrinsics apply NAME WORK/detect.json -o WORK/intrinsics.json` (only with `--profile`) | `WORK/intrinsics.json` |
 | solve | `solve WORK/(intrinsics\|detect).json -o WORK/solve.json [--anchor] [--ground-anchor] [--refine-intrinsics]` | `WORK/solve.json` |
 | dense | `dense WORK/solve.json --images WORK/photos -o WORK/dense [the dense flags]` | `WORK/dense/` |
-| mesh-clean | `mesh-clean WORK/dense/session.json -o WORK/dense/cleaned.json --stl WORK/dense/object.stl --remove-markers`, plus `--remove-support --remove-skirt --cap-support` when the session was solved with `--ground-anchor` (`solution.gauge.ground`) or with `--support-z`, and `--crop=…` | `WORK/dense/cleaned.json`, `object.stl` |
+| mesh-clean | `mesh-clean WORK/dense/session.json -o WORK/dense/cleaned.json --stl WORK/dense/object.stl --remove-markers --remove-support --remove-skirt --cap-support`, plus `--support-z` and `--crop=…` when given (the support plane is fitted to the mesh unless the solve declared the anchor on it or `--support-z` gives it, #226) | `WORK/dense/cleaned.json`, `object.stl` |
 | validate | `validate WORK/dense/cleaned.json -o WORK/dense/validated.json --model WORK/dense/<validateModel> [--expect …]` | `validated.json`, `validated.validation.md` |
 | bundle | `bundle WORK/dense/validated.json --name NAME --out DIR` (only with `--name`) | the bundle |
 
 `--mesh STL` skips the dense step: the mesh, already in the solve's world frame, is cleaned and validated in `WORK` itself
 (`--component` the largest component, unless given). It has no alignment, so the verdict is at best INCOMPLETE and nothing
 is bundled. `--from STEP` starts on the outputs already in `WORK`; `--until STEP` stops after one; `--force` replaces
-earlier outputs (detect, dense and bundle refuse without it). The support plane is removed only when it is known: the
-solved session's `solution.gauge.ground` is `anchor-on-support` (so a run resumed with `--from mesh-clean` removes it without
-`--ground-anchor` repeated), or `--support-z` gives it; otherwise `run` says so and leaves it. `--ground-anchor` on a session
-solved without it stops the run (exit 4): re-solve with it (`--from solve --force`) or give `--support-z`. `--expect`,
+earlier outputs (detect, dense and bundle refuse without it). The support plane is always removed: mesh-clean fits it to the
+mesh ([The support plane](#the-support-plane-226)) unless the solved session's `solution.gauge.ground` is `anchor-on-support`
+(so a run resumed with `--from mesh-clean` uses the anchor without `--ground-anchor` repeated) or `--support-z` gives it. When
+no plane is found in the mesh (the object alone, no support round it), the run stops at mesh-clean and says to give
+`--support-z` or `--ground-anchor`. `--ground-anchor` on a session solved without it stops the run (exit 4): re-solve with it
+(`--from solve --force`), give `--support-z`, or leave it out to fit the plane. `--expect`,
 `--tolerance` and `--crop` are checked by validate's and mesh-clean's own parsers when `run` starts, and a step that rejects
 its arguments stops the run like any other failure, logged in `run.json`.
 

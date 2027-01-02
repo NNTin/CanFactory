@@ -32,6 +32,7 @@ from cfcal.solve import TWIST_PRIOR_REL, SolveError, solve
 from cfcal.transforms import Pose
 from cfcal.validation import gate, sizes, visibility
 from cfcal.validation.frames import Frame, FrameError, View, component_images, model_frame, solution_frame
+from cfcal.support import Support, from_gauge, from_world_z, solve_ground
 from cfcal.validation.geometry import bbox_upright, fit_marker_pose, triangulate
 from cfcal.validation.tolerances import (ALIGNMENT_MIN_COUNT, ALIGNMENT_SPREAD_PERCENT, OVERRIDABLE, Tolerances,
                                          length_tolerance_mm)
@@ -67,7 +68,7 @@ class Options:
     mesh: Path | None = None
     model: Path | None = None
     expect: list[Expect] = field(default_factory=list)
-    bbox_frame: str = 'world'
+    bbox_frame: str | None = None  # world, support or upright; None: support when the session has a fitted plane, else world
     holdout: int = HOLDOUT
     crop: tuple[np.ndarray, np.ndarray] | None = None
     support_z: float | None = None
@@ -174,7 +175,7 @@ def original_solve_options(doc: dict) -> dict:
     whether the cards were held flat (--rigid-cards, in the solve's settings). cfcal solve has no other options: its loss is always Huber, with its scale derived from the data, as it is in the re-solve."""
     sol = doc['solution']
     solver = sol.get('solver') or {}
-    ground = sol['gauge'].get('ground') == 'anchor-on-support'
+    ground = solve_ground(doc) == 'anchor-on-support'  # a support plane fitted later (#226) is not the solve's
     refine = bool(solver.get('refinedIntrinsics'))
     # A self-calibration records whether it tied fx = fy (#216); one from before that option refined them apart.
     square = bool(solver.get('squarePixels', False)) if refine else True
@@ -430,24 +431,32 @@ def mesh_integrity(stl: Path, enabled: bool) -> tuple[dict, dict]:
                   problems, 0, 'count'), details
 
 
-def bbox(mesh: trimesh.Trimesh, options: Options, tol: Tolerances) -> tuple[list[dict], dict]:
+def bbox(mesh: trimesh.Trimesh, options: Options, tol: Tolerances, found: Support | None = None) -> tuple[list[dict], dict]:
     """The `bbox` checks: the mesh's size along the frame's axes against the user's reference dimensions. The size is measured
     robustly (sizes.measure, #209): planes fitted to each side's outermost faces, a trimmed percentile where a side has none.
     The raw extremes of the vertices, which one noisy vertex sets, are kept beside it in the details and the message."""
-    vertices = mesh.vertices
-    if options.bbox_frame == 'upright':
-        _, turn = bbox_upright(vertices)
-        frame = (f'the smallest upright box (turned {turn:.2f}° about world z; x the longer horizontal side, y the shorter, z '
+    # A support plane fitted to the geometry (#226) is "up": the support and upright frames stand on it. Otherwise up is world
+    # z, which means something only when the anchor lies on the support (or --support-z says where it is).
+    fitted = found is not None and found.method == 'fitted-support-plane'
+    R = found.world_from_support.R if fitted else np.eye(3)
+    up = 'the fitted support plane’s normal' if fitted else 'world z'
+    frame_name = options.bbox_frame or ('support' if fitted else 'world')
+    if frame_name == 'upright':
+        _, turn = bbox_upright(mesh.vertices @ R)
+        frame = (f'the smallest box upright on the support (turned {turn:.2f}° about {up}; x the longer horizontal side, y the '
+                 'shorter, z the height)') if fitted else (
+                 f'the smallest upright box (turned {turn:.2f}° about world z; x the longer horizontal side, y the shorter, z '
                  'the height)')
     else:
         turn = 0.0
-        frame = 'the world axes'
+        frame = ('the support frame’s axes (z the fitted plane’s normal, x the world x turned into the plane)'
+                 if frame_name == 'support' and fitted else 'the world axes')
     t = np.radians(turn)
-    axes = np.array([[np.cos(t), np.sin(t), 0.0], [-np.sin(t), np.cos(t), 0.0], [0.0, 0.0, 1.0]])
+    axes = np.array([[np.cos(t), np.sin(t), 0.0], [-np.sin(t), np.cos(t), 0.0], [0.0, 0.0, 1.0]]) @ R.T
     measured_sizes = sizes.measure(mesh, axes)
     size, raw = np.asarray(measured_sizes['sizeMm']), np.asarray(measured_sizes['rawSizeMm'])
     how = {a['axis']: a['how'] for a in measured_sizes['axes']}
-    details = {'frame': options.bbox_frame, 'sizeMm': [_num(v) for v in size], 'rawSizeMm': [_num(v) for v in raw],
+    details = {'frame': frame_name, 'sizeMm': [_num(v) for v in size], 'rawSizeMm': [_num(v) for v in raw],
                'turnDeg': _num(turn), 'method': measured_sizes['method'],
                'axes': [_rounded(a) for a in measured_sizes['axes']],
                'minFaceAreaMm2': _num(measured_sizes['minFaceAreaMm2'])}
@@ -517,7 +526,7 @@ def _rounded(value):
     return value
 
 
-def completeness(mesh: trimesh.Trimesh, frame: Frame | None, options: Options, support_z: float | None, tol: Tolerances
+def completeness(mesh: trimesh.Trimesh, frame: Frame | None, options: Options, support: Support | None, tol: Tolerances
                  ) -> tuple[dict, dict]:
     loops, stray = meshes.boundary_loops(mesh)
     holes = {'count': len(loops), 'perimetersMm': sorted(_num(meshes.loop_perimeter(mesh, loop), 2) for loop in loops)[-20:],
@@ -527,7 +536,7 @@ def completeness(mesh: trimesh.Trimesh, frame: Frame | None, options: Options, s
     if frame is None:
         return _check('completeness', 'not_checked', 'The cameras of the mesh’s frame are unknown (an alignment without '
                                                      '--model), so what they saw is not known.' + hole_text), {'holes': holes}
-    seen = visibility.completeness(mesh, list(frame.views.values()), options.crop, support_z)
+    seen = visibility.completeness(mesh, list(frame.views.values()), options.crop, support)
     details = {'holes': holes, **{k: (_num(v) if isinstance(v, float) else v) for k, v in seen.items()}}
     if not seen.get('samples'):
         return _check('completeness', 'not_checked', 'No surface to measure inside the crop box.' + hole_text), details
@@ -651,12 +660,21 @@ def validate_reconstruction(doc: dict, session_dir: Path, options: Options) -> R
     checks.append(check)
     check, details['meshIntegrity'] = mesh_integrity(stl, options.mesh_gate)
     checks.append(check)
-    bbox_checks, details['bbox'] = bbox(mesh, options, tol)
+    # The support plane: --support-z, else the anchor declared on it, else the plane mesh-clean fitted (#226).
+    if options.support_z is not None:
+        found = from_world_z(options.support_z, 'support-z')
+    elif doc['solution']['gauge'].get('ground') == 'anchor-on-support':
+        found = from_world_z(0.0, 'anchor-on-support')
+    else:
+        found = from_gauge(doc, component)
+    if found is not None and found.method == 'fitted-support-plane':
+        details['support'] = {'method': found.method, **{k: found.details.get(k) for k in (
+            'rmsMm', 'inlierFraction', 'tiltFromWorldZDeg', 'spreadMm', 'spreadDeg', 'planar')}}
+    elif found is not None:
+        details['support'] = {'method': found.method, 'supportZMm': found.details['supportZMm']}
+    bbox_checks, details['bbox'] = bbox(mesh, options, tol, found)
     checks += bbox_checks
-    support_z = options.support_z
-    if support_z is None and doc['solution']['gauge'].get('ground') == 'anchor-on-support':
-        support_z = 0.0
-    check, details['completeness'] = completeness(mesh, mesh_frame, options, support_z, tol)
+    check, details['completeness'] = completeness(mesh, mesh_frame, options, found, tol)
     checks.append(check)
     details['tolerances'] = tol.record()
     required = required_checks(doc)

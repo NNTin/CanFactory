@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from cfcal.session import SessionError, read_session
+from cfcal.support import solve_ground
 
 NAME = 'run'
 HELP = ('Run the chain detect → intrinsics → solve → dense → mesh-clean → validate → bundle by calling each subcommand, and stop at '
@@ -66,7 +67,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
     solve = parser.add_argument_group('solve')
     solve.add_argument('--anchor', type=int, help='cfcal solve --anchor')
     solve.add_argument('--ground-anchor', action='store_true', help='cfcal solve --ground-anchor: the user says the anchor lies '
-                                                                    'flat on the support (needed to remove the support plane)')
+                                                                    'flat on the support (an override: by default the support '
+                                                                    'plane is fitted to the mesh)')
     solve.add_argument('--refine-intrinsics', action='store_true', help='cfcal solve --refine-intrinsics')
     solve.add_argument('--free-aspect', action='store_true', help='cfcal solve --free-aspect (fx and fy refined apart)')
     solve.add_argument('--rigid-cards', action='store_true', help='cfcal solve --rigid-cards (every card held flat, no twist)')
@@ -87,11 +89,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
     clean = parser.add_argument_group('mesh-clean')
     clean.add_argument('--crop', type=_checked(mesh_clean_command._box),
                        help='cfcal mesh-clean --crop and validate --crop: xmin,ymin,zmin,xmax,ymax,zmax (world mm)')
-    clean.add_argument('--support-z', type=float, help='the support plane, when the anchor is not declared on it')
+    clean.add_argument('--support-z', type=float, help='cfcal mesh-clean --support-z: the support plane z = this (world mm), '
+                                                       'an override of the plane fitted to the mesh')
     validate = parser.add_argument_group('validate')
     validate.add_argument('--expect', action='append', default=[], type=_checked(validate_command._expect),
                           metavar='AXIS=MM[±MM]', help='cfcal validate --expect')
-    validate.add_argument('--bbox-frame', choices=('world', 'upright'), help='cfcal validate --bbox-frame')
+    validate.add_argument('--bbox-frame', choices=('world', 'support', 'upright'), help='cfcal validate --bbox-frame')
     validate.add_argument('--holdout', type=int, help='cfcal validate --holdout')
     validate.add_argument('--tolerance', action='append', default=[], type=_checked(validate_command._tolerance),
                           metavar='ID=VALUE',
@@ -301,25 +304,27 @@ def _mesh_clean(args, paths: Paths, log: Log) -> None:
         doc = _session(source, 'mesh-clean')
         argv = ['mesh-clean', str(source), '-o', str(paths.cleaned), '--stl', str(paths.stl)]
     argv.append('--remove-markers')
-    # The support plane is known when the solve was told the anchor lies on it: read from the session, so that a resumed run
-    # (--from mesh-clean) removes it as the full run does, without --ground-anchor repeated.
-    on_support = (((doc.get('solution') or {}).get('gauge') or {}).get('ground') == 'anchor-on-support')
+    # The support plane: fitted to the mesh by default (#226: no marker is assumed to lie on the support). The anchor declared
+    # on it is read from the session, so that a resumed run (--from mesh-clean) uses it as the full run does, without
+    # --ground-anchor repeated; --support-z overrides both.
+    on_support = solve_ground(doc) == 'anchor-on-support'
     if args.ground_anchor and not on_support and args.support_z is None:
         raise Stop('mesh-clean', EXIT_GATE, f'--ground-anchor was given, but {source.name} was not solved with it, so its '
                    'world frame does not put the support plane at z = 0.',
-                   'Re-run from the solve with it (--from solve --force), or give the plane\'s height with --support-z.')
-    if on_support or args.support_z is not None:
-        argv += ['--remove-support', '--remove-skirt', '--cap-support']
-        if args.support_z is not None:
-            argv += ['--support-z', str(args.support_z)]
-    else:
-        print('cfcal run: the support plane is unknown (the solve did not declare the anchor on it, and no --support-z): it '
-              'is not removed.', file=sys.stderr)
+                   'Re-run from the solve with it (--from solve --force), give the plane\'s height with --support-z, or leave '
+                   '--ground-anchor out to fit the support plane to the mesh.')
+    argv += ['--remove-support', '--remove-skirt', '--cap-support']
+    if args.support_z is not None:
+        argv += ['--support-z', str(args.support_z)]
+    elif not on_support:
+        print('cfcal run: no marker is declared on the support: mesh-clean fits the support plane to the mesh.', file=sys.stderr)
     if args.crop:
         argv += [f'--crop={args.crop}']  # one token: a box starting with a minus would read as an option
     code = _call(log, 'mesh-clean', argv)
     if code:
-        raise Stop('mesh-clean', code, 'cfcal mesh-clean failed (its message is above).', 'See the reconstruction-validation skill.')
+        raise Stop('mesh-clean', code, 'cfcal mesh-clean failed (its message is above).',
+                   'If the support plane was not found in the mesh, give it with --support-z (world mm), or --ground-anchor '
+                   'when the anchor lies flat on the support; see the reconstruction-validation skill.')
 
 
 #: What each required check needs when it could not run, for the INCOMPLETE stop's hint.

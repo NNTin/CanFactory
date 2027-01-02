@@ -365,11 +365,14 @@ def test_ground_anchor_on_resume_must_match_the_solve(scenes, tmp_path, capsys):
     err = capsys.readouterr().err
     assert 'STOPPED at mesh-clean: --ground-anchor was given, but session.json was not solved with it' in err
     assert '--from solve --force' in err
-    # Without it, the support is honestly left in place and said so.
-    assert main([*base, '--from', 'mesh-clean', '--until', 'mesh-clean']) == 0
-    assert 'the support plane is unknown' in capsys.readouterr().err
+    # Without it, mesh-clean fits the support plane to the mesh (#226); the stand-in holds the object alone, with no support
+    # round it, so the run stops there and says how to give the plane.
+    assert main([*base, '--from', 'mesh-clean', '--until', 'mesh-clean']) == 2
+    err = capsys.readouterr().err
+    assert 'mesh-clean fits the support plane to the mesh' in err
+    assert 'The support plane could not be found in the mesh' in err and '--support-z' in err
     log = json.loads((work / 'run.json').read_text())
-    assert '--remove-support' not in log['steps'][0]['argv']
+    assert '--remove-support' in log['steps'][0]['argv'] and '--support-z' not in log['steps'][0]['argv']
 
 
 def test_photos_are_linked_into_the_work_directory(scenes, tmp_path):
@@ -379,3 +382,65 @@ def test_photos_are_linked_into_the_work_directory(scenes, tmp_path):
     assert (work / 'photos').is_symlink() and (work / 'photos').resolve() == scene.photos.resolve()
     doc = read_session(work / 'detect.json')
     assert all(i['file'].startswith('photos/') for i in doc['images'])
+
+
+# --- markers at mixed heights and angles, none on the support (#226) --------------------------------------------------
+
+#: The Calibration page's layout: cards propped at 10–40° round the object and raised on blocks, none flat on the table. The
+#: blocks are smaller than the object, so the largest piece left after the cleanup is the object.
+MIXED_HEIGHTS = {'markers': [{'layout': 'propped', 'count': 6, 'sizesMm': [40, 50, 60], 'radiusMm': [110, 250],
+                              'tiltDeg': [10, 40]},
+                             {'layout': 'raised', 'count': 3, 'sizesMm': [30], 'radiusMm': [130, 250], 'heightMm': [15, 35],
+                              'maxTiltDeg': 15}],
+                 'object': {'shape': 'box', 'sizeMm': [80, 60, 60]}, 'cameras': {'count': 10}, 'sceneMesh': {'write': True}}
+
+
+@needs_gate
+def test_markers_at_mixed_heights_need_no_ground_anchor_nor_support_height(tmp_path, capsys):
+    """Photos → detect → solve without --ground-anchor → the dense stand-in (the whole scene: table, object, blocks and cards,
+    spec.sceneMesh) → mesh-clean with no --support-z and no crop → validate PASS with the box's size within tolerance."""
+    spec = _write(tmp_path / 'spec.json', MIXED_HEIGHTS)
+    scene_dir, handover = tmp_path / 'scene', tmp_path / 'handover'
+    assert main(['synth', '--preset', 'ring', '--seed', '7', '--spec', str(spec), *COMMON, '--out', str(scene_dir),
+                 '--handover', str(handover)]) == 0
+    truth = read_session(scene_dir / 'session.json')
+    assert truth['solution']['gauge']['ground'] == 'none'
+    anchor = truth['solution']['components'][0]['anchor']['markerId']
+    work = tmp_path / 'work'
+    base = ['run', str(handover / 'photos'), '--inventory', str(handover / 'inventory.json'), '-o', str(work),
+            '--camera', str(handover / 'camera.json'), '--anchor', str(anchor), '--holdout', '2']
+    assert main([*base, '--until', 'solve']) == 0, capsys.readouterr().err
+    assert read_session(work / 'solve.json')['solution']['gauge']['ground'] == 'none'
+
+    dense = work / 'dense'
+    dense.mkdir()
+    (dense / 'photos').symlink_to(work / 'photos', target_is_directory=True)
+    doc = read_session(work / 'solve.json')
+    doc['reconstruction'] = {'componentId': 0, 'pipeline': []}
+    shutil.copy(scene_dir / 'scene.stl', dense / 'object.stl')  # the whole scene is what the dense step returns
+    _write(dense / 'session.json', doc)
+    fake_dense(dense / 'session.json')
+    doc = json.loads((dense / 'session.json').read_text())
+    doc.setdefault('extensions', {})['cfcal.dense'] = {'mode': 'stand-in', 'validateModel': 'model'}
+    (dense / 'object.stl').unlink()
+    _write(dense / 'session.json', doc)
+
+    x, y, z = MIXED_HEIGHTS['object']['sizeMm']
+    expect = ['--expect', f'x={max(x, y)}', '--expect', f'y={min(x, y)}', '--expect', f'z={z}', '--bbox-frame', 'upright']
+    code = main([*base, '--from', 'mesh-clean', '--until', 'validate', *expect])
+    out = capsys.readouterr()
+    assert code == 0, out.err
+    assert 'mesh-clean fits the support plane to the mesh' in out.err
+    log = json.loads((work / 'run.json').read_text())
+    argv = log['steps'][0]['argv']
+    assert '--remove-support' in argv and '--support-z' not in argv and not any(a.startswith('--crop') for a in argv)
+    cleaned = read_session(dense / 'cleaned.json')
+    gauge = cleaned['solution']['gauge']
+    assert gauge['ground'] == 'fitted-support-plane' and gauge['support']['planar']
+    assert gauge['support']['tiltFromWorldZDeg'] > 5  # the anchor is a propped card: world z is not up
+    validated = read_session(dense / 'validated.json')
+    checks = {c['id']: c for c in validated['validation']['checks']}
+    assert validated['extensions']['cfcal.validate']['verdict'] == 'pass'
+    for check in REQUIRED + ('bbox', 'bbox-x', 'bbox-y', 'bbox-z'):
+        assert checks[check]['status'] == 'pass', checks[check]
+    assert meshes.load(dense / 'object.stl').is_watertight

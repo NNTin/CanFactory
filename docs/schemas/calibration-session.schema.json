@@ -617,9 +617,155 @@
             "ground": {
               "enum": [
                 "none",
-                "anchor-on-support"
+                "anchor-on-support",
+                "fitted-support-plane"
               ],
-              "description": "`anchor-on-support`: the user declared the anchors flat on the support surface, so world +z is up. `none`: world +z means nothing."
+              "description": "`anchor-on-support`: the user declared the anchors flat on the support surface, so world +z is up. `fitted-support-plane`: the support plane was fitted to the reconstructed geometry (`support`), and up is its normal; world +z means nothing by itself. `none`: world +z means nothing."
+            },
+            "support": {
+              "type": "object",
+              "required": [
+                "method",
+                "componentId",
+                "worldFromSupport",
+                "rmsMm",
+                "inlierFraction",
+                "radiusMm",
+                "tiltFromWorldZDeg",
+                "planar",
+                "solveGround"
+              ],
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "const": "ransac-dense-mesh",
+                  "description": "A RANSAC plane on the reconstructed mesh under the object, refitted by trimmed least squares (cfcal mesh-clean)."
+                },
+                "componentId": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 63,
+                  "description": "The component whose world frame it is in."
+                },
+                "worldFromSupport": {
+                  "type": "object",
+                  "required": [
+                    "q",
+                    "tMm"
+                  ],
+                  "properties": {
+                    "q": {
+                      "type": "array",
+                      "additionalItems": false,
+                      "items": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1,
+                          "description": "w, ≥ 0."
+                        },
+                        {
+                          "type": "number",
+                          "minimum": -1,
+                          "maximum": 1,
+                          "description": "x."
+                        },
+                        {
+                          "type": "number",
+                          "minimum": -1,
+                          "maximum": 1,
+                          "description": "y."
+                        },
+                        {
+                          "type": "number",
+                          "minimum": -1,
+                          "maximum": 1,
+                          "description": "z."
+                        }
+                      ],
+                      "minItems": 4,
+                      "description": "A unit rotation quaternion [w, x, y, z], canonical (w ≥ 0)."
+                    },
+                    "tMm": {
+                      "type": "array",
+                      "additionalItems": false,
+                      "items": [
+                        {
+                          "type": "number",
+                          "minimum": -10000,
+                          "maximum": 10000,
+                          "description": "x (mm)."
+                        },
+                        {
+                          "type": "number",
+                          "minimum": -10000,
+                          "maximum": 10000,
+                          "description": "y (mm)."
+                        },
+                        {
+                          "type": "number",
+                          "minimum": -10000,
+                          "maximum": 10000,
+                          "description": "z (mm)."
+                        }
+                      ],
+                      "minItems": 3,
+                      "description": "The translation t (mm): frame B’s origin in frame A."
+                    }
+                  },
+                  "additionalProperties": false,
+                  "description": "A rigid transform aFromB: p_A = R(q)·p_B + t (mm)."
+                },
+                "rmsMm": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 10000,
+                  "description": "RMS of the surface points used about the plane (mm): how planar the support is."
+                },
+                "inlierFraction": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1,
+                  "description": "The share of the surface near the object that lies on the plane."
+                },
+                "radiusMm": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 10000,
+                  "description": "The fit used the surface within this of where the cameras look (mm)."
+                },
+                "tiltFromWorldZDeg": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 180,
+                  "description": "The angle between the plane’s normal and world +z (degrees)."
+                },
+                "spreadMm": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 10000,
+                  "description": "The largest change of the plane’s height under the object when refitted on each quarter round it (mm); absent when too few quarters had surface."
+                },
+                "spreadDeg": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 180,
+                  "description": "The largest tilt of a quarter’s plane from the plane (degrees)."
+                },
+                "planar": {
+                  "type": "boolean",
+                  "description": "Whether the support is planar within the fit’s threshold (cfcal.support.PLANAR_RMS_MM)."
+                },
+                "solveGround": {
+                  "enum": [
+                    "none",
+                    "anchor-on-support"
+                  ],
+                  "description": "What the solve declared, kept so that an explicit plane can replace the fit."
+                }
+              },
+              "additionalProperties": false,
+              "description": "The fitted support plane (ground `fitted-support-plane`): the support frame, z up from the plane, z = 0 on it."
             }
           },
           "additionalProperties": false,

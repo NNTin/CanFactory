@@ -23,23 +23,34 @@ PYTHONPATH=tools/calibration ao-heavy .data/calibration-tools/bin/python -m cfca
 
 - `mesh-clean` logs every operation in `provenance` and `extensions["cfcal.mesh-clean"]`. It judges nothing; holes over
   `--max-hole-mm` (20 mm of perimeter) stay open and are listed. `--remove-support` and `--cap-support` need the support
-  plane: z = 0 only if the solve declared the anchor flat on the support (`--ground-anchor`), else `--support-z`.
+  plane. Markers stand round the object at mixed heights and angles, so no marker is assumed to lie on the support: by
+  default mesh-clean **fits the plane to the mesh** (#226) and logs it first (`support-plane: fitted the support plane …:
+  RMS …, … % of the surface near the object on it, …° from world z, its quarters within … mm`). Read it: a `WARNING`
+  `support-not-planar` (RMS over 0.5 mm: a carpet or cloth) means where the object meets the support is uncertain by about the
+  RMS, so say so next to the height; `support-small` means check the plane is the table. It is recorded in
+  `solution.gauge` (`ground: fitted-support-plane`, `support`). Overrides, only on the user's word: `--support-z Z` (world
+  mm), or the anchor declared flat on the support (`cfcal solve --ground-anchor`, z = 0; `--fit-support` fits anyway).
+  When the fit finds no plane with every camera above it (a mesh of the object alone), mesh-clean refuses: ask for
+  `--support-z`.
   `--remove-support` cuts the mesh with the plane 1 mm above it and carries the cut straight down, so the footprint is a
   flat loop even on a carpet; `--cap-support` closes it (`capped N footprint loop(s) (P points)`, N ≥ 1). The cap is ear
   clipping, about O(P²): a dense real footprint of 10 000+ points can take seconds to tens of seconds (`footprintPoints`).
-  On a soft surface under the object, its lowest millimetres go with the support (workflow doc, "The object's support").
+  On a soft surface under the object, where it meets the support is uncertain by about the fitted plane's RMS (workflow
+  doc, "The object's support").
   `--remove-skirt` (with `--remove-support`) cuts off the skirt where the dense surface blends into the table: at the
   height where the cross-section stops shrinking, the cut carried straight down to the support plane. Read its line
   (`cut the mesh H mm above the support plane …, the skirt reaching W mm out`); "no base edge found … nothing cut" means
   the object tapers all the way up (report it: the base skirt, if any, is still there).
   The support plane goes first, so marker cards flat on the table go with it: `removed 0 faces on 0 marker card(s);
-  N of the N markers lie on the support plane` is then expected (`onSupport` lists them).
+  N of the N markers lie on the support plane` is then expected (`onSupport` lists them). Propped and raised cards are
+  removed by `remove-markers` from their solved poses.
 - `validate -o` needs `npm ci` done in the repository (the mesh gate is CanFactory's own, run through Node). Exit codes:
   0 pass, 1 fail, 2 bad arguments, 3 incomplete. Without `-o`, `cfcal validate FILE…` only checks the schema, as before.
 - Give `--model` (the dense model's COLMAP text model: `cameras.txt`, `images.txt`) whenever the reconstruction has an
   `alignment`. Without it the checks in the mesh's frame are `not_checked`.
 - Ask the user for reference dimensions (calipers on the real object) and pass them as `--expect`. `--bbox-frame upright`
-  measures the smallest upright box (x the longer side) instead of the world axes.
+  measures the smallest box upright on the support (x the longer side). With a fitted support plane the default is the
+  support frame (z its normal); `world` means the anchor's axes, which a propped anchor tilts.
 
 ## What each check means
 

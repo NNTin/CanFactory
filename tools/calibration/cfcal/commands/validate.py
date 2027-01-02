@@ -50,8 +50,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     group.add_argument('--expect', type=_expect, action='append', default=[], metavar='AXIS=MM[±MM]',
                        help='a reference dimension of the object, e.g. x=34±0.3 (default tolerance: 0.3 mm under 50 mm, else '
                             '0.5 %%); repeat per axis')
-    group.add_argument('--bbox-frame', choices=('world', 'upright'), default='world',
-                       help='measure the size along the world axes (default) or the smallest box upright in the world')
+    group.add_argument('--bbox-frame', choices=('world', 'support', 'upright'),
+                       help='measure the size along the world axes, the support frame\'s (z the support plane\'s normal: the '
+                            'default when mesh-clean fitted the plane, else world) or the smallest box upright on the support')
     group.add_argument('--holdout', type=int, default=HOLDOUT, help=f'markers to hold out, one re-solve each (default {HOLDOUT})')
     group.add_argument('--crop', type=_box, help='the region whose completeness counts: xmin,ymin,zmin,xmax,ymax,zmax (world mm)')
     group.add_argument('--support-z', type=float, help='the support plane (default 0 when the anchor is declared on the support)')
@@ -73,7 +74,7 @@ def run(args: argparse.Namespace, argv: list[str]) -> int:
         given = [flag for flag, value in (('--report', args.report), ('--mesh', args.mesh), ('--model', args.model),
                                            ('--expect', args.expect), ('--crop', args.crop), ('--support-z', args.support_z),
                                            ('--tolerance', args.tolerance), ('--no-mesh-gate', args.no_mesh_gate),
-                                           ('--bbox-frame', args.bbox_frame != 'world'), ('--holdout', args.holdout != HOLDOUT))
+                                           ('--bbox-frame', args.bbox_frame is not None), ('--holdout', args.holdout != HOLDOUT))
                  if value not in (None, [], False)]
         if given:
             print(f'cfcal validate: {", ".join(given)} need -o (the metric validation); without it only the schema is checked.',
