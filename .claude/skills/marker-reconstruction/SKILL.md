@@ -50,7 +50,9 @@ own output is safe: the previous outliers are tried again.
    **not** cover held intrinsics that are wrong, or a detector's corner bias. On detected (not synthetic) corners, treat it as
    a lower bound: on the rendered fixture through `cfcal detect` the true errors were 7–10σ out (README.md, "The error
    budget"), while the poses stayed within 0.5 mm and 0.1° (`tests/test_solve.py`; 0.23 mm measured). Say this when you quote
-   accuracy. `extensions["cfcal.solve"].errorBudget` lists the terms; the PIXY pilot's target is ±0.3 mm on features under
+   accuracy. **A self-calibrated camera's σ (`--refine-intrinsics`, `source: "self"`, its `stddev`) is a lower bound too**:
+   on the same real photos, the first and second trials' solves put fx 9 px and cy 14 px apart, against a stated σ of
+   1.1–2 px (workflow doc, "What σ means"). Report such a camera as not calibrated, its σ as a lower bound. `extensions["cfcal.solve"].errorBudget` lists the terms; the PIXY pilot's target is ±0.3 mm on features under
    50 mm and ±0.5 % overall.
 5. **Outliers.** These are observations with `used: false` and the `outlier` flag, listed with a reason in
    `extensions["cfcal.solve"].outliers`. A few percent is normal; many in one image means the image itself is bad (blur, a
@@ -78,7 +80,7 @@ own output is safe: the previous outliers are tried again.
 | `card-not-flat` | The card is bent or twisted (paper on card, a soft or uneven support, a propped card that flexes) | The solve fitted the twist, so its poses still hold. Tell the user the card's number and how much it is bent, and to reprint it on stiffer card or stiffen it. If it also has many outliers, it moved between photos: fix it in place and re-shoot. |
 | `outliers-correlated` | The rejections concentrate at the image's edge or on the largest tags: the views that pin the distortion are thrown away | Wrong intrinsics (or large cards that are not flat): calibrate a board or use a profile; with an EXIF estimate, `--refine-intrinsics`. |
 | `intrinsics-estimated` | The camera is only an EXIF guess | `--refine-intrinsics` with at least 5 varied images, or calibrate a board. |
-| `intrinsics-not-refined` | The camera is in fewer than 5 images (`MIN_INTRINSICS_IMAGES`), usually a minority image size | Downscale those photos to the common size, or drop them (workflow doc, "Mixed resolutions"). |
+| `intrinsics-not-refined` | The camera is in fewer than 5 images (`MIN_INTRINSICS_IMAGES`), usually a minority image size | `cfcal run` harmonises one frame at several scales itself (#230); with another aspect ratio or lens, or `--no-harmonise`, drop them or give them their own profile (workflow doc, "Mixed resolutions"). |
 | Whole cards rejected, evenly over the image | The card moved, flexed or rocked between photos (a slight bend or twist alone is fitted, `card-not-flat`; #227), or was solved with `--rigid-cards` | Make the card rigid and stationary: the paper fully glued to stiff board. Any height or angle is fine. Solve without `--rigid-cards`. |
 | `intrinsics-unconstrained`, `intrinsics-weakly-constrained` | The views cannot determine K and the distortion | Do a board calibration. Do not quote self-calibrated accuracy as calibrated. |
 | Many outliers in one image | Motion blur, or a marker that moved during the shoot | Re-shoot. Markers must not move between photos. |

@@ -383,23 +383,68 @@ support frame, and `cfcal validate` measures the size upright on the fitted plan
 
 | Situation | Do |
 | --- | --- |
-| The usual case: markers at mixed heights and angles | Nothing: no `--ground-anchor`, no `--support-z`, no `--crop`. Read the `support-plane` line (RMS, share, tilt, spread) and report a `support-not-planar` warning. |
+| The usual case: markers at mixed heights and angles | Nothing for the plane: no `--ground-anchor`, no `--support-z`. Read the `support-plane` line (RMS, share, tilt, spread) and report a `support-not-planar` warning. On a hard support no `--crop` either; on a soft one (a carpet, a cloth) expect to clean the mesh by hand ([below](#a-soft-support-manual-cleanup)). |
 | The user says the anchor marker lies on the surface the object stands on | `--ground-anchor` (z = 0 is the support) may be given; it overrides the fit (`--fit-support` fits anyway). |
 | mesh-clean finds no plane (the mesh holds no support round the object) | Give `--support-z` (world mm, in the anchor's frame) just above the support round the object's base. |
 
-On a soft or uneven surface under the object (the trial's carpet), the fitted plane is the support's mean surface:
-`--remove-support` cuts 1 mm above it and carries the cut straight down, and `--cap-support` closes the footprint, so no
-height is lost to a hand-picked `--support-z` (10 mm in the trial). But where the object meets a soft support is uncertain by
-about the fit's RMS (`support-not-planar`): say so, and do not quote the height as measured from the floor. A hard surface
-under the object gives a cleaner footprint: a quality tip, not a requirement.
+On a soft or uneven surface under the object (the trials' carpet), the fitted plane is the support's mean surface, so no
+height is lost to a hand-picked `--support-z` (10 mm in the first trial). But where the object meets a soft support is
+uncertain by about the fit's RMS (`support-not-planar`): say so, and do not quote the height as measured from the floor.
+**A hard surface under the object (a table, a board) stays the capture tip**: it gives a clean footprint, which a soft one
+does not (next section). A tip, not a requirement.
 
-**Manual cleanup is an accepted path on a soft support** (the owner, #230). When mesh-clean keeps part of the support (the
-carpet's pile joined to the object) or leaves the footprint open, `report.md`'s "Mesh cleanup" section says so and gives
-the two ways on: a crop box round the object, `cfcal run … --from mesh-clean --force --crop=XMIN,YMIN,ZMIN,XMAX,YMAX,ZMAX`
-(world mm); or a copy of `WORK/dense/mesh.stl` edited by hand without moving or scaling it, then `cfcal mesh-clean
-WORK/dense/session.json -o WORK/dense/cleaned.json --stl WORK/dense/object.stl --mesh EDITED.stl --remove-markers
---remove-support --remove-skirt --cap-support` and `cfcal run … --from validate`. Either is validated exactly as before,
-with the same tolerances; say in the report which was done.
+#### A soft support: manual cleanup
+
+**What to expect.** `--remove-support` cuts 1 mm (`--support-tolerance`) above the fitted plane. A carpet's pile stands
+higher than that in places (its RMS is about the cut's height), so that pile survives the cut and stays joined to the
+object, and "keep the largest component" keeps the object with the carpet round it. The cut outline then runs out to the
+pile's edge instead of round the object's foot, so `--remove-skirt` and `--cap-support` have no footprint to close. The
+second real-photo trial ([below](#real-photos-the-first-trial)), with the defaults and no crop: 118 components, the kept one
+91 % of the surface (the figurine, about 1 m² of carpet and a furniture leg), and `mesh-integrity` FAIL with 11 686 open
+edges. With a crop box round the figurine: the figurine alone, but 928 open edges in 3 holes at the crop walls, because the
+hem itself merges into the pile. `report.md`'s "Mesh cleanup" section lists these signs (the open holes, "no base edge",
+a failed `mesh-integrity`), and mesh-clean's `crop-cuts-footprint` warning names the loops that end at the crop walls.
+
+**Manual cleanup is an accepted path** (the owner's decision, #230, #234): a crop box, or a mesh edited by hand. Either is
+validated exactly as before, with the same tolerances.
+
+1. **A crop box** (world mm, the faces whose centroid is inside are kept). Choose it from horizontal slices of the raw mesh
+   (world z), read from the top down: the bands above the pile hold the object alone, and the band where x and y widen
+   suddenly is the pile. `report.md` also gives the cleaned mesh's span to start from, and `WORK/preview/mesh-raw.png` shows
+   what else is in the scene (furniture, cards).
+
+   ```sh
+   $PY - WORK/dense/mesh.stl 10 <<'PY'   # slices 10 mm high: each band's x and y extent (1st–99th percentile)
+   import sys, numpy as np, trimesh
+   v = trimesh.load(sys.argv[1]).vertices; step = float(sys.argv[2])
+   for z in np.arange(np.floor(v[:, 2].min() / step) * step, v[:, 2].max(), step):
+       s = v[(v[:, 2] >= z) & (v[:, 2] < z + step)]
+       if len(s) >= 20:
+           (x0, y0), (x1, y1) = np.percentile(s[:, :2], 1, axis=0), np.percentile(s[:, :2], 99, axis=0)
+           print(f'z {z:7.1f} … {z + step:7.1f}: x {x0:7.1f} … {x1:7.1f}  y {y0:7.1f} … {y1:7.1f}  ({len(s)} vertices)')
+   PY
+   ```
+
+   Take x and y from the object's widest band above the pile, 5–10 mm wider on each side; zmin well below the support under
+   the object (the support is cut by the plane, not by the box) and zmax above its top. A distant piece (a furniture leg)
+   widens a band too: run the snippet on vertices inside a first rough box to check. When the support-plane line gives a
+   large tilt from world z (a propped anchor), the world-z slices are slanted against the support: add margin, or edit by
+   hand. Then resume: `cfcal run PHOTOS --inventory INV -o WORK --from mesh-clean --force --crop=XMIN,YMIN,ZMIN,XMAX,YMAX,ZMAX`.
+   A `crop-cuts-footprint` warning after it means the object is still joined to the support beyond the box: tighten or move
+   the box, or edit by hand.
+2. **A mesh edited by hand**: edit a copy of `WORK/dense/mesh.stl` in a mesh editor (MeshLab, Blender) without moving,
+   rotating or scaling it (it is in the world frame, in mm): delete the pile and everything that is not the object, and fill
+   the footprint if you can. Then `cfcal mesh-clean WORK/dense/session.json -o WORK/dense/cleaned.json --stl
+   WORK/dense/object.stl --mesh EDITED.stl --remove-markers --remove-support --remove-skirt --cap-support` and
+   `cfcal run PHOTOS --inventory INV -o WORK --from validate` (or [step 6](#6-validate) by hand).
+
+**`mesh-integrity` may still fail** after either: where the object's base merges into the pile, no box separates them, and
+the footprint stays open. That is a FAIL like any other: do not bundle, do not mark anything `measured`, never loosen a
+tolerance. Report it as it is: the verdict and the checks table, which cleanup was done (the crop box's numbers, or "edited
+by hand" and what was removed), `mesh-integrity`'s open edges and holes, the `crop-cuts-footprint` loops (their walls and
+lengths), the `support-not-planar` RMS, and `mesh-cleaned.png`. `cfcal report WORK --compare OTHER_WORK` gives the default
+run and the cleaned one side by side. The other checks still say whether the frame is metric; for a PASS, re-shoot on a hard
+support.
 
 ### Disconnected components
 
@@ -424,7 +469,7 @@ say so). What each failure usually means:
 | `alignment` | A wrong camera in SfM or in the solve | Find it in `extensions["cfcal.dense"].alignment.residualsMm`; drop that photo and re-run. **Not fallback B**: B does not fix `alignment`, it makes it `not_checked` |
 | `alignment`: SOLVE POSE UNCERTAINTY EXCEEDS THE ALIGNMENT TOLERANCE | The median camera σ\|t\| of the solve is above 0.5 % of the cameras' spread: the poses cannot place the mesh that well | No dense option can pass (not fallback B, not dropping photos). Improve the poses: calibrate the camera (`cfcal intrinsics board`), bigger or closer markers, more markers per photo, higher resolution. The tolerance is not loosened |
 | `alignment`: SOLVE POSE UNCERTAINTY NEAR THE ALIGNMENT TOLERANCE | The median camera σ\|t\| is above 80 % of the tolerance: the solve places its cameras barely within it, and ordinary cameras just above it are judged, not left out (the second real-photo trial: median 2.34 mm against 2.51 mm, 3.26 mm RMS) | As the row above: improve the poses. Dropping photos does not help, since no one camera is wrong. The tolerance is not loosened |
-| `mesh-integrity` | Holes or pieces left after cleaning. With mesh-clean's `crop-cuts-footprint` warning: the object is joined to a soft support (a carpet) beyond the crop box, and the loops it names stay open at the walls | `--crop`, `--max-hole-mm`, better coverage. After `crop-cuts-footprint`: tighten or move the crop, or clean the mesh by hand |
+| `mesh-integrity` | Holes or pieces left after cleaning. With mesh-clean's `crop-cuts-footprint` warning: the object is joined to a soft support (a carpet) beyond the crop box, and the loops it names stay open at the walls | `--crop`, `--max-hole-mm`, better coverage. After `crop-cuts-footprint`: tighten or move the crop, or clean the mesh by hand. On a soft support it is expected and may still fail after the cleanup: [A soft support](#a-soft-support-manual-cleanup) says how to clean it and how to report it. A hard support next time |
 | `completeness` | Surface seen from fewer than two cameras | More photos of the hidden sides |
 | `bbox-*` | The mesh's size disagrees with the user's reference: a skirt mesh-clean did not cut (no `--remove-skirt`, or "nothing cut"), surface noise on a side without a flat face (about 1 px on the object), or a wrong reference | Report both numbers and the measured size per axis (`extensions["cfcal.validate"].bbox`: `sizeMm`, how each side was measured, and the raw `rawSizeMm`); never mark those dimensions measured. Shoot closer or at higher resolution; check the reference |
 
@@ -466,6 +511,13 @@ measured alignment, CanFactory's own mesh gate, coverage, and the user's referen
 beside the held-out errors, labelled as a lower bound, and no pass depends on it. It only makes `alignment` stricter: a
 camera whose σ already exceeds the tolerance is left out of it, and a median camera σ above the tolerance fails it. Never
 report σ as the accuracy.
+
+**A self-calibrated camera's σ is a lower bound too.** With `--refine-intrinsics` the solve states the camera's σ
+(`stddev` in the camera, `source: "self"`) from the same corner noise, so it shares the poses' blind spots. The two
+real-photo trials, the same photos on two versions of the solve, moved fx by 9 px and cy by 14 px, against a stated σ of
+1.1 px and 1.6 px. Report a self-calibrated camera as "not calibrated" with its σ labelled a lower bound. A board
+calibration (`cfcal intrinsics board`) constrains the camera far better, though its σ is a lower bound as well (the
+`camera-calibration` skill).
 
 **Scale is not size.** The scale checks (`marker-edge-length`, `-max`, `holdout-marker-distance`, `alignment`) show the frame is
 metric; they say nothing about whether the mesh's surface is where the object's is. Only a direct dimension check, `bbox-x`,
@@ -522,12 +574,20 @@ not quote σ as accuracy. Say what was not checked.
 tag36h11 markers (30, 50 and 100 mm), no board calibration, no reference dimension. Verdict FAIL (`marker-edge-length-max`,
 `mesh-integrity`, `alignment`), so nothing was measured. It ran on develop before #211–#216; the fixes since are noted.
 
-| Threshold (tuned on renders) | Renders | The trial | Since |
-| --- | --- | --- | --- |
-| `occludedFraction` 1.5 % | 3 of 162 (phone-resolution rehearsal, after #211) | 66–100 of 360 occluded; every tag of the 3000×4000 photos | #211 fits at ≤ 8 px a cell: full resolution no longer reads print texture as occlusion. A narrow quiet zone still does |
-| `residuals-above-sigma` (> 2×) | 2.26× | 11×; 25 % of observations rejected, half of the 50 mm tags' | #212's error model: the gate scales with the tag, `outliers-correlated` warns |
-| `alignment` 0.5 % of the camera spread | 0.115 mm of 1.74 | 2.52 mm tolerance under a camera σ of 2.7–4.1 mm | #213 fails it with the pose-uncertainty message |
-| `mesh-integrity` | pass | 233–352 open edges (carpet) | #218 cuts the support flat and caps it |
+[The second trial](https://gist.github.com/nntin-bot/e808dee3a5a7defbd2a578f99701e271) re-ran the same photos and inventory
+on develop after #229 (#211–#218, #227, #226), with one `cfcal run` (19.4 min) and the 3 HD photos downscaled by hand
+(which `cfcal run` now does itself, #230). Still FAIL, on the same three checks: `marker-edge-length-max` 0.312 mm (was
+0.444; tolerance 0.25), `alignment` 3.26 mm (was 8.28; tolerance 2.51) and `mesh-integrity`. The first two come from the
+photos (an uncalibrated camera, 30 mm tags at 30–45 px); the last from the carpet
+([A soft support](#a-soft-support-manual-cleanup)).
+
+| Threshold (tuned on renders) | Renders | The first trial | The second trial | Since |
+| --- | --- | --- | --- | --- |
+| `occludedFraction` 1.5 % | 3 of 162 (phone-resolution rehearsal, after #211) | 66–100 of 360 occluded; every tag of the 3000×4000 photos | 52 of 360; 18 of 18 markers posed (the 100 mm one where it spans ≥ 138 px) | #211 fits at ≤ 8 px a cell: full resolution no longer reads print texture as occlusion. A narrow quiet zone still does |
+| `residuals-above-sigma` (> 2×) | 2.26× | 11×; 25 % of observations rejected, half of the 50 mm tags' | 14.3×; 24 % rejected, 43 % of the 50 mm tags'; `outliers-correlated` (51 % at the edge against 19 %) | #212's error model: the gate scales with the tag, `outliers-correlated` warns |
+| `alignment` 0.5 % of the camera spread | 0.115 mm of 1.74 | 2.52 mm tolerance under a camera σ of 2.7–4.1 mm | 3.26 mm against 2.51, over 15 of 25 cameras: 9 ordinary ones at σ\|t\| 2.53–2.89 mm left out as weak-pose (median 2.34 mm) | #213 fails it with the pose-uncertainty message; #233 keeps ordinary cameras in and names the pose uncertainty from 80 % of the tolerance |
+| `mesh-integrity` | pass | 233–352 open edges (carpet) | 11 686 open edges by default (the carpet kept with the figurine); 928 with a crop box (3 holes at the crop walls) | #218 cuts the support flat and caps it, on a hard support. On a carpet, manual cleanup ([A soft support](#a-soft-support-manual-cleanup)); #231 names the loops a crop cuts |
+| The camera's stated σ (self-calibrated) | | fx 1073.4 ± 2, cy 768.2 px | fx = fy 1064.4 ± 1.1, cy 781.9 ± 1.6 px | A lower bound ([What σ means](#what-σ-means-and-what-proves-accuracy)) |
 
 Capture advice for the pilot, in order of impact:
 
