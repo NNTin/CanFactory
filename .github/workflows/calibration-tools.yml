@@ -49,12 +49,12 @@ jobs:
   pytest:
     name: cfcal pytest (synthetic data, ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # Each shard takes about 4 to 8 minutes of tests (2027-01-02, #240), the whole suite about 24.
+    # Each shard takes about 3 to 7 minutes of tests in CI (2027-01-02, #240), the whole suite about 24 on the NUC.
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [run-scenes, run, solve, core]
+        shard: [run-scenes, run, cards, solve, core]
     env:
       # The tools' own budget (tools/calibration/README.md): at most two threads.
       CFCAL_THREADS: '2'

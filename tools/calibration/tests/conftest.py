@@ -22,8 +22,10 @@ SHARDS = {
     'run-scenes': ['test_run.py::test_synthetic_scene_through_cfcal_run_to_a_bundle'],
     # The rest of the one-command chain: stops, resumes, crop boxes, the mesh gate through validate (~5.5 min).
     'run': ['test_run.py'],
-    # cfcal solve and the support plane: bent and twisted cards, self-calibration (~7.5 min).
-    'solve': ['test_solve.py', 'test_support.py'],
+    # Cards that are not flat: solve's bent and twisted cards, and the support plane under them (~3.5 min).
+    'cards': ['test_solve.py::test_twisted_and_bent_cards_are_fitted_not_rejected', 'test_support.py'],
+    # The rest of cfcal solve: self-calibration, duplicate ids, mis-sized markers, runtime (~4 min).
+    'solve': ['test_solve.py'],
     # Everything else: run --camera auto and its report, detect, synth, intrinsics, validate, mesh-clean... (~7.5 min).
     'core': [],
 }
