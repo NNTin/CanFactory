@@ -24,7 +24,10 @@ into the session's provenance and `extensions["cfcal.mesh-clean"]`:
    mm over the next `SKIRT_SPAN_MM` of height) is the object's base edge. The mesh is cut there and the cut outline carried
    straight down to the support plane, so the object stands on it with walls that continue its own; what was removed is logged;
 6. `fill-holes`: close boundary loops up to `--max-hole-mm` of perimeter, and with `--cap-support` the loops the support removal
-   left on the support plane (the object's footprint), as flat polygons by ear clipping (any simple outline, holes included);
+   left on the support plane (the object's footprint), as flat polygons by ear clipping (any simple outline, holes included).
+   A boundary left open that runs into a `--crop` wall is the object joined to the support beyond the box: its cut outline is
+   not a closed loop, so steps 2 and 5 carry none of it down and the cap closes none of it. That is warned as
+   `crop-cuts-footprint`, naming the loops and the walls (#231); the mesh is left open there, for a better crop or a hand edit;
 7. `degenerate`: drop zero-area and duplicated triangles (the mesh gate refuses them);
 8. `winding`: make the winding consistent and every closed component face outwards.
 
@@ -60,6 +63,12 @@ SKIRT_RATE = 0.1
 SKIRT_SPAN_MM = 1.0
 #: Vertices this close to a cut plane (mm) are put on it before the cut (see cut_and_wall).
 CUT_SNAP_MM = 0.01
+#: An open boundary touches a crop wall when a vertex of it is within this many median edge lengths of the wall (the crop keeps
+#: faces by centroid, so the cut runs about half a face from the wall), and at least CROP_WALL_MIN_MM.
+CROP_WALL_EDGES = 1.5
+CROP_WALL_MIN_MM = 0.5
+#: The crop-cuts-footprint message names at most this many loops (the largest); the extension keeps them all.
+CROP_WARN_LOOPS = 8
 
 
 class CleanError(ValueError):
@@ -90,6 +99,7 @@ class Result:
     mesh: trimesh.Trimesh
     operations: list[dict] = field(default_factory=list)
     support: supports.Support | None = None
+    warnings: list[dict] = field(default_factory=list)  # {'code', 'severity', 'message', ...}, as the solution's issues
 
     def summary(self) -> str:
         return '; '.join(op['summary'] for op in self.operations)
@@ -265,7 +275,8 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
 
     # 6. holes: the footprint on the support plane as flat polygons (nested loops are its holes), the rest with a fan
     loops, stray = meshes.boundary_loops(result.mesh)
-    filled, footprint, left = [], [], []
+    walls_of = _crop_walls(result.mesh, options, frame)
+    filled, footprint, left, at_walls = [], [], [], []
     for loop in loops:
         perimeter = meshes.loop_perimeter(result.mesh, loop)
         on_support = z0 is not None and bool(np.all(np.abs(result.mesh.vertices[loop][:, 2] - z0) <= options.support_tolerance_mm))
@@ -276,6 +287,10 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
             result.mesh = meshes.fill_loop(result.mesh, loop)
         else:
             left.append(perimeter)
+            walls = walls_of(result.mesh.vertices[loop])
+            if walls:
+                at_walls.append({'perimeterMm': _num(perimeter, 3), 'points': len(loop), 'walls': walls})
+    stray_at_walls = walls_of(result.mesh.vertices[meshes.stray_boundary_vertices(result.mesh)]) if stray else []
     result.mesh, capped, fanned = meshes.cap_planar(result.mesh, footprint)
     summary = (f'filled {len(filled)} hole(s) up to {_num(options.max_hole_mm)} mm of perimeter'
                + (f', capped {len(footprint)} footprint loop(s) on the support plane'
@@ -286,7 +301,10 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
     log('fill-holes', summary, filled=len(filled), capped=len(footprint), cappedFlat=capped, cappedFan=fanned,
         footprintPerimetersMm=[_num(meshes.loop_perimeter(result.mesh, loop), 3) for loop in footprint],
         footprintPoints=[len(loop) for loop in footprint],  # the ear clipping is about O(n²) in these
-        leftOpen=[_num(p, 3) for p in sorted(left)], maxHoleMm=_num(options.max_hole_mm), strayBoundaryEdges=stray)
+        leftOpen=[_num(p, 3) for p in sorted(left)], maxHoleMm=_num(options.max_hole_mm), strayBoundaryEdges=stray,
+        **({'cropWallLoops': at_walls, 'strayAtCropWalls': stray_at_walls} if options.crop is not None else {}))
+    if at_walls or stray_at_walls:
+        result.warnings.append(_crop_warning(at_walls, stray_at_walls, result.operations))
 
     if frame is not None:
         # Back into the world frame, as the STL holds it (float32): the turn moves vertices a hair, and two that were apart
@@ -304,6 +322,54 @@ def clean(mesh: trimesh.Trimesh, doc: dict, component: int, options: Options) ->
     log('winding', f're-wound {flipped} face(s) for a consistent, outward winding ({inverted} closed component(s) were inside out)',
         flipped=flipped, inverted=inverted)
     return result
+
+
+def _crop_walls(mesh: trimesh.Trimesh, options: Options, frame):
+    """A function: points (in the frame the mesh is in) → the finite --crop walls they touch, as
+    [{'wall': 'x-min', 'atMm': -25.0}, …]; always [] without --crop."""
+    if options.crop is None or len(mesh.faces) == 0:
+        return lambda points: []
+    lo, hi = (np.asarray(v, float) for v in options.crop)
+    lengths = mesh.edges_unique_length
+    near = max(CROP_WALL_MIN_MM, CROP_WALL_EDGES * float(np.median(lengths))) if len(lengths) else CROP_WALL_MIN_MM
+
+    def touching(points: np.ndarray) -> list[dict]:
+        if len(points) == 0:
+            return []
+        world = frame.apply(points) if frame is not None else np.asarray(points, float)
+        out = []
+        for axis, name in enumerate('xyz'):
+            for side, bound in (('min', lo[axis]), ('max', hi[axis])):
+                if np.isfinite(bound) and bool(np.any(np.abs(world[:, axis] - bound) <= near)):
+                    out.append({'wall': f'{name}-{side}', 'atMm': _num(bound)})
+        return out
+    return touching
+
+
+def _crop_warning(loops: list[dict], stray_walls: list[dict], operations: list[dict]) -> dict:
+    """`crop-cuts-footprint` (#231): the open boundaries at the crop box, and what the cut and cap steps therefore did not do."""
+    def wall_text(walls):
+        return ', '.join(f"{w['wall']} ({w['wall'][0]} = {w['atMm']:g} mm)" for w in walls)
+    names = sorted({w['wall'] for loop in loops for w in loop['walls']} | {w['wall'] for w in stray_walls})
+    ranked = sorted(loops, key=lambda loop: -loop['perimeterMm'])
+    parts = [f"a loop of {loop['perimeterMm']:g} mm at {wall_text(loop['walls'])}" for loop in ranked[:CROP_WARN_LOOPS]]
+    if len(ranked) > CROP_WARN_LOOPS:
+        parts.append(f'{len(ranked) - CROP_WARN_LOOPS} smaller loop(s) (all in extensions["cfcal.mesh-clean"].warnings)')
+    if stray_walls:
+        parts.append(f'boundary edges that are not simple loops at {wall_text(stray_walls)}')
+    done = {op['op']: op for op in operations}
+    steps = []
+    for op in ('remove-support', 'remove-skirt'):
+        if op in done and done[op].get('walls') is not None:
+            steps.append(f"{op} carried {done[op]['walls']} cut outline(s) down")
+    if 'fill-holes' in done and 'capped' in done['fill-holes']:
+        steps.append(f"fill-holes capped {done['fill-holes']['capped']} footprint loop(s)")
+    return {'code': 'crop-cuts-footprint', 'severity': 'warning', 'walls': names, 'loops': loops,
+            'strayAtWalls': stray_walls,
+            'message': (f'The mesh is open at the crop box: {"; ".join(parts)}. The object is joined to the support beyond '
+                        'the box, so its cut outline there is not a closed loop: it is not carried down to the support plane '
+                        'and not capped' + (f' ({", ".join(steps)})' if steps else '') + '. The mesh stays open there '
+                        '(mesh-integrity will fail): tighten or move the crop, or clean the mesh by hand.')}
 
 
 def _require_faces(mesh: trimesh.Trimesh, after: str) -> None:

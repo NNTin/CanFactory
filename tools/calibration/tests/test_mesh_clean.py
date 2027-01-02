@@ -154,13 +154,15 @@ SUPPORT_DOC = {'solution': {'gauge': {'ground': 'anchor-on-support'}, 'markerPos
 
 
 def carpet(seed: int = 1, pile_mm: float = 0.5, wave_mm: float = 1.0, sunk_mm: float = 3.0, size=(30.0, 20.0, 25.0),
-           cell_mm: float = 1.0, extent=(70.0, 56.0), dome: bool = False) -> trimesh.Trimesh:
+           cell_mm: float = 1.0, extent=(70.0, 56.0), dome: bool = False, ridge_mm: float | None = None) -> trimesh.Trimesh:
     """A box standing in a carpet, fused with it as a dense mesh is: one height field over the scene, the carpet's pile a
     grain of σ pile_mm on an undulation of ±wave_mm round the support plane z = 0 (the markers' plane), the box's top
     size[2] − sunk_mm above it (its bottom sunk_mm into the pile, unseen), its walls vertical (the carpet starts 0.02 mm
     outside the footprint). The pile reaches 1–2.5 mm above the plane in places, above the 1 mm support band. With `dome`,
     the object is a rounded body (an ellipsoid of size, sunk by sunk_mm) that narrows all the way up: --remove-skirt finds no
-    base edge on it and cuts nothing, as on the real-photo trial's figurine."""
+    base edge on it and cuts nothing, as on the real-photo trial's figurine. With `ridge_mm`, a fold of the pile 4 mm wide and
+    ridge_mm high runs along y = 0 from the box's walls to the scene's edges in x: the object joined to the support beyond any
+    crop box narrower than the scene (the second real-photo trial's R2, #231)."""
     rng = np.random.default_rng(seed)
 
     def axis(half_extent, half_size):
@@ -178,6 +180,8 @@ def carpet(seed: int = 1, pile_mm: float = 0.5, wave_mm: float = 1.0, sunk_mm: f
     else:
         inside = (np.abs(X) <= size[0] / 2 + 1e-9) & (np.abs(Y) <= size[1] / 2 + 1e-9)
         Z = np.where(inside, size[2] - sunk_mm, pile)
+    if ridge_mm is not None:
+        Z = np.where(~inside & (np.abs(Y) <= 2.0), np.maximum(Z, ridge_mm), Z)
     ids = np.arange(X.size).reshape(X.shape)
     a, b, c, d = ids[:-1, :-1].ravel(), ids[1:, :-1].ravel(), ids[1:, 1:].ravel(), ids[:-1, 1:].ravel()
     v, f = trimesh.remesh.subdivide_to_size(np.c_[X.ravel(), Y.ravel(), Z.ravel()], np.vstack([np.c_[a, b, c], np.c_[a, c, d]]),
@@ -228,6 +232,72 @@ def test_a_rounded_body_on_the_carpet_is_closed_though_the_skirt_step_cuts_nothi
     m = result.mesh
     assert open_edges(m) == 0 and m.is_watertight and m.is_winding_consistent and m.volume > 0
     assert int(meshes.face_components(m).max()) == 0
+
+
+#: A crop box inside the carpet's 70 × 56 mm: it cuts the ridge at x = ±25 mm.
+RIDGE_CROP = (np.array([-25.0, -22.0, -5.0]), np.array([25.0, 22.0, 40.0]))
+
+
+def test_a_crop_that_cuts_the_footprint_warns_and_names_the_loops_and_walls():
+    """#231: the object is joined to an uneven support that reaches the crop walls. The cut outline is open at the walls, so
+    nothing is carried down or capped there; mesh-clean says so (crop-cuts-footprint), naming the loops and the walls, instead
+    of reporting "carried 0 cut outline(s)" and "capped 0" without a reason."""
+    options = meshclean.Options(crop=RIDGE_CROP, remove_support=True, remove_skirt=True, cap_support=True)
+    result = meshclean.clean(carpet(1, ridge_mm=4.0), SUPPORT_DOC, 0, options)
+    ops = {op['op']: op for op in result.operations}
+    fill = ops['fill-holes']
+    assert fill['capped'] == 0 and fill['leftOpen']
+    assert open_edges(result.mesh) > 0  # left open for a better crop or a hand edit
+    (warning,) = [w for w in result.warnings if w['code'] == 'crop-cuts-footprint']
+    assert warning['severity'] == 'warning' and set(warning['walls']) == {'x-min', 'x-max'}
+    assert warning['loops'] == fill['cropWallLoops'] and warning['loops']
+    walls = {w['wall']: w['atMm'] for loop in warning['loops'] for w in loop['walls']}
+    assert walls == {'x-min': -25, 'x-max': 25}
+    assert {loop['perimeterMm'] for loop in warning['loops']} <= set(fill['leftOpen'])
+    text = warning['message']
+    assert 'open at the crop box' in text and 'x-min (x = -25 mm)' in text and 'x-max (x = 25 mm)' in text
+    assert 'tighten or move the crop, or clean the mesh by hand' in text
+    assert f"remove-support carried {ops['remove-support']['walls']} cut outline(s) down" in text
+    assert 'fill-holes capped 0 footprint loop(s)' in text
+    assert len(text) <= 2000  # the session schema's limit for an issue's message
+
+
+def test_a_crop_clear_of_the_footprint_gives_no_warning():
+    """The same carpet without the ridge, and the same box: the footprint closes inside it, nothing is open at the walls."""
+    options = meshclean.Options(crop=RIDGE_CROP, remove_support=True, cap_support=True)
+    result = meshclean.clean(carpet(1), SUPPORT_DOC, 0, options)
+    fill = next(op for op in result.operations if op['op'] == 'fill-holes')
+    assert fill['capped'] >= 1 and fill['cropWallLoops'] == [] and fill['strayAtCropWalls'] == []
+    assert not result.warnings and open_edges(result.mesh) == 0
+    # Without a crop there are no walls to run into, and the fill-holes record has no crop fields.
+    plain = meshclean.clean(carpet(1, ridge_mm=4.0), SUPPORT_DOC, 0, meshclean.Options(remove_support=True, cap_support=True))
+    assert not plain.warnings and 'cropWallLoops' not in next(op for op in plain.operations if op['op'] == 'fill-holes')
+
+
+def test_the_crop_warning_is_recorded_in_the_session_and_printed(tmp_path, capsys):
+    session = fixture('ring-seed-1', tmp_path)
+    doc = json.loads(session.read_text())
+    (tmp_path / 'dense.stl').write_bytes(meshes.to_stl(carpet(1, ridge_mm=4.0)))
+    doc['reconstruction'].pop('mesh')
+    session.write_text(json.dumps(doc))
+    crop = ','.join(f'{v:g}' for v in [*RIDGE_CROP[0], *RIDGE_CROP[1]])
+    assert clean(tmp_path, session, '--crop', crop, '--support-z', '0', '--remove-support', '--cap-support') == 0
+    assert 'WARNING (crop-cuts-footprint)' in capsys.readouterr().err
+    out = read_session(tmp_path / 'clean.json')
+    assert not validate(out)
+    (warning,) = out['extensions']['cfcal.mesh-clean']['warnings']
+    assert warning['code'] == 'crop-cuts-footprint' and set(warning['walls']) == {'x-min', 'x-max'} and warning['loops']
+    issues = [i for i in out['solution']['issues'] if i['code'] == 'crop-cuts-footprint']
+    assert len(issues) == 1 and issues[0]['message'] == warning['message']
+    # A second mesh-clean replaces it (here with a crop clear of the ridge's cut: no open boundary at its walls).
+    (tmp_path / 'dense.stl').write_bytes(meshes.to_stl(carpet(1)))
+    again = tmp_path / 'again.json'
+    assert main(['mesh-clean', str(tmp_path / 'clean.json'), '-o', str(again), '--stl', str(tmp_path / 'again.stl'),
+                 '--mesh', str(tmp_path / 'dense.stl'), '--crop', crop, '--support-z', '0', '--remove-support',
+                 '--cap-support']) == 0
+    redone = read_session(again)
+    assert not any(i['code'] == 'crop-cuts-footprint' for i in redone['solution']['issues'])
+    assert redone['extensions']['cfcal.mesh-clean']['warnings'] == []
 
 
 def u_shape() -> trimesh.Trimesh:
