@@ -24,7 +24,7 @@ from cfcal import THREADS
 from cfcal.camera import Camera
 from cfcal.markers import marker_key
 from cfcal.session import read_session, validate
-from cfcal.solve import Options, SolveError, solve
+from cfcal.solve import Options, SolveError, correlated_advice, solve
 from cfcal.solve import noise
 from cfcal.solve.ba import Observation, Problem
 from cfcal.solve.init import ippe
@@ -516,6 +516,18 @@ def test_self_calibration_from_a_12_percent_wrong_focal_keeps_the_peripheral_evi
     before = rejection_by(b.doc, true)
     assert before['large'] > 2 * before['small'] and before['overall'] > after['overall'], before
     assert 'outliers-correlated' in codes(b.doc)
+    # #232: it ran with --refine-intrinsics, so the warning does not advise it again.
+    warning = next(i for i in b.doc['solution']['issues'] if i['code'] == 'outliers-correlated')
+    assert warning['message'].endswith(correlated_advice(True)) and 'solve with --refine-intrinsics' not in warning['message']
+
+
+def test_outliers_correlated_advises_refine_intrinsics_only_when_it_was_not_given():
+    """#232: without --refine-intrinsics the advice names it; with it (the second real-photo trial's R1) it names a board
+    calibration or a saved profile instead."""
+    without, refined = correlated_advice(False), correlated_advice(True)
+    assert 'solve with --refine-intrinsics' in without and 'cfcal intrinsics board' in without
+    assert 'solve with --refine-intrinsics' not in refined and 'already refined' in refined
+    assert 'cfcal intrinsics board' in refined and 'profile' in refined
 
 
 def test_self_calibration_ties_fx_and_fy_by_default():
